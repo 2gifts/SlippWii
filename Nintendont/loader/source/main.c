@@ -38,6 +38,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "menu.h"
 #include "update.h"
 #include "accounts.h"
+#include "storage.h"
 #include "MemCard.h"
 #include "Patches.h"
 #include "kernel_zip.h"
@@ -750,6 +751,7 @@ int main(int argc, char **argv)
 
 		// Who is signed in to Slippi, for the header of every screen (accounts.c)
 		Accounts_Load();
+		Storage_Update();
 
 		// Load Nintendont configuration file
 		if (LoadNinCFG() == false)

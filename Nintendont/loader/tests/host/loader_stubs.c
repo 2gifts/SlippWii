@@ -144,6 +144,19 @@ FRESULT f_rename(const WCHAR *from, const WCHAR *to)
 	return rename(pa, pb) == 0 ? FR_OK : FR_DISK_ERR;
 }
 
+FRESULT f_getfree(const WCHAR *path, DWORD *clusters, FATFS **fs)
+{
+	static FATFS drive[2];
+	int usb = path[0] == 'u';
+	const char *free_kb = getenv(usb ? "SW_USB_FREE_KB" : "SW_SD_FREE_KB");
+	const char *size_kb = getenv(usb ? "SW_USB_KB" : "SW_SD_KB");
+	drive[usb].csize = 2;	/* (1 KB clusters, of 512-byte sectors) */
+	drive[usb].n_fatent = (DWORD)(size_kb ? strtoul(size_kb, NULL, 10) : 2048 * 1024) + 2;
+	*clusters = (DWORD)(free_kb ? strtoul(free_kb, NULL, 10) : 1024 * 1024);
+	*fs = &drive[usb];
+	return FR_OK;
+}
+
 const char *GetRootDevice(void)
 {
 	return getenv("SW_GAME_DEV");

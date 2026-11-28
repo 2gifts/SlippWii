@@ -28,6 +28,7 @@
 #include "ff_utf8.h"
 #include "diskio.h"
 #include "accounts.h"
+#include "storage.h"
 
 extern FATFS *devices[2];
 extern u32 Shutdown;	/* menu.c */
@@ -364,36 +365,100 @@ static const char *game_dev(void)
 	return devices[strcmp(dev, "sd") == 0 ? DEV_SD : DEV_USB] ? dev : home_dev();
 }
 
-/* The account signed in, saved in accounts/ (first, if it was only user.json) with the codes its
- * games left. 0, or -1: then nothing is to change. */
+/* A code history as the kernel writes it (so_exi.c): "SLDC", a count of at most 8, 17 bytes a code. */
+static int history_ok(const u8 *b, u32 n)
+{
+	return b && n >= 5 && memcmp(b, "SLDC", 4) == 0 && b[4] <= 8 && n >= 5 + 17u * b[4];
+}
+
+/* One code of a history: its length, then its bytes (the rest of its 16 is not looked at). */
+static int same_code(const u8 *a, const u8 *b)
+{
+	return a[0] == b[0] && a[0] <= 16 && memcmp(a + 1, b + 1, a[0]) == 0;
+}
+
+/* The account's codes from the drive the games are played from, then the ones only the other drive
+ * has (a game played from there), into accounts/: 0, or -1 when they could not be written. */
+static int keep_histories(const char *file)
+{
+	u8 out[HISTORY_MAX];
+	char path[128];
+	int k, d, i, j, found;
+	for (k = 0; k < 2; k++) {
+		u32 n = 5;
+		memcpy(out, "SLDC", 4);
+		out[4] = 0;
+		found = 0;
+		for (d = -1; d < 2; d++) {	/* (-1: the game's drive, first) */
+			const char *dev = d < 0 ? game_dev() : dev_names[d];
+			u32 size;
+			u8 *buf;
+			if (d >= 0 && (!devices[d] || strcmp(dev, game_dev()) == 0))
+				continue;
+			path_of(path, sizeof(path), dev, histories[k]);
+			buf = load(path, &size, HISTORY_MAX);
+			if (history_ok(buf, size)) {
+				found = 1;
+				for (i = 0; i < buf[4] && out[4] < 8; i++) {
+					const u8 *code = buf + 5 + 17 * i;
+					for (j = 0; j < out[4] && !same_code(out + 5 + 17 * j, code); j++)
+						;
+					if (j == out[4]) {
+						memcpy(out + n, code, 17);
+						n += 17;
+						out[4]++;
+					}
+				}
+			}
+			free(buf);
+		}
+		if (!found)
+			continue;	/* (none played: what accounts/ has stays) */
+		saved_path(path, sizeof(path), file, history_kinds[k]);
+		if (save(path, out, n) < 0)
+			return -1;
+	}
+	return 0;
+}
+
+/* The account signed in, saved in accounts/ (its user.json as it is now, under a new name if it was
+ * only user.json) with the codes its games left. 0, or -1: then nothing is to change. */
 static int keep_active(void)
 {
-	char from[128], to[128];
+	char from[128], to[128], file[64];
 	Account *a;
-	int k;
 	if (active < 0)
 		return 0;
 	a = &list[active];
-	if (!a->file[0]) {
-		char file[64];
+	if (a->file[0]) {
+		strcpy(file, a->file);
+	} else {
 		snprintf(from, sizeof(from), "%s:/slippwii/accounts", home_dev());
 		f_mkdir_char(from);
 		new_file_name(a, file, sizeof(file));
-		path_of(from, sizeof(from), home_dev(), "user.json");
-		saved_path(to, sizeof(to), file, NULL);
-		if (copy_file(from, to, FILE_MAX) != 0)
-			return -1;
-		strcpy(a->file, file);
 	}
-	for (k = 0; k < 2; k++) {
-		path_of(from, sizeof(from), game_dev(), histories[k]);
-		saved_path(to, sizeof(to), a->file, history_kinds[k]);
-		if (copy_file(from, to, HISTORY_MAX) == 1 && strcmp(game_dev(), home_dev()) != 0) {
-			path_of(from, sizeof(from), home_dev(), histories[k]);
-			copy_file(from, to, HISTORY_MAX);
-		}
-	}
-	return 0;
+	path_of(from, sizeof(from), home_dev(), "user.json");
+	saved_path(to, sizeof(to), file, NULL);
+	if (copy_file(from, to, FILE_MAX) != 0)
+		return -1;
+	strcpy(a->file, file);
+	return keep_histories(file);
+}
+
+/* A user.json about to be removed, saved in accounts/ first when it is an account not saved there
+ * (one put on the USB drive by hand, say). 0, or -1: then it must stay. */
+static int keep_if_unsaved(const char *path)
+{
+	Account a;
+	char to[128], file[64];
+	memset(&a, 0, sizeof(a));
+	if (Accounts_ReadFile(path, a.name, a.code, a.uid) != 1 || find_uid(a.uid) >= 0)
+		return 0;
+	snprintf(to, sizeof(to), "%s:/slippwii/accounts", home_dev());
+	f_mkdir_char(to);
+	new_file_name(&a, file, sizeof(file));
+	saved_path(to, sizeof(to), file, NULL);
+	return copy_file(path, to, FILE_MAX) == 0 ? 0 : -1;
 }
 
 /* The code histories on every drive: the account's (none if it has none, or `a` is NULL). */
@@ -426,7 +491,8 @@ static void remove_signed_in(const char *uid)
 			continue;
 		path_of(path, sizeof(path), dev_names[d], "user.json");
 		if (!uid || (Accounts_ReadFile(path, NULL, NULL, u) == 1 && strcmp(u, uid) == 0))
-			remove_file(path);
+			if (keep_if_unsaved(path) == 0)
+				remove_file(path);
 	}
 }
 
@@ -460,17 +526,68 @@ static void adopt_old_files(void)
 	f_closedir(&dir);
 }
 
+/* What a power cut between save()'s two steps leaves: NAME.new, its NAME gone. Put in its place when
+ * it is whole (an account, or a code history); a NAME.new beside its NAME is one whose writing was
+ * cut, and is removed. */
+static void finish_saves(const char *dir_path)
+{
+	static FILINFO info;
+	static char names[MAX_ACCOUNTS][64];
+	char name[64], path[128], tmp[128];
+	WCHAR wa[128], wb[128];
+	int n = 0, i;
+	DIR dir;
+	if (f_opendir_char(&dir, dir_path) != FR_OK)
+		return;
+	while (n < MAX_ACCOUNTS && f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+		size_t len;
+		if ((info.fattrib & AM_DIR) || !ascii_name(&info, name, sizeof(name)))
+			continue;
+		len = strlen(name);
+		if (len > 4 && strcmp(name + len - 4, ".new") == 0)
+			strcpy(names[n++], name);
+	}
+	f_closedir(&dir);	/* (then renamed: not while the directory is being read) */
+	for (i = 0; i < n; i++) {
+		size_t len = strlen(names[i]) - 4;
+		u32 size;
+		u8 *buf;
+		int whole;
+		snprintf(tmp, sizeof(tmp), "%s/%s", dir_path, names[i]);
+		snprintf(path, sizeof(path), "%s/%.*s", dir_path, (int)len, names[i]);
+		buf = load(path, &size, FILE_MAX);
+		if (buf) {
+			unload(buf, size);
+			remove_file(tmp);
+			continue;
+		}
+		if (len > 5 && strncasecmp(names[i] + len - 5, ".json", 5) == 0) {
+			whole = Accounts_ReadFile(tmp, NULL, NULL, NULL) == 1;
+		} else {
+			buf = load(tmp, &size, HISTORY_MAX);
+			whole = history_ok(buf, size);
+			free(buf);
+		}
+		if (whole) {
+			wide(tmp, wa, 128);
+			wide(path, wb, 128);
+			f_rename(wa, wb);
+		}
+	}
+}
+
 void Accounts_Load(void)
 {
-	char path[128], tmp[128];
-	WCHAR wa[128], wb[128];
-	path_of(path, sizeof(path), home_dev(), "user.json");
-	snprintf(tmp, sizeof(tmp), "%s.new", path);
-	if (Accounts_ReadFile(path, NULL, NULL, NULL) == 0 && Accounts_ReadFile(tmp, NULL, NULL, NULL) == 1) {
-		wide(tmp, wa, 128);	/* a sign-in that a power cut stopped half way */
-		wide(path, wb, 128);
-		f_rename(wa, wb);
+	char path[128];
+	int d;
+	for (d = 0; d < 2; d++) {
+		if (!devices[d])
+			continue;
+		snprintf(path, sizeof(path), "%s:/slippwii", dev_names[d]);
+		finish_saves(path);
 	}
+	snprintf(path, sizeof(path), "%s:/slippwii/accounts", home_dev());
+	finish_saves(path);
 	scan();
 }
 
@@ -494,10 +611,22 @@ static void tell(u32 color, const char *fmt, ...)
 	message_color = color;
 }
 
+/* Why a file could not be written: the card full, or (with room left) locked or damaged. */
+static void tell_write_failed(const char *what)
+{
+	const char *drive = devices[DEV_SD] ? "SD card" : "USB drive";
+	Storage_Update();
+	if (Storage_Full())
+		tell(MAROON, "The %s is full: %s. Make room.", drive, what);
+	else
+		tell(MAROON, "Could not write to the %s: %s.", drive, what);
+}
+
 static void sign_in(int i)
 {
 	char from[128], to[128];
 	Account a = list[i];
+	int res;
 	if (a.damaged) {
 		tell(MAROON, "%s is not a Slippi account.", a.file);
 		return;
@@ -507,22 +636,28 @@ static void sign_in(int i)
 		return;
 	}
 	if (keep_active() < 0) {
-		tell(MAROON, "Could not save the account signed in.");
+		tell_write_failed("nothing changed");
 		return;
 	}
 	saved_path(from, sizeof(from), a.file, NULL);
 	path_of(to, sizeof(to), home_dev(), "user.json");
-	if (copy_file(from, to, FILE_MAX) != 0) {
-		tell(MAROON, "Could not write to the %s.", devices[DEV_SD] ? "SD card" : "USB drive");
+	res = copy_file(from, to, FILE_MAX);
+	if (res != 0) {
+		if (res > 0)
+			tell(MAROON, "Could not read accounts/%.24s.", a.file);
+		else
+			tell_write_failed("still signed in as before");
 		scan();
 		return;
 	}
 	if (strcmp(home_dev(), "sd") == 0 && devices[DEV_USB]) {
 		path_of(to, sizeof(to), "usb", "user.json");
-		remove_file(to);	/* (slippwii.c puts the new one there when a game starts from it) */
+		if (keep_if_unsaved(to) == 0)
+			remove_file(to);	/* (slippwii.c puts the new one there when a game starts from it) */
 	}
 	put_histories(&a);
 	scan();
+	Storage_Update();
 	tell(GREEN, "Signed in as %s (%s).", a.name, a.code);
 }
 
@@ -535,12 +670,13 @@ static void sign_out(void)
 	}
 	a = list[active];
 	if (keep_active() < 0) {
-		tell(MAROON, "Could not save %s first: still signed in.", a.name);
+		tell_write_failed("still signed in");
 		return;
 	}
 	remove_signed_in(NULL);
 	put_histories(NULL);
 	scan();
+	Storage_Update();
 	tell(BLACK, "Signed out. %s is still saved here.", a.name);
 }
 

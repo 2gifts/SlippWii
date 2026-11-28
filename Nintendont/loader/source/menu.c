@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "Config.h"
 #include "update.h"
 #include "accounts.h"
+#include "storage.h"
 #include "titles.h"
 #include "dip.h"
 #include <stdio.h>
@@ -2061,11 +2062,28 @@ void PrintBuildInfo(void)
 		const char *g = strstr(NIN_GIT_VERSION, "-g");
 		strncpy(rev, g ? g + 2 : NIN_GIT_VERSION, g ? 7 : 10);
 	}
-	PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*0,
-		"[SlippWii %s][IOS%u v%u]", SLIPPWII_VERSION,
+	// The revision beside the version, when the two fit before the buttons' column (41 characters)
+	char first[64];
+	snprintf(first, sizeof(first), "[SlippWii %s %s][IOS%u v%u]", SLIPPWII_VERSION, rev,
 		*(vu16*)0x80003140, *(vu16*)0x80003142);
-	PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*1,
-		"Built   : " __DATE__ " " __TIME__ " %s", rev);
+	if (strlen(first) > 41)
+		snprintf(first, sizeof(first), "[SlippWii %s][IOS%u v%u]", SLIPPWII_VERSION,
+			*(vu16*)0x80003140, *(vu16*)0x80003142);
+	PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*0, "%s", first);
+
+	// How full the drive is that Slippi writes to (storage.c): replays, codes and the account
+	// stop being saved on a full one, and nothing else would say so
+	const char *drive, *spaceText;
+	u32 permille, spaceColor;
+	if (Storage_Bar(&drive, &permille, &spaceText, &spaceColor))
+	{
+		const int barX = MENU_POS_X + 40, barY = MENU_POS_Y + 20*1 + 4, barW = 120, barH = 12;
+		u32 fill = spaceColor == BLACK ? DARK_BLUE : spaceColor;
+		PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*1, "%s", drive);
+		GRRLIB_Rectangle(barX, barY, barW * permille / 1000, barH, fill, true);
+		GRRLIB_Rectangle(barX, barY, barW, barH, spaceColor == BLACK ? GRAY : fill, false);
+		PrintFormat(DEFAULT_SIZE, spaceColor, barX + barW + 10, MENU_POS_Y + 20*1, "%s", spaceText);
+	}
 
 	// Who is signed in to Slippi (accounts.c), on every screen from the start
 	u32 accountColor;

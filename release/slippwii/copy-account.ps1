@@ -157,6 +157,21 @@ if ($cards.Count -gt 1) {
     if ($n -match '^\d+$' -and [int]$n -ge 1 -and [int]$n -le $cards.Count) { $card = $cards[[int]$n - 1] }
 }
 
+# The card's free space: a full one saves nothing (no account, no replays, no codes), and Windows'
+# own error would not say why.
+$free = $null
+try { $free = ([IO.DriveInfo]::new([IO.Path]::GetPathRoot((Resolve-Path $card).Path))).AvailableFreeSpace } catch {}
+if ($null -ne $free -and $free -lt 1MB) {
+    Stop-Copy ("The SD card is full, so nothing can be copied to it.`n" +
+        "Make room: move the replays in its Slippi folder (Game_*.slp, about 3 MB each)`n" +
+        "to this PC, then run this again.")
+}
+if ($null -ne $free -and $free -lt 100MB) {
+    Write-Host ("The SD card is almost full ({0} MB left): the Wii stops saving replays and" -f [int]($free / 1MB))
+    Write-Host "connect codes when it is. Moving the replays in its Slippi folder to this PC makes room."
+    Write-Host ''
+}
+
 # 3. Save it in slippwii\accounts (over its earlier copy there, if any: the
 #    login may be newer), with its codes; sign in with it when nobody is.
 $slippwii = Join-Path $card 'slippwii'

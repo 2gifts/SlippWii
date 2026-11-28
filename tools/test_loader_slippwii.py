@@ -141,7 +141,7 @@ def main():
         host = LOADER / 'tests/host'
         subprocess.run([*args.cc.split(), '-Wall', '-Werror', '-O1', '-I', str(host / 'include'), '-I', str(host),
                         '-I', str(LOADER / 'include'), '-I', str(LOADER / 'source'), str(host / 'loader_stubs.c'),
-                        str(LOADER / 'source/slippwii.c'), str(LOADER / 'source/accounts.c'), str(LOADER / 'source/vcdiff.c'),
+                        str(LOADER / 'source/slippwii.c'), str(LOADER / 'source/accounts.c'), str(LOADER / 'source/storage.c'), str(LOADER / 'source/vcdiff.c'),
                         str(LOADER / 'source/hsd_links.c'), '-o', str(exe)], check=True)
         ciso = tmp / 'melee.ciso'
         make_ciso(iso, ciso)
