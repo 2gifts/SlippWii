@@ -27,6 +27,7 @@ typedef unsigned char BYTE;
 #define MAROON 0x800000FF
 #define GREEN 0x00C108FF
 #define GRAY 0x808080FF
+#define ORANGE 0xFF9800FF
 #define DARK_BLUE 0x00173bFF
 #define ARROW_RIGHT ">"
 #define DEFAULT_SIZE 16
@@ -52,8 +53,10 @@ typedef struct {
 	FILE *fp;
 	u64 size;
 } FIL;
+typedef uint32_t DWORD;
 typedef struct {
-	int dummy;
+	uint16_t csize;		/* (f_getfree's: the drive's size, from $SW_SD_KB / $SW_USB_KB) */
+	DWORD n_fatent;
 } FATFS;
 typedef uint16_t WCHAR;
 #define AM_DIR 0x10
@@ -67,6 +70,8 @@ typedef struct {
 } FILINFO;
 
 FRESULT f_open_char(FIL *fp, const char *path, BYTE mode);
+/* The free space: $SW_SD_FREE_KB of $SW_SD_KB (or USB), in clusters of 1 KB; 1 GB of 2 by default. */
+FRESULT f_getfree(const WCHAR *path, DWORD *clusters, FATFS **fs);
 FRESULT f_read(FIL *fp, void *buf, UINT n, UINT *got);
 FRESULT f_write(FIL *fp, const void *buf, UINT n, UINT *wrote);
 FRESULT f_lseek(FIL *fp, u64 offset);

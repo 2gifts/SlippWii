@@ -4,13 +4,15 @@
  *
  *   accounts_host header   prints the header line
  *   accounts_host menu     the account screen, then the header
- *   accounts_host start    the question at Melee's start, its answer, then the header */
+ *   accounts_host start    the question at Melee's start, its answer, then the header
+ * Each ends with the header's storage bar (storage.c). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "loader_stubs.h"
 #include "accounts.h"
+#include "storage.h"
 
 extern FATFS *devices[2];
 static FATFS present;
@@ -22,6 +24,19 @@ static void print_header(void)
 	printf("HEADER%s %s\n", color == MAROON ? "!" : color == GREEN ? "+" : " ", line);
 }
 
+/* STORAGE drive permille colour text ("STORAGE -" when no drive could be read) */
+static void print_storage(void)
+{
+	const char *drive, *text;
+	u32 permille, color;
+	if (!Storage_Bar(&drive, &permille, &text, &color)) {
+		printf("STORAGE -\n");
+		return;
+	}
+	printf("STORAGE %s %u %s %s\n", drive, (unsigned)permille,
+	       color == MAROON ? "red" : color == ORANGE ? "orange" : "black", text);
+}
+
 int main(int argc, char **argv)
 {
 	const char *what = argc > 1 ? argv[1] : "header";
@@ -30,10 +45,12 @@ int main(int argc, char **argv)
 	if (getenv("SW_USB"))
 		devices[DEV_USB] = &present;
 	Accounts_Load();
+	Storage_Update();
 	if (!strcmp(what, "menu"))
 		Accounts_Menu();
 	else if (!strcmp(what, "start"))
 		printf("PICKED %d\n", Accounts_PickAtStart());
 	print_header();
+	print_storage();
 	return 0;
 }

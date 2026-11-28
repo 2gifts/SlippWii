@@ -59,7 +59,7 @@ def main():
         subprocess.run([*shlex.split(args.cc), '-Wall', '-Werror', '-O1', '-std=gnu89', '-DSW_NO_MAIN',
                         '-I', str(host / 'include'), '-I', str(host), '-I', str(LOADER / 'include'),
                         str(host / 'loader_stubs.c'), str(host / 'accounts_main.c'),
-                        str(LOADER / 'source/accounts.c'), '-o', str(exe)], check=True)
+                        str(LOADER / 'source/accounts.c'), str(LOADER / 'source/storage.c'), '-o', str(exe)], check=True)
         cards = 0
 
         def card(user=None, saved=(), usb=False, files=None):
@@ -83,8 +83,9 @@ def main():
                 (u / 'slippwii').mkdir(parents=True)
             return sd, u
 
-        def run(what, sd, usb=None, answers='', game_dev='sd'):
-            env = dict(os.environ, SW_SD=str(sd), SW_GAME_DEV=game_dev, SW_ANSWERS=answers)
+        def run(what, sd, usb=None, answers='', game_dev='sd', **space):
+            env = dict(os.environ, SW_SD=str(sd), SW_GAME_DEV=game_dev, SW_ANSWERS=answers,
+                       **{k: str(v) for k, v in space.items()})
             if usb:
                 env['SW_USB'] = str(usb)
             res = subprocess.run([str(exe), what], env=env, capture_output=True, text=True)
@@ -105,7 +106,7 @@ def main():
             try:
                 fn()
                 print(f'ok   {title}')
-            except Fail as e:
+            except (Fail, OSError) as e:  # (a file expected and not there: a failure, not the end of the run)
                 print(f'FAIL {title}: {e}')
                 failures += 1
 
@@ -114,6 +115,43 @@ def main():
                 raise Fail(text + ('\n' + out if out else ''))
 
         # ---- the header ----
+
+        def storage(out):
+            return [line for line in out.splitlines() if line.startswith('STORAGE')][-1]
+
+        def storage_bar():
+            sd, _ = card(user=ALICE)
+            line = storage(run('header', sd, SW_SD_KB=2048 * 1024, SW_SD_FREE_KB=995 * 1024))
+            expect(line == 'STORAGE SD 514 black 995 MB free', line)
+            line = storage(run('header', sd, SW_SD_KB=32 * 1024 * 1024, SW_SD_FREE_KB=12 * 1024 * 1024))
+            expect(line == 'STORAGE SD 625 black 12 GB free', line)
+            line = storage(run('header', sd, SW_SD_KB=2048 * 1024, SW_SD_FREE_KB=23 * 1024))
+            expect(line == 'STORAGE SD 988 orange 23 MB left', line)
+            line = storage(run('header', sd, SW_SD_KB=2048 * 1024, SW_SD_FREE_KB=2 * 1024))
+            expect(line == "STORAGE SD 999 red FULL: replays won't save", line)
+        case("the storage bar: the space free, orange under 100 MB, red when a replay won't fit", storage_bar)
+
+        def storage_fuller_drive():
+            sd, usb = card(user=ALICE, usb=True)
+            line = storage(run('header', sd, usb=usb, game_dev='usb', SW_SD_FREE_KB=900 * 1024,
+                               SW_USB_KB=64 * 1024 * 1024, SW_USB_FREE_KB=40 * 1024))
+            expect(line == 'STORAGE USB 999 orange 40 MB left', 'the games are on USB, nearly full: ' + line)
+            line = storage(run('header', sd, usb=usb, game_dev='usb', SW_SD_FREE_KB=3 * 1024,
+                               SW_USB_KB=64 * 1024 * 1024, SW_USB_FREE_KB=40 * 1024 * 1024))
+            expect(line.startswith('STORAGE SD') and 'red' in line, 'the accounts\' SD card full: ' + line)
+        case('the storage bar: the fuller of the games\' drive and the accounts\' one', storage_fuller_drive)
+
+        def sign_in_card_full():
+            sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('BOBB-456.json', BOB)])
+            acc = sd / 'slippwii/accounts'
+            acc.chmod(stat.S_IRUSR | stat.S_IXUSR)  # (as a full card: nothing can be written)
+            try:
+                out = run('menu', sd, answers='DAB', SW_SD_FREE_KB=200)
+            finally:
+                acc.chmod(stat.S_IRWXU)
+            expect('The SD card is full: nothing changed. Make room.' in out, 'not told the card is full', out)
+            expect((sd / 'slippwii/user.json').read_bytes() == ALICE, 'switched', out)
+        case('switching on a full card: told the card is full, still signed in as before', sign_in_card_full)
 
         def header_signed_in():
             sd, _ = card(user=ALICE)
@@ -204,10 +242,53 @@ def main():
                 out = run('menu', sd, answers='DAB')
             finally:
                 acc.chmod(stat.S_IRWXU)
-            expect('Could not save the account signed in.' in out, 'no message', out)
+            expect('Could not write to the SD card: nothing changed.' in out, 'no message', out)
             expect((sd / 'slippwii/user.json').read_bytes() == ALICE, 'switched without saving Alice')
             expect(header(out) == 'HEADER+ Account : Alice (ALIC#123)', 'header', out)
         case("a drive that can't be written: still signed in as before, and told", write_fails)
+
+        def codes_write_fails():
+            sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('BOBB-456.json', BOB)],
+                         files={'slippwii/direct-codes.bin': history('ALIV#001'),
+                                'slippwii/accounts/BOBB-456.direct.bin': history('BOBS#999')})
+            (sd / 'slippwii/accounts/ALIC-123.direct.bin.new').mkdir()  # (Alice's codes can't be written)
+            out = run('menu', sd, answers='DAB')
+            expect('Could not write to the SD card: nothing changed.' in out, 'no message', out)
+            expect((sd / 'slippwii/user.json').read_bytes() == ALICE, 'switched without saving Alice', out)
+            expect((sd / 'slippwii/direct-codes.bin').read_bytes() == history('ALIV#001'), "Alice's codes lost", out)
+        case("Alice's codes can't be saved: not switched, her codes where they were", codes_write_fails)
+
+        def stray_usb_account():
+            sd, usb = card(user=ALICE, saved=[('ALIC-123.json', ALICE)], usb=True)
+            (usb / 'slippwii/user.json').write_bytes(SAM)
+            out = run('menu', sd, usb=usb, game_dev='usb', answers='XB')
+            expect(not (usb / 'slippwii/user.json').exists(), 'user.json left on the USB drive', out)
+            expect((sd / 'slippwii/accounts/SAMM-789.json').read_bytes() == SAM, "Sam's login (only on USB) lost", out)
+        case("sign out with another account's user.json on the USB drive: that one saved first", stray_usb_account)
+
+        def saved_copy_refreshed():
+            old = account('Old Alice', 'ALIC#123')
+            sd, _ = card(user=ALICE, saved=[('ALIC-123.json', old)])
+            out = run('menu', sd, answers='XB')
+            expect((sd / 'slippwii/accounts/ALIC-123.json').read_bytes() == ALICE,
+                   "accounts/ kept the older copy, not user.json as it was", out)
+        case('signing out: the saved copy is user.json as it was, not an older one', saved_copy_refreshed)
+
+        def power_cut_accounts():
+            acc = 'slippwii/accounts/'
+            sd, _ = card(saved=[('ALIC-123.json', ALICE)],
+                         files={acc + 'BOBB-456.json.new': BOB, acc + 'BOBB-456.direct.bin.new': history('BOBS#999'),
+                                acc + 'ALIC-123.json.new': b'{"uid":"half wri',
+                                acc + 'SAMM-789.json.new': b'{"uid":"half wri'})
+            out = run('header', sd)
+            a = sd / acc
+            expect((a / 'BOBB-456.json').read_bytes() == BOB, 'Bob not put back', out)
+            expect((a / 'BOBB-456.direct.bin').read_bytes() == history('BOBS#999'), "Bob's codes not put back", out)
+            expect((a / 'ALIC-123.json').read_bytes() == ALICE and not (a / 'ALIC-123.json.new').exists(),
+                   'a half-written copy beside a whole file: not removed, or used', out)
+            expect(not (a / 'SAMM-789.json').exists(), 'a half-written file put in place', out)
+            expect(header(out) == 'HEADER! Account : none (2 saved)', 'header', out)
+        case('a power cut while saving in accounts/: whole files put back, half-written ones not', power_cut_accounts)
 
         def power_cut():
             sd, _ = card(saved=[('BOBB-456.json', BOB)], files={'slippwii/user.json.new': BOB})
@@ -230,9 +311,9 @@ def main():
             for d in (sd, usb):
                 expect(not (d / 'slippwii/user.json').exists(), f'user.json left on {d.name}')
                 expect(not (d / 'slippwii/direct-codes.bin').exists(), f'the codes left on {d.name}')
-            expect((sd / 'slippwii/accounts/ALIC-123.direct.bin').read_bytes() == history('XXXX#003'),
-                   "the game drive's codes (the USB drive's) were not the ones kept")
-        case('sign out: user.json and the codes off both drives; the account and its codes kept',
+            expect((sd / 'slippwii/accounts/ALIC-123.direct.bin').read_bytes() == history('XXXX#003', 'ZZZZ#001'),
+                   "not both drives' codes kept (the game drive's, the USB drive's, first)")
+        case("sign out: user.json and the codes off both drives; the account and both drives' codes kept",
              sign_out_both_drives)
 
         def sign_out_unsaved():
