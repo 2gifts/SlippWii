@@ -160,7 +160,19 @@ if ($cards.Count -gt 1) {
 # The card's free space: a full one saves nothing (no account, no replays, no codes), and Windows'
 # own error would not say why.
 $free = $null
-try { $free = ([IO.DriveInfo]::new([IO.Path]::GetPathRoot((Resolve-Path $card).Path))).AvailableFreeSpace } catch {}
+# (the drive whose root is the longest start of the card's path: E:\ on Windows, its mount point
+# elsewhere, not the system's /)
+try {
+    $at = (Resolve-Path $card).Path.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $best = ''
+    foreach ($d in [IO.DriveInfo]::GetDrives()) {
+        $root = $d.RootDirectory.FullName.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+        if ($root.Length -gt $best.Length -and $at.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -and $d.IsReady) {
+            $best = $root
+            $free = $d.AvailableFreeSpace
+        }
+    }
+} catch {}
 if ($null -ne $free -and $free -lt 1MB) {
     Stop-Copy ("The SD card is full, so nothing can be copied to it.`n" +
         "Make room: move the replays in its Slippi folder (Game_*.slp, about 3 MB each)`n" +

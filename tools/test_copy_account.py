@@ -1,7 +1,8 @@
 """Runs release/slippwii/copy-account.ps1 (what "Copy my Slippi account to SD.bat" starts) against a
 fake Slippi Launcher folder and a fake SD card: the account saved in slippwii/accounts, signed in when
 nobody is, the Direct and Teams codes Slippi Launcher remembers turned into the Wii's files (the bytes
-the kernel writes: so_exi.c), merged with the Wii's own, and a damaged history file left out.
+the kernel writes: so_exi.c), merged with the Wii's own, a damaged history file left out, and a full or almost full card (on
+macOS, where a small FAT card can be made: hdiutil).
 
 Needs PowerShell: Windows PowerShell, or PowerShell 7 ("pwsh") on macOS or Linux.
 
@@ -58,7 +59,7 @@ def main():
     failures = 0
 
     with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
+        tmp = Path(tmp).resolve()  # (macOS: /var is /private/var, the name a mounted image is known by)
         n = 0
 
         def setup(pc_account, direct=None, teams=None, card_files=None):
@@ -157,6 +158,41 @@ def main():
             expect(not (card / 'slippwii/direct-codes.bin').exists(), 'a history from nothing', out)
             expect('could not be read' in out, 'not said', out)
         case("a damaged direct-codes.json on the PC: the account still copied, its codes left out", damaged_history)
+
+        def small_card(free_kb):
+            """A 4 MB FAT disk image, mounted, with about free_kb left (macOS: hdiutil)."""
+            img, mnt = tmp / f'small{free_kb}.dmg', tmp / f'small{free_kb}'
+            subprocess.run(['hdiutil', 'create', '-quiet', '-size', '4m', '-fs', 'MS-DOS', '-volname', 'SWTEST',
+                            str(img)], check=True)
+            subprocess.run(['hdiutil', 'attach', '-quiet', '-mountpoint', str(mnt), str(img)], check=True)
+            (mnt / 'slippwii').mkdir()
+            (mnt / 'slippwii/netplay.gct').write_bytes(b'')
+            left = shutil.disk_usage(mnt).free
+            (mnt / 'filler').write_bytes(bytes(max(0, left - free_kb * 1024)))
+            return mnt
+
+        def full_cards():
+            if not shutil.which('hdiutil'):
+                print('skip a full card: needs macOS (hdiutil) to make one')
+                return
+            appdata, _ = setup(ALICE)
+            for free_kb, stops in ((16, True), (2048, False)):
+                mnt = small_card(free_kb)
+                try:
+                    env = dict(os.environ, APPDATA=str(appdata))
+                    res = subprocess.run([args.powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                                          str(SCRIPT), '-Here', str(mnt)], env=env, capture_output=True, text=True,
+                                         stdin=subprocess.DEVNULL)
+                    out = res.stdout + res.stderr
+                    if stops:
+                        expect(res.returncode == 1 and 'The SD card is full' in out, 'not stopped on a full card', out)
+                        expect(not (mnt / 'slippwii/user.json').exists(), 'written to a full card', out)
+                    else:
+                        expect(res.returncode == 0 and 'almost full' in out, 'not warned', out)
+                        expect((mnt / 'slippwii/user.json').read_bytes() == ALICE, 'not copied', out)
+                finally:
+                    subprocess.run(['hdiutil', 'detach', '-quiet', str(mnt)])
+        case('a full card: stopped, nothing written; an almost full one: warned, copied', full_cards)
 
     print('PASS' if not failures else f'{failures} FAILED')
     return 1 if failures else 0
