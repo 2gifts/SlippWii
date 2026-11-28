@@ -174,14 +174,11 @@ static const char *desc_update[] = {
 	NULL
 };
 static const char *desc_account[] = {
-	"Press A: who is signed in to",
-	"Slippi on this Wii, and the",
-	"accounts saved on the card.",
+	"Press A: switch accounts, sign",
+	"out, or forget one.",
 	"",
-	"Sign in with one, sign out, or",
-	"forget one. To add one, copy",
-	"its user.json from a PC into",
-	"slippwii/accounts/.",
+	"To add one, copy its user.json",
+	"into slippwii/accounts/.",
 	NULL
 };
 static const char *desc_slippi_replays[] = {
@@ -330,6 +327,9 @@ FPAD_WRAPPER_REPEAT(Down)
 FPAD_WRAPPER_REPEAT(Left)
 FPAD_WRAPPER_REPEAT(Right)
 inline u32 SettingY(u32 row) { return 127 + 15 * row; }
+// The Slippi page: a small gap under its two actions (Check for Updates, Slippi Account), not a
+// whole blank row, which would push its last Melee code off the bottom of the screen.
+inline u32 SlippiY(u32 row) { return SettingY(row) + (row > NIN_SLIPPI_ACCOUNT ? 6 : 0); }
 
 u32 Shutdown = 0;
 void SetShutdown(void) { Shutdown = 1; }
@@ -1027,6 +1027,12 @@ static const char *const *GetMeleeDescription(int posX)
 	return item->description;
 }
 
+/* Where the settings cursor is drawn: the Slippi page has its gap (SlippiY). */
+static u32 CursorY(const MenuCtx *ctx)
+{
+	return ctx->pages.selected == PAGE_SLIPPI_SETTINGS ? SlippiY(ctx->settings.posX) : SettingY(ctx->settings.posX);
+}
+
 /**
  * Get a description for the Settings menu.
  * @param ctx	[in] Menu context.
@@ -1097,7 +1103,7 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 	if (FPAD_Down_Repeat(ctx))
 	{
 		// Down: Move the cursor down by 1 setting.
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START - 20, SettingY(ctx->settings.posX), " " );
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START - 20, CursorY(ctx), " " );
 		ctx->settings.posX++;
 
 		switch (ctx->pages.selected) {
@@ -1148,7 +1154,7 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 	else if (FPAD_Up_Repeat(ctx))
 	{
 		// Up: Move the cursor up by 1 setting.
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START - 20, SettingY(ctx->settings.posX), " " );
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START - 20, CursorY(ctx), " " );
 		ctx->settings.posX--;
 
 		switch (ctx->pages.selected) {
@@ -1559,51 +1565,51 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 	else 
 	{
 		// SlippWii's updater (update.c): an action
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 				"%-18s", "Check for Updates");
 		ListLoopIndex++;
 
 		// The Slippi accounts on the card (accounts.c): an action
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 				"%-18s", "Slippi Account");
 		ListLoopIndex++;
 
 		// Slippi Replays
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 				"%-18s:%-4s", "Slippi Replays", (ncfg->Config & (NIN_CFG_SLIPPI_REPLAYS)) ? "Yes" : "No ");
 		ListLoopIndex++;
 
 		if (ncfg->Config & (NIN_CFG_SLIPPI_REPLAYS))
 		{
 			// Slippi Replays LED
-			PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+			PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 					"%-18s:%-4s", "Slippi Replays LED", ncfg->ReplaysLED == 0 ? "Yes" : "No");
 		}
 		ListLoopIndex++;
 
 		// Slippi Port A
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 				"%-18s:%-4s", "Slippi on Port A", (ncfg->Config & (NIN_CFG_SLIPPI_PORT_A)) ? "Yes" : "No ");
 		ListLoopIndex++;
 
 		// Custom Cheats
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 				"%-18s:%-4s", "Custom Cheats/GCT", (ncfg->Config & (NIN_CFG_CHEATS)) ? "Yes" : "No ");
 		ListLoopIndex++;
 
 		// SlippWii's switches: the log, and Slippi Dolphin's optional codes
 		unsigned int sw;
 		for (sw = 0; sw < SLIPPWII_SWITCHES; sw++) {
-			PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(slippwiiSwitches[sw].row),
+			PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(slippwiiSwitches[sw].row),
 					"%-18s:%-4s", slippwiiSwitches[sw].name, (ncfg->Config & slippwiiSwitches[sw].bit) ? "Yes" : "No ");
 		}
 		// Quick Chat, as Slippi Dolphin's setting: everywhere, in Direct only, or not at all
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(NIN_SLIPPI_QUICK_CHAT),
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(NIN_SLIPPI_QUICK_CHAT),
 				"%-18s:%-6s", "Quick Chat", (ncfg->Config & NIN_CFG_SW_NO_CHAT) ? "No" :
 				(ncfg->Config & NIN_CFG_SW_CHAT_DIRECT) ? "Direct" : "Yes");
 		ListLoopIndex = NIN_SLIPPI_BLANK_1;
 
-		PrintFormat(14, DARK_BLUE, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex), "MELEE CODES");
+		PrintFormat(14, DARK_BLUE, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex), "MELEE CODES");
 		ListLoopIndex++;
 
 		const MeleeCodeConfig *codeConfig = GetMeleeCodeConfig();
@@ -1613,7 +1619,7 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 				const MeleeCodeLineItem *item = codeConfig->items[i];
 				const MeleeCodeOption *option = item->options[meleeCodeSelectionIndices[i]];
 
-				PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+				PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 						"%-15s:%s", item->name, option->name);
 				ListLoopIndex++;
 		}
@@ -1621,7 +1627,7 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 
 	// Draw the cursor
 	u32 cursor_color = BLACK;
-	PrintFormat(MENU_SIZE, cursor_color, MENU_POS_X + SETTINGS_X_START - 20, SettingY(ctx->settings.posX), ARROW_RIGHT);
+	PrintFormat(MENU_SIZE, cursor_color, MENU_POS_X + SETTINGS_X_START - 20, CursorY(ctx), ARROW_RIGHT);
 
 	// Print a description for the selected option.
 	// `desc` contains pointers to lines and is terminated with NULL.
