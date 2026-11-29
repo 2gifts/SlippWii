@@ -391,7 +391,8 @@ def tests(exe, work, args):
     check('a manifest by another key: refused, nothing installed', 'check -2' in line and not tree(card2), line)
     srv.files['update-wrong.txt'] = sign_update.manifest(key, '1.5.0', zip2, url=f'{srv.url}/plain/release.zip')
     line = update('1.4.0', name='update-wrong.txt')
-    check('a zip of another size than the manifest says: refused, nothing installed', 'download -13' in line and not tree(card2), line)
+    # (since 1.8.0's resumed downloads, a size the manifest doesn't say is found by the SHA-256 check: -20)
+    check('a zip of another size than the manifest says: refused, nothing installed', 'download -20' in line and not tree(card2), line)
     changed = bytearray(zip1)
     changed[len(changed) // 3] ^= 1
     srv.files['changed.zip'] = bytes(changed)
