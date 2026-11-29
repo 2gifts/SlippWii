@@ -499,8 +499,9 @@ static void remove_signed_in(const char *uid)
 
 /* What a power cut between save()'s two steps leaves: NAME.new, its NAME gone. Put in its place when
  * it is whole (an account, or a code history); a NAME.new beside its NAME is one whose writing was
- * cut, and is removed. */
-static void finish_saves(const char *dir_path)
+ * cut, and is removed. In slippwii/ only the files this writes there are looked at (user.json and the
+ * code histories: the updater has its own NAME.new files there); in accounts/, all. */
+static void finish_saves(const char *dir_path, int ours_only)
 {
 	static FILINFO info;
 	static char names[MAX_ACCOUNTS][64];
@@ -515,6 +516,9 @@ static void finish_saves(const char *dir_path)
 		if ((info.fattrib & AM_DIR) || !ascii_name(&info, name, sizeof(name)))
 			continue;
 		len = strlen(name);
+		if (ours_only && strcmp(name, "user.json.new") != 0 && strncmp(name, histories[0], strlen(histories[0])) != 0 &&
+		    strncmp(name, histories[1], strlen(histories[1])) != 0)
+			continue;
 		if (len > 4 && strcmp(name + len - 4, ".new") == 0)
 			strcpy(names[n++], name);
 	}
@@ -555,10 +559,10 @@ void Accounts_Load(void)
 		if (!devices[d])
 			continue;
 		snprintf(path, sizeof(path), "%s:/slippwii", dev_names[d]);
-		finish_saves(path);
+		finish_saves(path, 1);
 	}
 	snprintf(path, sizeof(path), "%s:/slippwii/accounts", home_dev());
-	finish_saves(path);
+	finish_saves(path, 0);
 	scan();
 }
 
@@ -658,11 +662,32 @@ static void sign_out(void)
 	tell(BLACK, "Signed out. %s is still saved here.", a.name);
 }
 
+/* An account in accounts/ is NAME.json and every NAME.* beside it (its code histories, its Lucky Stats
+ * key, whatever is kept for it later): all of them, for forgetting it. */
+static void remove_account_files(const char *file)
+{
+	static FILINFO info;
+	static char names[16][64];
+	char dir_path[64], name[64], path[128];
+	size_t stem = strlen(file) > 5 ? strlen(file) - 4 : 0;	/* (NAME and its dot: "ABCD-123.") */
+	int n = 0, i;
+	DIR dir;
+	snprintf(dir_path, sizeof(dir_path), "%s:/slippwii/accounts", home_dev());
+	if (!stem || f_opendir_char(&dir, dir_path) != FR_OK)
+		return;
+	while (n < 16 && f_readdir(&dir, &info) == FR_OK && info.fname[0])
+		if (!(info.fattrib & AM_DIR) && ascii_name(&info, name, sizeof(name)) && strncasecmp(name, file, stem) == 0)
+			strcpy(names[n++], name);
+	f_closedir(&dir);	/* (then removed: not while the directory is being read) */
+	for (i = 0; i < n; i++) {
+		snprintf(path, sizeof(path), "%.63s/%.63s", dir_path, names[i]);
+		remove_file(path);
+	}
+}
+
 static void forget(int i)
 {
-	char path[128];
 	Account a = list[i];
-	int k;
 	if (!a.damaged) {
 		if (i == active) {
 			LuckyStats_AccountChange();
@@ -670,14 +695,8 @@ static void forget(int i)
 		}
 		remove_signed_in(a.uid);
 	}
-	if (a.file[0]) {
-		saved_path(path, sizeof(path), a.file, NULL);
-		remove_file(path);
-		for (k = 0; k < 2; k++) {
-			saved_path(path, sizeof(path), a.file, history_kinds[k]);
-			remove_file(path);
-		}
-	}
+	if (a.file[0])
+		remove_account_files(a.file);
 	scan();
 	tell(BLACK, "%s was removed from this Wii.", a.damaged ? a.file : a.name);
 }

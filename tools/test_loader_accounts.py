@@ -302,6 +302,15 @@ def main():
                    'user.json.new not put in place')
         case('a power cut between writing and placing user.json: finished at the next start', power_cut)
 
+        def others_new_files():
+            sd, _ = card(user=ALICE, files={'slippwii/netplay.gct': b'old', 'slippwii/netplay.gct.new': b'new',
+                                            'slippwii/NOTICE.txt.new': b'only'})
+            run('header', sd)
+            expect((sd / 'slippwii/netplay.gct.new').read_bytes() == b'new', "the updater's netplay.gct.new removed")
+            expect((sd / 'slippwii/NOTICE.txt.new').read_bytes() == b'only', "the updater's NOTICE.txt.new touched")
+            expect((sd / 'slippwii/netplay.gct').read_bytes() == b'old', 'netplay.gct replaced')
+        case("the start's repair leaves other files' NAME.new alone (the updater's)", others_new_files)
+
         # ---- signing out ----
 
         def sign_out_both_drives():
@@ -354,6 +363,17 @@ def main():
             expect((sd / 'slippwii/user.json').read_bytes() == ALICE, 'Alice signed out')
             expect('LUCKYSTATS' not in out, 'Lucky Stats told of a change: Alice is still signed in', out)
         case('forget, A: the account and its codes are deleted', forget_confirmed)
+
+        def forget_everything_of_it():
+            sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('BOBB-456.json', BOB),
+                                            ('BOBB-456.luckystats.txt', b'key=l7u_' + b'0' * 64),
+                                            ('BOBB-456-2.json', SAM)])
+            out = run('menu', sd, answers='DYAB')
+            expect('Forget Bob (BOBB#456)?' in out, 'not Bob', out)
+            left = sorted(p.name for p in (sd / 'slippwii/accounts').iterdir())
+            expect(left == ['ALIC-123.json', 'BOBB-456-2.json'], f'accounts/ after: {left}', out)
+        case("forget: every NAME.* of the account goes (its Lucky Stats key too), another account's name stays",
+             forget_everything_of_it)
 
         def forget_kept():
             sd, _ = card(saved=[('BOBB-456.json', BOB)])
