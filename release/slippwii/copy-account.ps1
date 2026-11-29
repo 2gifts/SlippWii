@@ -81,7 +81,9 @@ function Write-History($Path, $Codes) {
 function Merge-History($Json, $Path) {
     if (-not (Test-Path -LiteralPath $Json)) { return 0 }
     try {
-        $pc = @(Get-Content -Raw -Encoding UTF8 -LiteralPath $Json | ConvertFrom-Json)
+        # (Windows PowerShell 5.1's ConvertFrom-Json gives the whole list as one object: piped on,
+        # it is unrolled into its entries, as PowerShell 7 gives them)
+        $pc = @(Get-Content -Raw -Encoding UTF8 -LiteralPath $Json | ConvertFrom-Json | ForEach-Object { $_ })
     } catch {
         Write-Host "($(Split-Path -Leaf $Json) on this PC could not be read: its codes are left out.)"
         return 0
