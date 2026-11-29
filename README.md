@@ -133,9 +133,11 @@ Slippi Launcher keeps your login in a file named `user.json`; SlippWii needs a c
 
 If the account is missing or damaged, SlippWii says so on the TV before Melee starts, and explains
 how to fix it. Every SlippWii screen shows who is signed in at the top: *Account : your name (your
-code)* in green, or in red when nobody is. Above it, a bar shows how full the card is (or the USB
-drive the games are on): orange under 100 MB free, red when a replay no longer fits. A full card
-saves nothing: no replays, no connect codes, no account switch.
+code)* in green, or in red when nobody is.
+
+The space left on the card (or the USB drive the games are on) is shown on the *Slippi Settings* page
+when *Slippi Replays* is picked. Under 100 MB, the top of every screen says so in orange, and in red when a
+replay no longer fits. A full card saves nothing: no replays, no connect codes, no account switch.
 
 **Treat `user.json` like a password:** anyone with it can play as you. Don't share it, and don't
 post your SD card's files online.
@@ -217,7 +219,7 @@ SlippWii checks everything before Melee starts and explains any problem on the T
 - **"No Slippi account on the SD card":** run `Copy my Slippi account to SD.bat` (see above).
 - **"Account : none" at the top:** nobody is signed in. Pick one in *Slippi Settings > Slippi
   Account*, or add one (see *Several accounts on one Wii*).
-- **The card's bar is red ("FULL: replays won't save"), or "The SD card is full" when switching
+- **"SD card full: replays won't save" at the top, or "The SD card is full" when switching
   accounts:** each game's replay (about 3 MB) goes to the card's `Slippi` folder. Move those
   `Game_*.slp` files to a computer, or turn off *Slippi Replays*.
 - **"Could not make Slippi's online menus":** your Melee disc image isn't an unmodified NTSC 1.02

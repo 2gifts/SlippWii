@@ -119,27 +119,28 @@ def main():
         def storage(out):
             return [line for line in out.splitlines() if line.startswith('STORAGE')][-1]
 
-        def storage_bar():
+        def storage_shown():
             sd, _ = card(user=ALICE)
             line = storage(run('header', sd, SW_SD_KB=2048 * 1024, SW_SD_FREE_KB=995 * 1024))
-            expect(line == 'STORAGE SD 514 black 995 MB free', line)
+            expect(line == 'STORAGE SD card: 995 MB free | -', line)
             line = storage(run('header', sd, SW_SD_KB=32 * 1024 * 1024, SW_SD_FREE_KB=12 * 1024 * 1024))
-            expect(line == 'STORAGE SD 625 black 12 GB free', line)
+            expect(line == 'STORAGE SD card: 12 GB free | -', line)
             line = storage(run('header', sd, SW_SD_KB=2048 * 1024, SW_SD_FREE_KB=23 * 1024))
-            expect(line == 'STORAGE SD 988 orange 23 MB left', line)
+            expect(line == 'STORAGE SD card: 23 MB free | orange SD card: 23 MB left (about 7 games)', line)
             line = storage(run('header', sd, SW_SD_KB=2048 * 1024, SW_SD_FREE_KB=2 * 1024))
-            expect(line == "STORAGE SD 999 red FULL: replays won't save", line)
-        case("the storage bar: the space free, orange under 100 MB, red when a replay won't fit", storage_bar)
+            expect(line == "STORAGE SD card: 2 MB free | red SD card full: replays won't save", line)
+        case("the space free; a warning only under 100 MB, red when a replay won't fit", storage_shown)
 
         def storage_fuller_drive():
             sd, usb = card(user=ALICE, usb=True)
             line = storage(run('header', sd, usb=usb, game_dev='usb', SW_SD_FREE_KB=900 * 1024,
                                SW_USB_KB=64 * 1024 * 1024, SW_USB_FREE_KB=40 * 1024))
-            expect(line == 'STORAGE USB 999 orange 40 MB left', 'the games are on USB, nearly full: ' + line)
+            expect(line == 'STORAGE USB drive: 40 MB free | orange USB drive: 40 MB left (about 13 games)',
+                   'the games are on USB, nearly full: ' + line)
             line = storage(run('header', sd, usb=usb, game_dev='usb', SW_SD_FREE_KB=3 * 1024,
                                SW_USB_KB=64 * 1024 * 1024, SW_USB_FREE_KB=40 * 1024 * 1024))
-            expect(line.startswith('STORAGE SD') and 'red' in line, 'the accounts\' SD card full: ' + line)
-        case('the storage bar: the fuller of the games\' drive and the accounts\' one', storage_fuller_drive)
+            expect(line.startswith('STORAGE SD card') and '| red' in line, 'the accounts\' SD card full: ' + line)
+        case('the space: the fuller of the games\' drive and the accounts\' one', storage_fuller_drive)
 
         def sign_in_card_full():
             sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('BOBB-456.json', BOB)])

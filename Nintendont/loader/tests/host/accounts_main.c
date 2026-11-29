@@ -5,7 +5,7 @@
  *   accounts_host header   prints the header line
  *   accounts_host menu     the account screen, then the header
  *   accounts_host start    the question at Melee's start, its answer, then the header
- * Each ends with the header's storage bar (storage.c). */
+ * Each ends with the free space and the header's warning (storage.c). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,17 +24,16 @@ static void print_header(void)
 	printf("HEADER%s %s\n", color == MAROON ? "!" : color == GREEN ? "+" : " ", line);
 }
 
-/* STORAGE drive permille colour text ("STORAGE -" when no drive could be read) */
+/* STORAGE <free text> | <warning colour> <warning> ("-" for none) */
 static void print_storage(void)
 {
-	const char *drive, *text;
-	u32 permille, color;
-	if (!Storage_Bar(&drive, &permille, &text, &color)) {
-		printf("STORAGE -\n");
-		return;
-	}
-	printf("STORAGE %s %u %s %s\n", drive, (unsigned)permille,
-	       color == MAROON ? "red" : color == ORANGE ? "orange" : "black", text);
+	const char *text;
+	u32 color;
+	printf("STORAGE %s | ", Storage_Free()[0] ? Storage_Free() : "-");
+	if (Storage_Warning(&text, &color))
+		printf("%s %s\n", color == MAROON ? "red" : color == ORANGE ? "orange" : "?", text);
+	else
+		printf("-\n");
 }
 
 int main(int argc, char **argv)

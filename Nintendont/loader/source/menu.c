@@ -182,11 +182,14 @@ static const char *desc_account[] = {
 	"into slippwii/accounts/.",
 	NULL
 };
+static char desc_slippi_replays_space[40];	// (storage.c: "SD card: 12 GB free", filled when shown)
 static const char *desc_slippi_replays[] = {
 	"Write Slippi replays to a",
 	"secondary storage device.",
 	"Requires a USB AND SD device",
 	"to be plugged in.",
+	"",
+	desc_slippi_replays_space,
 	NULL
 };
 static const char *desc_slippi_replays_led[] = {
@@ -1075,6 +1078,7 @@ static const char *const *GetSettingsDescription(const MenuCtx *ctx)
 		case NIN_SLIPPI_QUICK_CHAT:
 			return (const char *const *)desc_sw_quick_chat;
 		case NIN_SLIPPI_REPLAYS: 
+			snprintf(desc_slippi_replays_space, sizeof(desc_slippi_replays_space), "%s", Storage_Free());
 			return desc_slippi_replays;
 		case NIN_SLIPPI_REPLAYS_LED:
 			return desc_slippi_replays_led;
@@ -2062,28 +2066,19 @@ void PrintBuildInfo(void)
 		const char *g = strstr(NIN_GIT_VERSION, "-g");
 		strncpy(rev, g ? g + 2 : NIN_GIT_VERSION, g ? 7 : 10);
 	}
-	// The revision beside the version, when the two fit before the buttons' column (41 characters)
-	char first[64];
-	snprintf(first, sizeof(first), "[SlippWii %s %s][IOS%u v%u]", SLIPPWII_VERSION, rev,
+	PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*0,
+		"[SlippWii %s][IOS%u v%u]", SLIPPWII_VERSION,
 		*(vu16*)0x80003140, *(vu16*)0x80003142);
-	if (strlen(first) > 41)
-		snprintf(first, sizeof(first), "[SlippWii %s][IOS%u v%u]", SLIPPWII_VERSION,
-			*(vu16*)0x80003140, *(vu16*)0x80003142);
-	PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*0, "%s", first);
 
-	// How full the drive is that Slippi writes to (storage.c): replays, codes and the account
-	// stop being saved on a full one, and nothing else would say so
-	const char *drive, *spaceText;
-	u32 permille, spaceColor;
-	if (Storage_Bar(&drive, &permille, &spaceText, &spaceColor))
-	{
-		const int barX = MENU_POS_X + 40, barY = MENU_POS_Y + 20*1 + 4, barW = 120, barH = 12;
-		u32 fill = spaceColor == BLACK ? DARK_BLUE : spaceColor;
-		PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*1, "%s", drive);
-		GRRLIB_Rectangle(barX, barY, barW * permille / 1000, barH, fill, true);
-		GRRLIB_Rectangle(barX, barY, barW, barH, spaceColor == BLACK ? GRAY : fill, false);
-		PrintFormat(DEFAULT_SIZE, spaceColor, barX + barW + 10, MENU_POS_Y + 20*1, "%s", spaceText);
-	}
+	// The build, or, when the drive Slippi writes to is nearly full, that (storage.c): replays, codes
+	// and the account stop being saved on a full one, and nothing else would say so
+	const char *warning;
+	u32 warningColor;
+	if (Storage_Warning(&warning, &warningColor))
+		PrintFormat(DEFAULT_SIZE, warningColor, MENU_POS_X, MENU_POS_Y + 20*1, "%s", warning);
+	else
+		PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*1,
+			"Built   : " __DATE__ " " __TIME__ " %s", rev);
 
 	// Who is signed in to Slippi (accounts.c), on every screen from the start
 	u32 accountColor;
