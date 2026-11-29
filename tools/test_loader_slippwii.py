@@ -26,6 +26,7 @@ import menu_edits  # noqa: E402
 
 LOADER = ROOT / 'Nintendont/loader'
 ACCOUNT = b'{"uid":"dummy-uid","playKey":"dummy-key","connectCode":"TEST#001","displayName":"Test Wii"}'
+ACCOUNT2 = b'{"uid":"dummy-uid-2","playKey":"dummy-key-2","connectCode":"TEST#002","displayName":"Zed Test"}'  # (listed by name: after Test Wii)
 READY_TEXT = "getting Slippi's online menus ready"
 
 
@@ -249,6 +250,7 @@ def main():
                 sd = card(f'saved{answers}', account=None)
                 (sd / 'slippwii/accounts').mkdir(parents=True)
                 (sd / 'slippwii/accounts/TEST-001.json').write_bytes(ACCOUNT)
+                (sd / 'slippwii/accounts/TEST-002.json').write_bytes(ACCOUNT2)
                 link_or_copy(iso, sd / 'games/melee.iso')
                 code, out = run('/games/melee.iso', sd, answers=answers)
                 expect('Who is playing?' in out and 'TEST#001' in out, 'the saved accounts were not offered', out)
@@ -262,6 +264,17 @@ def main():
             return t
         case('saved accounts, nobody signed in, A: the account picked is signed in', saved_accounts('A'))
         case('saved accounts, nobody signed in, B then A: Melee starts without online play', saved_accounts('BA'))
+
+        def one_saved():
+            sd = card('saved1', account=None)
+            (sd / 'slippwii/accounts').mkdir(parents=True)
+            (sd / 'slippwii/accounts/TEST-001.json').write_bytes(ACCOUNT)
+            link_or_copy(iso, sd / 'games/melee.iso')
+            code, out = run('/games/melee.iso', sd, answers='A')
+            expect('Who is playing?' not in out, 'asked with one account saved', out)
+            expect(code == 0 and 'No Slippi account is signed in.' in out and 'Slippi Settings > Slippi Account' in out
+                   and 'RESULT network=0' in out, 'not told where to sign in, or not offline', out)
+        case('one account saved, signed out: not asked; told where to sign in, Melee starts offline', one_saved)
 
         def ciso_case():
             sd = card('ciso')
