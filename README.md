@@ -45,6 +45,16 @@ with and help improve the project.
 - A **USB LAN adapter**: a wired connection to your router. **Wi-Fi is not supported**: the Wii's
   Wi-Fi is far too slow for online play, and SlippWii will not search for an opponent on it. Set
   the wired connection up once in *Wii Settings > Internet*.
+
+  **Not every adapter works on a Wii**, and "Wii compatible" listings can't be trusted: some
+  adapters that used to work are now sold with a newer chip that doesn't. These two are known to work:
+  - **Recommended: the Apple USB Ethernet Adapter (model A1277).** It costs about $10 shipped on
+    eBay and you can buy it anywhere in the world. Before it works on a Wii, you change its settings
+    once from a computer in your browser (Chrome or Edge), using
+    [this free guide](https://itwasntmewhofarted.com/ethernet/) by itwasntmewhofarted. It takes a
+    few minutes, and the same page can undo the change.
+  - **The official Nintendo Wii LAN Adapter (RVL-015).** It works as soon as you plug it in, but
+    costs about $30 on eBay.
 - The Wii's **SD card** and a computer to copy files to it.
 - Your **Melee disc image**: NTSC 1.02 (`GALE01`, revision 2), the same `.iso` Slippi uses (`.ciso`,
   an extracted game or a real disc work too).
