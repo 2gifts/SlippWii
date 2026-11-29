@@ -278,6 +278,13 @@ class Wii:
     def state(self, dev='sd'):
         return (self.root / dev / 'slippwii/luckystats_sent.txt').read_text()
 
+    def drop(self):
+        """ls_drop, as an account change does it: (result, games written down as never to be sent)."""
+        r = subprocess.run([str(self.exe), 'drop', str(self.root), str(self.devs)], capture_output=True, text=True, timeout=60)
+        self.out = r.stdout + r.stderr
+        m = re.search(r'DROPPED (\d+) (\d+)', self.out)
+        return (int(m[1]), int(m[2])) if m else None
+
 
 def uploaded(server):
     return sorted(hashlib.sha256(server.objects[f'/b/{s["id"]}/{i}']).hexdigest() for s in server.sessions.values() if s['done']
@@ -387,6 +394,25 @@ def tests(exe, d):
         check(f'skip {n}', w.start({'LS_CANCEL': n})[0] == CANCEL, w.out)
         check(f'skip {n}: nothing waits', ' w ' not in w.state())
         check(f'skip {n}: sent at the next start', w.start()[0] == OK and uploaded(s) == shas(*new) and len(s.sessions) == 1, w.out)
+
+    # an account change (ls_drop): what was not sent is never sent, with any key
+    w, s = fresh()
+    check('account change, no key ever used: nothing written', w.drop() == (OK, 0) and
+          not (w.root / 'sd/slippwii/luckystats_sent.txt').exists(), w.out)
+    w.start()
+    new = [w.game(i) for i in range(3)]
+    check('account change after a skip mid-upload', w.start({'LS_CANCEL': 8})[0] == CANCEL, w.out)
+    check('account change: the games left out', w.drop() == (OK, 3), w.out)
+    n = len(s.log)
+    check('account change: then not sent, not even with history=yes',
+          w.start() == (OK, 0) and w.start(history=1) == (OK, 0) and len(s.log) == n and not uploaded(s), w.out)
+    later = w.game(10)
+    check('account change: a game after it is sent', w.start() == (OK, 1) and uploaded(s) == shas(later), w.out)
+    check('account change with nothing waiting: nothing written', w.drop() == (OK, 0) and w.state().count('\nh ') == 3, w.state())
+    w, s = fresh(devs=3)
+    w.start()
+    both = [w.game(1), w.game(2, dev='usb')]
+    check('account change: both drives', w.drop() == (OK, 2) and w.start() == (OK, 0) and not s.log, w.out)
 
     # what can go wrong on the way, and come right in the same start
     for what, how in (('ask', 'drop'), ('ask', 'cut'), ('ask', (503, 'upload_service_unavailable')), ('put', 'drop'), ('put', 'broken'),

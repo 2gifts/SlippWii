@@ -194,6 +194,8 @@ def main():
             expect((sd / 'slippwii/accounts/ALIC-123.teams.bin').read_bytes() == history('TEAM#001'),
                    "Alice's Teams codes were not kept")
             expect((sd / 'slippwii/direct-codes.bin').read_bytes() == history('SAMM#789'), "Bob's Direct codes not in place")
+            expect('LUCKYSTATS change from ALIC-123.json' in out, "Lucky Stats not told before the switch, with Alice's file", out)
+            expect(out.index('LUCKYSTATS') < out.index('Signed in as Bob'), 'Lucky Stats told after the switch', out)
             expect(not (sd / 'slippwii/teams-codes.bin').exists(), "Alice's Teams codes left for Bob")
         case("switching: the account signed in is saved first, with its codes; the new one's codes take their place",
              switch_saves_first)
@@ -203,6 +205,7 @@ def main():
             out = run('menu', sd, answers='AB')
             expect('Alice (ALIC#123) is signed in.' in out, 'no message', out)
             expect((sd / 'slippwii/user.json').read_bytes() == ALICE, 'changed')
+            expect('LUCKYSTATS' not in out, 'Lucky Stats told of a change that was none', out)
         case('A on the account signed in: nothing changes', sign_in_already)
 
         def damaged_not_signed_in():
@@ -308,6 +311,7 @@ def main():
             (usb / 'slippwii/direct-codes.bin').write_bytes(history('XXXX#003'))
             out = run('menu', sd, usb=usb, game_dev='usb', answers='XB')
             expect('Signed out. Alice is still saved here.' in out, 'no message', out)
+            expect('LUCKYSTATS change from ALIC-123.json' in out, 'Lucky Stats not told of the sign-out', out)
             expect(header(out) == 'HEADER! Account : none (1 saved)', 'header', out)
             for d in (sd, usb):
                 expect(not (d / 'slippwii/user.json').exists(), f'user.json left on {d.name}')
@@ -335,6 +339,7 @@ def main():
             sd, _ = card(saved=[('BOBB-456.json', BOB)])
             out = run('menu', sd, answers='XB')
             expect('Nobody is signed in.' in out, 'no message', out)
+            expect('LUCKYSTATS' not in out, 'Lucky Stats told of a change that was none', out)
         case('sign out with nobody signed in: told so', sign_out_nobody)
 
         # ---- forgetting ----
@@ -347,6 +352,7 @@ def main():
             expect(not (sd / 'slippwii/accounts/BOBB-456.json').exists(), 'Bob still saved')
             expect(not (sd / 'slippwii/accounts/BOBB-456.direct.bin').exists(), "Bob's codes still there")
             expect((sd / 'slippwii/user.json').read_bytes() == ALICE, 'Alice signed out')
+            expect('LUCKYSTATS' not in out, 'Lucky Stats told of a change: Alice is still signed in', out)
         case('forget, A: the account and its codes are deleted', forget_confirmed)
 
         def forget_kept():
@@ -362,6 +368,7 @@ def main():
             (usb / 'slippwii/user.json').write_bytes(ALICE)
             out = run('menu', sd, usb=usb, answers='YAB')
             expect(header(out) == 'HEADER! Account : none (online off)', 'still signed in', out)
+            expect('LUCKYSTATS change from ALIC-123.json' in out, 'Lucky Stats not told of the sign-out', out)
             for d in (sd, usb):
                 expect(not (d / 'slippwii/user.json').exists(), f'user.json left on {d.name}')
             expect(not (sd / 'slippwii/accounts/ALIC-123.json').exists(), 'still saved')
@@ -378,16 +385,16 @@ def main():
         # ---- the copy script's old backups ----
 
         def old_backups():
-            sd, _ = card(user=ALICE, files={'slippwii/user.json.old-20261101-120000': BOB,
-                                            'slippwii/user.json.old-20261102-120000': BOB,
-                                            'slippwii/user.json.old-20261103-120000': ALICE})
+            backups = {'slippwii/user.json.old-20261101-120000': BOB, 'slippwii/user.json.old-20261103-120000': ALICE}
+            sd, _ = card(user=ALICE, files=backups)
             out = run('menu', sd, answers='B')
-            expect((sd / 'slippwii/accounts/BOBB-456.json').read_bytes() == BOB, 'Bob not saved', out)
-            names = sorted(p.name for p in (sd / 'slippwii/accounts').iterdir())
-            expect(names == ['BOBB-456.json'], f'accounts/: {names}')
+            expect('BOBB#456' not in out and not (sd / 'slippwii/accounts').exists(), 'a backup taken in', out)
+            sd, _ = card(files=backups)
+            out = run('start', sd)
+            expect('PICKED 0' in out and 'Who is playing?' not in out, 'asked because of backups', out)
             left = sorted(p.name for p in (sd / 'slippwii').iterdir() if p.name.startswith('user.json.old'))
-            expect(len(left) == 2, f'left: {left} (a backup of an account saved already stays)')
-        case("the copy script's user.json.old-* backups: moved to accounts/, once each", old_backups)
+            expect(len(left) == 2, f'left: {left}')
+        case("the copy script's user.json.old-* backups: left alone, not accounts", old_backups)
 
         # ---- at Melee's start ----
 
@@ -396,19 +403,23 @@ def main():
             out = run('start', sd, answers='DA')
             expect('Who is playing?' in out and 'PICKED 1' in out, 'no question', out)
             expect((sd / 'slippwii/user.json').read_bytes() == SAM, 'Sam not signed in')
+            expect('LUCKYSTATS change from -' in out, 'Lucky Stats not told of the sign-in', out)
         case("Melee's start, saved accounts, nobody signed in: A signs in the one picked", start_pick)
 
         def start_none():
-            sd, _ = card(saved=[('BOBB-456.json', BOB)])
+            sd, _ = card(saved=[('BOBB-456.json', BOB), ('SAMM-789.json', SAM)])
             out = run('start', sd, answers='B')
             expect('PICKED -1' in out and not (sd / 'slippwii/user.json').exists(), 'B', out)
+            sd, _ = card(saved=[('BOBB-456.json', BOB)])
+            out = run('start', sd)
+            expect('PICKED -2' in out and 'Who is playing?' not in out, 'asked with one account saved', out)
             sd, _ = card()
             out = run('start', sd)
             expect('PICKED 0' in out and 'Who is playing?' not in out, 'asked with nothing saved', out)
             sd, _ = card(user=ALICE)
             out = run('start', sd)
             expect('PICKED 1' in out and 'Who is playing?' not in out, 'asked when signed in', out)
-        case("Melee's start: B is no account; not asked with nothing saved, or someone signed in", start_none)
+        case("Melee's start: B is no account; not asked with fewer than two saved, or someone signed in", start_none)
 
     print('PASS' if not failures else f'{failures} FAILED')
     return 1 if failures else 0

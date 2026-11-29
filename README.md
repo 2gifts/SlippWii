@@ -118,6 +118,13 @@ certificate is checked against, and nothing is sent when it doesn't fit. The key
 your account, but anyone with the card can read it: don't share the file, and revoke the key on the site
 if you lose the card. To stop, delete `slippwii/luckystats.txt`.
 
+With several accounts on the card (see *Several accounts on one Wii*), each can have its own key: save
+it beside the account as `slippwii/accounts/NAME.luckystats.txt`, where `NAME.json` is that account's
+file (for example `ABCD-123.luckystats.txt` beside `ABCD-123.json`). The games then go with the key of
+whoever is signed in, or with `slippwii/luckystats.txt` for an account without its own. When the
+account changes, the games not sent yet go first, with the key of the account that played them. If
+they can't (no connection, or **B**), they are left out, so they never go to the next player's account.
+
 ### Your Slippi account
 
 Slippi Launcher keeps your login in a file named `user.json`; SlippWii needs a copy in
@@ -157,9 +164,9 @@ Account**:
 - **Y** forgets the account picked, after asking: its file is deleted from the card (and the USB
   drive). To sign in with it again, copy it from a PC.
 
-Each account keeps its own recent connect codes for Direct and Teams. When accounts are saved and
-nobody is signed in, starting Melee asks who is playing (**B**: nobody, then Melee can start
-without online play).
+Each account keeps its own recent connect codes for Direct and Teams. When two or more accounts are
+saved and nobody is signed in, starting Melee asks who is playing (**B**: nobody, then Melee can start
+without online play). With one account, nothing changes: it is signed in, and Melee starts as before.
 
 ## Play
 

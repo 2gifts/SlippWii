@@ -19,8 +19,13 @@ const char *Accounts_HeaderLine(u32 *color);
 /* The account screen (Slippi Settings > Slippi Account): sign in, sign out, forget. */
 void Accounts_Menu(void);
 
-/* At Melee's start with nobody signed in (slippwii.c): when accounts are saved, asks who plays.
- * 1: one is signed in, 0: none is saved, -1: the player chose none (B). */
+/* At Melee's start with nobody signed in (slippwii.c): when two or more accounts are saved, asks who
+ * plays. 1: one is signed in, 0: none is saved, -1: the player chose none (B), -2: one is saved (signed
+ * out), so nothing was asked. */
 int Accounts_PickAtStart(void);
+
+/* The signed-in account's file in accounts/ ("ABCD-123.json"), or NULL: nobody, or a user.json not
+ * saved there yet (luckystats.c: the account's own key beside it). */
+const char *Accounts_SignedInFile(void);
 
 #endif

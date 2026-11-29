@@ -10,6 +10,7 @@
  *	SlippWii Lucky Stats 1			the first
  *	s <size> <name>				there before the key was: not sent (unless history=yes)
  *	x <size> <name>				not a finished game: not sent
+ *	h <size> <name>				not sent when the account changed (ls_drop): never sent
  *	p <id> <count>				an upload begins; then its <count> files:
  *	f <size> <sha256> <name>
  *	k <index>				that file of it was PUT
@@ -187,8 +188,8 @@ static void read_state(Drive *d, char *t, uint32_t len, int history)
 			want = 0;
 			d->count = 0;
 		}
-		if ((line[0] == 's' || line[0] == 'x') && sscanf(line + 1, " %lu %63s", &size, name) == 2) {
-			if (line[0] == 'x' || !history)
+		if ((line[0] == 's' || line[0] == 'x' || line[0] == 'h') && sscanf(line + 1, " %lu %63s", &size, name) == 2) {
+			if (line[0] != 's' || !history)
 				know(d, name, (uint32_t)size);
 		} else if (sscanf(line, "p %32s %lu", id, &b) == 2 && strlen(id) == 32 && b >= 1 && b <= LS_BATCH_FILES) {
 			d->id[0] = 0;
@@ -859,6 +860,66 @@ static int drive(Session *s, Drive *d, int *sent, int *online)
 			return res;
 		}
 	}
+}
+
+/* ls_drop: each game not sent yet, written down as never to be sent. */
+static void found_unsent(void *arg, const char *name, uint32_t size)
+{
+	Drive *d = arg;
+	char line[LS_NAME_MAX + 16];
+	uint64_t h;
+	if (!game_name(name) || d->card_error)
+		return;
+	h = file_hash(name, size);
+	if (d->known_count && bsearch(&h, d->known, d->known_count, sizeof(h), by_hash))
+		return;
+	snprintf(line, sizeof(line), "h %lu %s\n", (unsigned long)size, name);
+	if (append(d, line) != LS_OK)
+		d->card_error = 1;
+	else
+		d->waiting++;
+}
+
+int ls_drop(int devs, int *dropped)
+{
+	char *text = NULL;
+	uint32_t len = 0;
+	int res = LS_OK, dev, r;
+	Drive *d;
+
+	*dropped = 0;
+	for (dev = 0; dev < 2 && res == LS_OK; dev++) {
+		if (!(devs & 1 << dev))
+			continue;
+		r = ls_plat_state_load(dev, &text, &len);
+		if (r == 1)
+			continue;	/* (no key was ever used with this drive: nothing to write down) */
+		if (r == 0)
+			upd_plat_free(text);
+		d = calloc(1, sizeof(Drive));
+		if (d)
+			d->f = calloc(LS_BATCH_FILES, sizeof(LsFile));
+		if (!d || !d->f)
+			res = LS_CARD;
+		else
+			res = open_state(d, dev, 0);
+		if (res == LS_OK && d->id[0]) {
+			/* (an upload under way: void, so its files are among the ones written down) */
+			res = append(d, "d\n");
+			upload_over(d, 0);
+		}
+		if (res == LS_OK) {
+			if (ls_plat_list(dev, found_unsent, d) < 0 || d->card_error)
+				res = LS_CARD;
+			*dropped += (int)d->waiting;
+		}
+		if (d) {
+			free(d->known);
+			free(d->f);
+			free(d);
+		}
+	}
+	return res;
 }
 
 static void key_tag(const char *key, char out[9])

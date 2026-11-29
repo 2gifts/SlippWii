@@ -62,6 +62,11 @@ int ls_config(const char *text, uint32_t len, LsConfig *c);
 /* *later: with LS_LATER, the seconds until it tries again. */
 int ls_run(const LsConfig *c, int devs, int state_dev, int *sent, uint32_t *later);
 
+/* The account is changing (luckystats.c): every game on the drives of `devs` not sent yet is written down
+ * as never to be sent, so that the next account's key does not send it. Only drives that have a state
+ * file (a key was used with them) are looked at. `*dropped`: how many. LS_OK or LS_CARD. */
+int ls_drop(int devs, int *dropped);
+
 /* ---- ls_http.c ---- */
 
 typedef struct {

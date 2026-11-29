@@ -29,6 +29,7 @@
 #include "diskio.h"
 #include "accounts.h"
 #include "storage.h"
+#include "luckystats.h"
 
 extern FATFS *devices[2];
 extern u32 Shutdown;	/* menu.c */
@@ -310,7 +311,7 @@ static void scan(void)
 			saved_path(path, sizeof(path), name, NULL);
 			a->damaged = Accounts_ReadFile(path, a->name, a->code, uid) != 1;
 			if (a->damaged) {
-				snprintf(a->name, sizeof(a->name), "%s", name);
+				snprintf(a->name, sizeof(a->name), "%.23s", name);
 			} else {
 				if (find_uid(uid) >= 0)
 					continue;	/* (the same account twice: shown once) */
@@ -496,36 +497,6 @@ static void remove_signed_in(const char *uid)
 	}
 }
 
-/* Slippi Launcher's backups of earlier accounts (user.json.old-DATE, made by the copy script before
- * it kept accounts here) to accounts/, when they are accounts not saved there. */
-static void adopt_old_files(void)
-{
-	char path[128], from[128], to[128], name[64], uid[40], file[64];
-	static FILINFO info;
-	Account a;
-	DIR dir;
-	snprintf(path, sizeof(path), "%s:/slippwii", home_dev());
-	if (f_opendir_char(&dir, path) != FR_OK)
-		return;
-	while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
-		if ((info.fattrib & AM_DIR) || !ascii_name(&info, name, sizeof(name)) || strncmp(name, "user.json.old-", 14) != 0)
-			continue;
-		path_of(from, sizeof(from), home_dev(), name);
-		memset(&a, 0, sizeof(a));
-		if (Accounts_ReadFile(from, a.name, a.code, uid) != 1 || find_uid(uid) >= 0)
-			continue;
-		snprintf(to, sizeof(to), "%s:/slippwii/accounts", home_dev());
-		f_mkdir_char(to);
-		new_file_name(&a, file, sizeof(file));
-		saved_path(to, sizeof(to), file, NULL);
-		if (copy_file(from, to, FILE_MAX) == 0) {
-			remove_file(from);
-			scan();	/* (so a second backup of the same account is seen as saved) */
-		}
-	}
-	f_closedir(&dir);
-}
-
 /* What a power cut between save()'s two steps leaves: NAME.new, its NAME gone. Put in its place when
  * it is whole (an account, or a code history); a NAME.new beside its NAME is one whose writing was
  * cut, and is removed. */
@@ -553,8 +524,8 @@ static void finish_saves(const char *dir_path)
 		u32 size;
 		u8 *buf;
 		int whole;
-		snprintf(tmp, sizeof(tmp), "%s/%s", dir_path, names[i]);
-		snprintf(path, sizeof(path), "%s/%.*s", dir_path, (int)len, names[i]);
+		snprintf(tmp, sizeof(tmp), "%.63s/%.63s", dir_path, names[i]);
+		snprintf(path, sizeof(path), "%.63s/%.*s", dir_path, (int)len, names[i]);
 		buf = load(path, &size, FILE_MAX);
 		if (buf) {
 			unload(buf, size);
@@ -589,6 +560,11 @@ void Accounts_Load(void)
 	snprintf(path, sizeof(path), "%s:/slippwii/accounts", home_dev());
 	finish_saves(path);
 	scan();
+}
+
+const char *Accounts_SignedInFile(void)
+{
+	return active >= 0 && list[active].file[0] ? list[active].file : NULL;
 }
 
 const char *Accounts_HeaderLine(u32 *color)
@@ -639,6 +615,7 @@ static void sign_in(int i)
 		tell_write_failed("nothing changed");
 		return;
 	}
+	LuckyStats_AccountChange();	/* (the games so far: with the key until now) */
 	saved_path(from, sizeof(from), a.file, NULL);
 	path_of(to, sizeof(to), home_dev(), "user.json");
 	res = copy_file(from, to, FILE_MAX);
@@ -673,6 +650,7 @@ static void sign_out(void)
 		tell_write_failed("still signed in");
 		return;
 	}
+	LuckyStats_AccountChange();
 	remove_signed_in(NULL);
 	put_histories(NULL);
 	scan();
@@ -686,8 +664,10 @@ static void forget(int i)
 	Account a = list[i];
 	int k;
 	if (!a.damaged) {
-		if (i == active)
+		if (i == active) {
+			LuckyStats_AccountChange();
 			put_histories(NULL);
+		}
 		remove_signed_in(a.uid);
 	}
 	if (a.file[0]) {
@@ -775,7 +755,6 @@ void Accounts_Menu(void)
 {
 	int sel, top = 0, redraw = 1;
 	scan();
-	adopt_old_files();
 	sel = active >= 0 ? active : 0;
 	message[0] = '\0';
 	frames = 0;
@@ -825,11 +804,10 @@ int Accounts_PickAtStart(void)
 {
 	int sel = 0, top = 0, redraw = 1;
 	scan();
-	adopt_old_files();
 	if (active >= 0)
 		return 1;
-	if (!saved_count())
-		return 0;
+	if (saved_count() < 2)
+		return saved_count() ? -2 : 0;	/* (nothing to choose: slippwii.c says how to sign in) */
 	message[0] = '\0';
 	frames = 0;
 	while (1) {

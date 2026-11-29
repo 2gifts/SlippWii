@@ -444,7 +444,7 @@ static void check_account(void)
 		return;
 	}
 	if (state == 0) {
-		/* accounts saved on the card, nobody signed in: who is playing (accounts.c) */
+		/* accounts saved on the card, nobody signed in: who is playing, when there is a choice (accounts.c) */
 		int picked = Accounts_PickAtStart();
 		if (picked > 0) {
 			check_account();	/* (signed in now: the same as above) */
@@ -453,6 +453,8 @@ static void check_account(void)
 		if (picked < 0) {
 			screen_clear();
 			say(BLACK, "No Slippi account is signed in.");
+			if (picked == -2)
+				say(BLACK, "To sign in: Slippi Settings > Slippi Account.");
 			ask_offline_or_exit();
 			return;
 		}

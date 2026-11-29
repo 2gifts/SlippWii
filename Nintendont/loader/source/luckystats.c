@@ -6,6 +6,8 @@
  * drives are the loader's own then, and the kernel closed every file it wrote when the last game ended.
  *
  *	/slippwii/luckystats.txt	the player's key ("key=l7u_..."), on the card SlippWii is on
+ *	/slippwii/accounts/NAME.luckystats.txt	the key of the account NAME.json (accounts.c), used instead
+ *					of luckystats.txt while that account is signed in
  *	/slippwii/luckystats_sent.txt	what was sent, on each drive (ls_core.c)
  */
 #include <gccore.h>
@@ -27,6 +29,7 @@
 #include "ff_utf8.h"
 #include "diskio.h"
 #include "update.h"
+#include "accounts.h"
 #include "luckystats.h"
 #include "luckystats/ls_core.h"
 #include "update/upd_core.h"
@@ -315,20 +318,34 @@ int ls_plat_state_create(int dev, const char *text, uint32_t len)
 
 /* ---- the entry ---- */
 
-void LuckyStats_Run(u32 now)
+/* The key's file of whoever is signed in: theirs beside their account, or else the card's. 0, 1: none. */
+static int load_key(int home, char **text, uint32_t *len)
+{
+	const char *file = Accounts_SignedInFile();
+	char rel[96];
+	size_t n;
+	if (file && (n = strlen(file)) > 5) {
+		snprintf(rel, sizeof(rel), "accounts/%.*s.luckystats.txt", (int)(n - 5), file);	/* (less ".json") */
+		int res = load(home, rel, text, len);
+		if (res != 1)
+			return res;
+	}
+	return load(home, KEY_FILE, text, len);
+}
+
+/* Sends what is waiting with the key of whoever is signed in. 1 when there is a key. */
+static int run(int changing)
 {
 	int home = devices[DEV_SD] ? 0 : 1, res, sent = 0;
 	uint32_t later = 0, n;
 	LsConfig config;
 	uint32_t len = 0;
 	char *text = NULL, said[64], date[64];
-	time_t t = (time_t)now;
+	time_t t = (time_t)ls_plat_time();
 	struct tm tm;
 
-	if (load(home, KEY_FILE, &text, &len) != 0)
-		return;		/* no key: off */
-	start_time = now;
-	start_ticks = gettime();
+	if (!start_time || load_key(home, &text, &len) != 0)
+		return 0;	/* no key: off (and no clock: LuckyStats_Run has not been) */
 	cancelled = 0;
 	res = ls_config(text, len, &config);
 	memset(text, 0, len);
@@ -377,6 +394,8 @@ void LuckyStats_Run(u32 now)
 		tell(MAROON, "Lucky Stats could not take the games now.", "They are kept and sent another time.");
 		break;
 	case LS_LATER:
+		if (changing)
+			break;	/* (what is waiting is left out: said by LuckyStats_AccountChange) */
 		/* (said each start until then: a start that says nothing looks like a try that failed again) */
 		n = later < 2 * 3600 ? (later + 59) / 60 : (later + 1799) / 3600;
 		snprintf(said, sizeof(said), "The last try failed. Trying again in %lu %s%s.", (unsigned long)n,
@@ -387,4 +406,28 @@ void LuckyStats_Run(u32 now)
 		break;		/* (skipped) */
 	}
 	ClearScreen();
+	return 1;
+}
+
+void LuckyStats_Run(u32 now, int send)
+{
+	start_time = now;
+	start_ticks = gettime();
+	if (send)
+		run(0);
+}
+
+void LuckyStats_AccountChange(void)
+{
+	int keyed = run(1), dropped = 0;
+	char said[64];
+	if (!start_time)
+		return;
+	ls_drop((devices[DEV_SD] ? 1 : 0) | (devices[DEV_USB] ? 2 : 0), &dropped);
+	if (keyed && dropped) {
+		snprintf(said, sizeof(said), "%d game%s not sent to Lucky Stats yet will not be sent.", dropped,
+			dropped == 1 ? "" : "s");
+		tell(BLACK, said, "They were played before this account change.");
+		ClearScreen();
+	}
 }

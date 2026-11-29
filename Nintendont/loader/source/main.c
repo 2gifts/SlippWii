@@ -812,8 +812,7 @@ int main(int argc, char **argv)
 		ncfg->VideoMode &= ~NIN_VID_PROG;
 
 	// The games saved since the last start, to Lucky Stats (nothing without the player's key for it)
-	if(argsboot == false && !SlippWiiMenuTest)
-		LuckyStats_Run(PrepareSlippiRTC() + 946684800);
+	LuckyStats_Run(PrepareSlippiRTC() + 946684800, argsboot == false && !SlippWiiMenuTest);
 
 	// Not autobooting - loop in game selection GUI
 	bool SaveSettings = false;

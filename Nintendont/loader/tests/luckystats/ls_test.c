@@ -235,6 +235,13 @@ int main(int argc, char **argv)
 	}
 	if (argc >= 6 && strcmp(argv[1], "chain") == 0)
 		return chain(argc, argv);
+	if (argc == 4 && strcmp(argv[1], "drop") == 0) {
+		int dropped = 0, res;
+		root = argv[2];
+		res = ls_drop(atoi(argv[3]), &dropped);
+		printf("DROPPED %d %d\n", res, dropped);
+		return 0;
+	}
 	if (argc == 9 && strcmp(argv[1], "run") == 0) {
 		static uint8_t dn[256], q[65];
 		int sent = 0, devs = atoi(argv[3]);
