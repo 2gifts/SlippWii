@@ -34,7 +34,9 @@ These are outcomes for the player. A change that breaks one is not taken, whatev
 - **Nothing changes the feel without the player being able to know why.** A rule the player can
   be told ("above 85 ms of ping, 8 ms more") is fine; a hidden one that makes one game differ from
   the next is not.
-- **Slippi's features only.** No new modes, menus or settings. No Ranked. Wired only.
+- **Slippi's features only.** No new modes, menus or settings. No Ranked. Wired only. One
+  exception, by the maintainer's choice: Lucky Stats uploads (`loader/source/luckystats.c`), off and
+  silent unless the player puts a key on the card, and never while Melee runs.
 - **Compatible with the current Slippi release**: the same protocol, game files and behaviour as
   Slippi Dolphin.
 - **Players' privacy**: a play key is never logged, printed or sent anywhere but Slippi's
