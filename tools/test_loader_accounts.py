@@ -500,6 +500,17 @@ def main():
             expect(runs_of(out) == ['LSRUN key=...9999 account=- devs=1 home=0'], "not the card's key", out)
         case("Lucky Stats: an account signed in but not saved in accounts/ yet uses the card's key", not_saved_yet)
 
+        def bad_key_file_named():
+            sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('ALIC-123.luckystats.txt', b'key=not-a-key\n')],
+                         files={'slippwii/luckystats.txt': key(9999)})
+            out = lucky('start', sd, runs='ok1')
+            expect(runs_of(out) == [] and 'slippwii/accounts/ALIC-123.luckystats.txt has no upload key.' in out,
+                   "the account's own file not named, or the card's key used instead", out)
+            sd, _ = card(user=BOB, saved=[('BOBB-456.json', BOB)], files={'slippwii/luckystats.txt': b'l7u_123\n'})
+            out = lucky('start', sd, runs='ok1')
+            expect('slippwii/luckystats.txt has no upload key.' in out, "the card's file not named", out)
+        case("Lucky Stats: a key file with no key is named, the account's own or the card's", bad_key_file_named)
+
         def switch_sends_old_first():
             sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('BOBB-456.json', BOB),
                                             ('ALIC-123.luckystats.txt', key(1111))],

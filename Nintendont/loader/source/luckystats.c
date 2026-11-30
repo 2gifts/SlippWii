@@ -318,18 +318,20 @@ int ls_plat_state_create(int dev, const char *text, uint32_t len)
 
 /* ---- the entry ---- */
 
-/* The key's file of whoever is signed in: theirs beside their account, or else the card's. 0, 1: none. */
+/* The key's file of whoever is signed in: theirs beside their account, or else the card's. 0, 1: none.
+ * `key_file`: which one it was, under slippwii/ (said when it has no key). */
+static char key_file[96];
 static int load_key(int home, char **text, uint32_t *len)
 {
 	const char *file = Accounts_SignedInFile();
-	char rel[96];
 	size_t n;
 	if (file && (n = strlen(file)) > 5) {
-		snprintf(rel, sizeof(rel), "accounts/%.*s.luckystats.txt", (int)(n - 5), file);	/* (less ".json") */
-		int res = load(home, rel, text, len);
+		snprintf(key_file, sizeof(key_file), "accounts/%.*s.luckystats.txt", (int)(n - 5), file);	/* (less ".json") */
+		int res = load(home, key_file, text, len);
 		if (res != 1)
 			return res;
 	}
+	snprintf(key_file, sizeof(key_file), "%s", KEY_FILE);
 	return load(home, KEY_FILE, text, len);
 }
 
@@ -340,7 +342,7 @@ static int run(int changing)
 	uint32_t later = 0, n;
 	LsConfig config;
 	uint32_t len = 0;
-	char *text = NULL, said[64], date[64];
+	char *text = NULL, said[64], date[64], file_said[128];
 	time_t t = (time_t)ls_plat_time();
 	struct tm tm;
 
@@ -363,7 +365,8 @@ static int run(int changing)
 			tell(BLACK, said, NULL);
 		break;
 	case LS_BAD_KEY_FILE:
-		tell(MAROON, "slippwii/" KEY_FILE " has no upload key.", "It needs a line: key=l7u_... (from luckystats.gg/account)");
+		snprintf(file_said, sizeof(file_said), "slippwii/%s has no upload key.", key_file);
+		tell(MAROON, file_said, "It needs a line: key=l7u_... (from luckystats.gg/account)");
 		break;
 	case LS_CARD:
 		tell(MAROON, "A drive could not be read or written. Nothing was lost.", NULL);
