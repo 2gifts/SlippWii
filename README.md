@@ -50,8 +50,8 @@ with and help improve the project.
   adapters that used to work are now sold with a newer chip that doesn't. These two are known to work:
   - **Recommended: the Apple USB Ethernet Adapter (model A1277).** It costs about $10 shipped on
     eBay and you can buy it anywhere in the world. Before it works on a Wii, you change its settings
-    once from a computer in your browser (Chrome or Edge), using
-    [this free guide](https://itwasntmewhofarted.com/ethernet/) by itwasntmewhofarted. It takes a
+    once using your web browser (Chrome or Edge) with
+    [this free tool](https://itwasntmewhofarted.com/ethernet/) by itwasntmewhofarted. It takes a
     few minutes, and the same page can undo the change.
   - **The official Nintendo Wii LAN Adapter (RVL-015).** It works as soon as you plug it in, but
     costs about $30 on eBay.
