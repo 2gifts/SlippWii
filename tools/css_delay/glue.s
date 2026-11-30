@@ -3,10 +3,13 @@
 # User and Connect Code: "Delay Frames", "－ N ＋", then "Rumble" and "Show Ping",
 # each "On"/"Off", whose buttons the hand cursor presses with A (css_delay.c).
 #
-# One Gecko C2 code at 0x802669DC, in mnCharSel_Scene_OnEnter just after the
-# CSS is built (mnCharSel_802640A0, where Slippi's LoadCSSText has made its
-# own text): css_delay_load makes the text and a GObj whose process,
-# `think`, runs css_delay_think every frame. Both go with the scene.
+# One Gecko C2 code at 0x80266834, at the end of mnCharSel_802640A0, which
+# builds the CSS (and in which Slippi's LoadCSSText has made its own text):
+# css_delay_load makes the text and a GObj whose process, `think`, runs
+# css_delay_think every frame. The CSS is built by its scene's start and again
+# by the connect code's entry on its way back (mnNameNew, after freeing every
+# text and the menu's GObjs, ours with them): at the scene's start alone, the
+# settings were gone after a Direct search until the player left Direct.
 #
 # Rumble off: css_delay_load also points PADControlMotor's first instruction
 # (0x8034DEBC, mflr r0) at `motor`, which turns PAD_MOTOR_RUMBLE into
@@ -143,4 +146,4 @@ flush_code:
 
 	.section .pic_tail, "ax"
 tail:
-	lwz	r0, 0x24(r1)		# the replaced instruction
+	lwz	r0, 0x1EC(r1)		# the replaced instruction

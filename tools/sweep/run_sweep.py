@@ -378,9 +378,9 @@ def dolphin_felt(run_dir):
 
 
 def net_args(net):
-    """--net DELAY[,JITTER[,LOSS]] -> net_relay.py's options"""
-    parts = (net.split(',') + ['0', '0'])[:3]
-    return ['--delay', parts[0], '--jitter', parts[1], '--loss', parts[2]]
+    """--net DELAY[,JITTER[,LOSS[,SKEW]]] -> net_relay.py's options"""
+    parts = (net.split(',') + ['0', '0', '0'])[:4]
+    return ['--delay', parts[0], '--jitter', parts[1], '--loss', parts[2]] + (['--skew', parts[3]] if float(parts[3]) else [])
 
 
 def start_relay(run_dir, a_adv, a_real, b_adv, b_real, net):
@@ -595,9 +595,9 @@ def parser():
     ap.add_argument('--spike', type=int, default=0, metavar='MS',
                     help='with --rollback: every 5 s, the opponent held back MS (a lag spike: the Wii '
                          'waits at the rollback limit, then rolls back the most it can)')
-    ap.add_argument('--net', metavar='DELAY[,JITTER[,LOSS]]',
+    ap.add_argument('--net', metavar='DELAY[,JITTER[,LOSS[,SKEW]]]',
                     help='play through net_relay.py: a one-way delay and jitter (ms) and loss (percent), both '
-                         'ways, as on an internet connection')
+                         'ways, as on an internet connection; SKEW ms more on the way to the PC only')
     ap.add_argument('--stage', type=int, choices=list(STAGES), help='every round on this stage (its icon, as in STAGES)')
     ap.add_argument('--human', action='store_true', help='a person plays the Wii, against the bot (see above)')
     ap.add_argument('--latency', action='store_true',
@@ -633,6 +633,8 @@ def parser():
     ap.add_argument('--mm-arg', action='append', default=[], metavar='OPTION',
                     help="an option for the fake matchmaking server (--mm-arg=--min-version --mm-arg=3.6.5: it "
                          "turns versions under that away, naming it, as Slippi's does)")
+    ap.add_argument('--pc-delay', type=int, default=2,
+                    help="the PC player's online delay frames (a bot such as Phillip plays at 15)")
     ap.add_argument('--next-mm', action='store_true',
                     help="the Wii queues over Slippi's WebSocket matchmaking (Slippi Dolphin after 3.6.4): TLS "
                          '(tls_front.py), STUN (stun_fake.py) and so_pc_lobby_mm.exe, which pairs it with the Dolphin')
@@ -707,7 +709,7 @@ def main():
     dolphin = dolphin_copy.make('dolphin-sweep', DOLPHIN_CODE, WII_CODE, run_dir / 'autoplay-dolphin.gecko.txt',
                                 '127.0.0.1' if args.net else ip,
                                 lan_ip=ip if args.net else None, port=PC_PORT if args.net else None,
-                                next_version=args.next)
+                                next_version=args.next, delay=args.pc_delay)
     # (Slippi's development Dolphin queues over the WebSocket service, without TLS, where the old one's
     # matchmaking name was patched)
     dolphin_env = {'env': dolphin_copy.next_env(f"ws://{'127.0.0.1' if args.net else ip}:{WS_PORT}/v1/queue")} if args.next else {}

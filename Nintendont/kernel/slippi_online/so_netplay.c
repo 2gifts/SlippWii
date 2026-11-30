@@ -120,6 +120,8 @@ typedef struct {
 	/* (3.7.0) input suggestions: each opponent's, for the inputs the game predicts with (so_suggest.c) */
 	u8 suggest_on;
 	SoSuggestRemote suggest[SO_REMOTE_MAX];
+	/* every opponent a registered bot account: so_np_time_offset_us */
+	u8 bots_only;
 
 	SoNpStats stats;
 	u8 packet[16 + SO_LOCAL_PAD_RING * SO_PAD_SIZE];
@@ -1166,9 +1168,13 @@ int so_np_start(const SoMatchResult *match, u16 port, const SoConfig *config)
 	np->log_packets = config->log_packets;
 	/* (3.7.0: Slippi Dolphin uses and sends none in a game with a bot, a registered bot account) */
 	np->suggest_on = config->input_suggestions != 0;
-	for (i = 0; i < (int)match->player_count; i++)
+	np->bots_only = match->player_count > 1;
+	for (i = 0; i < (int)match->player_count; i++) {
 		if (match->players[i].is_bot)
 			np->suggest_on = 0;
+		else if (!match->players[i].is_local)
+			np->bots_only = 0;
+	}
 	np->drop_pct = config->test_drop_pct;
 	np->ack_delay_us = config->ack_delay_us;
 	np->fast_ack = config->fast_ack && !config->ack_delay_us && !config->test_drop_pct;
@@ -1499,6 +1505,11 @@ s32 so_np_time_offset_us(void)
 {
 	s32 best = 0;
 	int i, have = 0, valid;
+	/* A bot may run ahead on purpose, to give its delay frames to us. Slippi Dolphin then keeps its own
+	 * pace (opponentRunahead); chasing it, the Wii ran the whole game 11% fast at the time sync's cap
+	 * (a player's log, 2026-11-24). So against bots alone the Wii reads itself level. */
+	if (np->bots_only)
+		return 0;
 	for (i = 0; i < np->remote_count; i++) {
 		s32 offset;
 		if (!np->player_active[so_np_remote_player_idx(i)])

@@ -150,7 +150,7 @@ int so_np_first_game(void);
 void so_np_publish_head(u32 head_word, u32 changed_word);
 void so_np_remote_checksum(int remote, s32 *frame, u32 *checksum);
 
-/* How far we run ahead of the slowest opponent (CalcTimeOffsetUs). */
+/* How far we run ahead of the slowest opponent (CalcTimeOffsetUs); 0 when every opponent is a bot. */
 s32 so_np_time_offset_us(void);
 u32 so_np_ping_us(int remote);
 /* Average ping over the samples since the last call, in microseconds. */

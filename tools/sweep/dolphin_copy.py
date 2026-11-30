@@ -92,7 +92,7 @@ def set_ini(path, section, values):
 
 
 def make(name, code, opponent=None, autoplay=None, mm_host='127.0.0.1', lan_ip=None, port=None, teams_code=None,
-         next_version=False):
+         next_version=False, delay=2):
     """mm_host: where the fake matchmaking server is. Use this PC's LAN
     address when the opponent is another machine (the Wii): Dolphin reports
     the address it reaches the server from as its own, and 127.0.0.1 would
@@ -101,7 +101,8 @@ def make(name, code, opponent=None, autoplay=None, mm_host='127.0.0.1', lan_ip=N
     reaches it through the relay). teams_code: a lobby code for its Teams
     history (teams-codes.json), as opponent is for Direct's. next_version:
     Slippi's development Dolphin instead (NEXT_SRC): mm_host is then where the
-    STUN servers are (this PC), and the caller starts it with next_env()."""
+    STUN servers are (this PC), and the caller starts it with next_env().
+    delay: its online delay frames."""
     if len(mm_host) >= len(MM_NAME):
         sys.exit(f'{mm_host}: at most {len(MM_NAME) - 1} characters (it replaces mm.slippi.gg in place)')
     dest = OUT / name
@@ -139,7 +140,7 @@ def make(name, code, opponent=None, autoplay=None, mm_host='127.0.0.1', lan_ip=N
     gc = user / 'GC'
     set_ini(user / 'Config/Dolphin.ini', 'Core', {
         'SlippiReplayDir': str(replays), 'SlippiReplayMonthFolders': 'True', 'SlippiSaveReplays': 'True',
-        'SlippiEnableSpectator': 'False', 'SlippiJukeboxEnabled': 'False', 'SlippiOnlineDelay': '2',
+        'SlippiEnableSpectator': 'False', 'SlippiJukeboxEnabled': 'False', 'SlippiOnlineDelay': str(delay),
         'EnableCheats': 'True',  # Dolphin applies user Gecko codes (the autoplay) only with this
         'SlippiForceLanIp': 'False' if mm_host.startswith('127.') and not lan_ip else 'True',
         'SlippiLanIp': lan_ip or ('' if mm_host.startswith('127.') else mm_host),

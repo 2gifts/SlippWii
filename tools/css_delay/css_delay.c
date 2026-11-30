@@ -6,8 +6,7 @@
  * tools/ping_display/); the kernel saves them all on the SD card. All of them
  * work while searching or connected, as Slippi Dolphin's settings windows do:
  * Slippi's code reads the delay at the start of each game, so a change is for
- * the next game. Only while a connect code is being typed do they not change
- * (the delay shows gray). Rumble off silences the controller in online play
+ * the next game. Rumble off silences the controller in online play
  * (`motor` in glue.s, installed here at PADControlMotor).
  *
  * Built position independent (tools/pic_code.py checks): no globals, no
@@ -15,7 +14,6 @@
  * are Melee NTSC 1.02 and Slippi's online code (slippi-ssbm-asm):
  *   0x80479D30 scene controller (major << 24 ... minor)
  *   0x804D6640 Slippi: the online mode (r13 - 0x5060; 2 = Direct)
- *   0x804D6643 Slippi: name entry mode (r13 - 0x505D; 1 = connect code)
  *   0x804D6CF0 the port in control of the CSS
  *   0x804A0BC0 CSS cursors (pointer per hand; x at +0x0C, y at +0x10)
  *   0x804D6CF5 the hands made (1 in a one-player CSS: cursors[0] for any port)
@@ -30,7 +28,7 @@ typedef struct {
 	void *text;		/* 0x00 */
 	int delay;		/* 0x04 */
 	u8 sub[3];		/* 0x08 minus, value, plus */
-	u8 look;		/* 0x0B the colours set: 1 + hovered button + 3 * locked */
+	u8 look;		/* 0x0B the colours set: 2 + hovered button */
 	float x;		/* 0x0C */
 	float y_direct;		/* 0x10 */
 	float y_other;		/* 0x14 */
@@ -309,7 +307,7 @@ static int on_switch(Ui *u, u32 cursor, float x)
 void css_delay_think(void *gobj, Ui *u)
 {
 	u32 port, cursor;
-	int hover = 0, rumble_hover = 0, ping_hover = 0, locked, look, a;
+	int hover = 0, rumble_hover = 0, ping_hover = 0, look, a;
 	(void)gobj;
 	if (!u->text)
 		return;
@@ -325,14 +323,13 @@ void css_delay_think(void *gobj, Ui *u)
 		rumble_hover = on_switch(u, cursor, u->x);
 		ping_hover = on_switch(u, cursor, u->x + u->ping_x);
 	}
-	locked = rd8(0x804D6643) != 0;	/* typing a connect code */
 	a = (rd32(0x804C20BC + port * 0x44 + 0x08) & A_BUTTON) != 0;
 
-	look = 1 + (locked ? 3 : hover + 1);
+	look = 2 + hover;
 	if (look != u->look) {
 		u->look = (u8)look;
-		Text_ChangeTextColor(u->text, u->sub[0], locked ? &u->gray : hover < 0 ? &u->yellow : &u->white);
-		Text_ChangeTextColor(u->text, u->sub[2], locked ? &u->gray : hover > 0 ? &u->yellow : &u->white);
+		Text_ChangeTextColor(u->text, u->sub[0], hover < 0 ? &u->yellow : &u->white);
+		Text_ChangeTextColor(u->text, u->sub[2], hover > 0 ? &u->yellow : &u->white);
 	}
 	if (rumble_hover + 1 != u->rumble_look) {
 		u->rumble_look = (u8)(rumble_hover + 1);
@@ -343,7 +340,7 @@ void css_delay_think(void *gobj, Ui *u)
 		Text_ChangeTextColor(u->text, u->ping_sub, ping_hover ? &u->yellow : &u->white);
 	}
 
-	if (locked || !a)
+	if (!a)
 		return;
 	if (rumble_hover) {
 		int on = set_rumble(u, !u->rumble);

@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: SlippWii version
-      description: Shown at the top of the SlippWii screen, e.g. 1.8.1
+      description: Shown at the top of the SlippWii screen, e.g. 1.8.2
     validations:
       required: true
   - type: dropdown

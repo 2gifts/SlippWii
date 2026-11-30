@@ -5,7 +5,11 @@ opponent; the relay takes each packet there and passes it on, late, to the
 other player's real address, from the address that player expects.
 
     python tools/sweep/net_relay.py A_ADV A_REAL B_ADV B_REAL [--delay MS]
-        [--jitter MS] [--loss PCT] [--seed N]
+        [--jitter MS] [--loss PCT] [--seed N] [--skew MS]
+
+--skew: that much more delay on the way to A only, as on a route that is
+slower one way: each player then takes half the round trip for the way its
+opponent's packets came, and misjudges when they left.
 
 A_ADV, B_ADV: host:port the relay binds (where each player is reached);
 A_REAL, B_REAL: where each player really is. A packet that reaches A_ADV is
@@ -163,6 +167,7 @@ def main():
         ap.add_argument(n, type=addr)
     ap.add_argument('--delay', type=float, default=0, help='one-way delay, ms')
     ap.add_argument('--jitter', type=float, default=0, help='extra delay, uniform 0..MS')
+    ap.add_argument('--skew', type=float, default=0, help='extra one-way delay on the way to A only, ms')
     ap.add_argument('--loss', type=float, default=0, help='packets dropped, percent')
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--trace', help="each frame's input times, a line a frame: frame, from A, from B (seconds)")
@@ -196,7 +201,7 @@ def main():
     by_sock = {sa: to_a, sb: to_b}
     queue, seq = [], 0
     print(f'relay: A {args.a_adv} -> {args.a_real}, B {args.b_adv} -> {args.b_real}; delay {args.delay} ms, '
-          f'jitter {args.jitter} ms, loss {args.loss}%' + (f'; suggestions to {args.suggest}' if args.suggest else '')
+          f'jitter {args.jitter} ms, loss {args.loss}%' + (f'; {args.skew} ms more to A' if args.skew else '') + (f'; suggestions to {args.suggest}' if args.suggest else '')
           + (f'; spikes up to {spike_ms:.0f} ms every {spike_every:.0f} s or so' if spike_every else ''), flush=True)
     next_stats = time.perf_counter() + 10
     lateness, lateness_all = [], []
@@ -282,7 +287,7 @@ def main():
                 if args.loss and rng.random() * 100 < args.loss:
                     d.dropped += 1
                     continue
-                delay = (args.delay + rng.random() * args.jitter) / 1000
+                delay = (args.delay + rng.random() * args.jitter + (args.skew if d is to_a else 0)) / 1000
                 if d.suggest:
                     # each new frame whose inputs differ from what this player was last given of that
                     # opponent: a suggestion of them, sent that much before this pad, by the same path

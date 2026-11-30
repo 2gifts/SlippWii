@@ -6,6 +6,7 @@
  *                       [--stages 3,8,28,31,32] [--order CODE,CODE,...] [--seconds S]
  *                       [--ext CODE=A.B.C.D:PORT ...]
  *                       [--ws-port TCP_PORT] [--latest VERSION] [--ws-drop-after S]
+ *                       [--bot CODE]
  *
  * It speaks mm.slippi.gg's protocol as Slippi Dolphin uses it (ENet, 3
  * channels, one JSON text per reliable packet on channel 0) and answers with
@@ -35,7 +36,8 @@
  * client's STUN lookup is for). --latest: a join whose appVersion is under
  * VERSION gets an error that names it, as Slippi's does. --ws-drop-after:
  * each WebSocket connection is cut once, S seconds after its join, so the
- * client has to take its ticket up again (resume).
+ * client has to take its ticket up again (resume). --bot: that player is
+ * a registered bot account (isBot) for the others.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +78,7 @@ static int ext_n;
 static long items = 0;
 static const char *latest = "";
 static int ws_drop_after;
+static const char *bot_code = "";
 
 static void say(const char *text)
 {
@@ -111,7 +114,7 @@ static void write_player(SoJsonWriter *w, const Ticket *t, int port, int local)
 	so_jw_key(w, "ipAddressLan");
 	so_jw_string(w, t->lan);
 	so_jw_key(w, "isBot");
-	so_jw_bool(w, 0);
+	so_jw_bool(w, !strcmp(t->code, bot_code));
 	so_jw_key(w, "isLocalPlayer");
 	so_jw_bool(w, local);
 	so_jw_key(w, "port");
@@ -506,6 +509,8 @@ int main(int argc, char **argv)
 			latest = argv[i + 1];
 		else if (!strcmp(argv[i], "--ws-drop-after"))
 			ws_drop_after = atoi(argv[i + 1]);
+		else if (!strcmp(argv[i], "--bot"))
+			bot_code = argv[i + 1];
 		else {
 			fprintf(stderr, "unknown option %s\n", argv[i]);
 			return 2;

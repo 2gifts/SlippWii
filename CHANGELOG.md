@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.2
+
+- **Games against Phillip and other bots play at normal speed.** A registered bot account (such as
+  the hosted Phillip) plays a little ahead of its opponent on purpose. SlippWii kept speeding up to
+  catch it, so the whole game ran about 11% fast. Now, as Slippi Dolphin does, it keeps its own pace
+  when every opponent is a bot account. Against the hosted Phillip: 1.109x before, 1.000x after.
+  Games against people are unchanged.
+- **Direct: the delay, rumble and ping settings stay on the character select screen.** After
+  entering a connect code they disappeared, through Z, until you left Direct. Entering the code
+  rebuilds the screen without them; now they are drawn every time it is built.
+
 ## 1.8.1
 
 - **No more crashes between games after a bad moment of the SD card.** When the card failed a
