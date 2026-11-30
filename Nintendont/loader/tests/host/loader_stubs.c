@@ -243,6 +243,7 @@ void ExitToLoader(int ret)
 }
 void FlushDevices(void) {}
 
+#ifndef SW_REAL_LUCKYSTATS	/* (tests/host/luckystats_main.c builds the real one) */
 /* luckystats.c: says when an account change would send what is waiting, with whose key. */
 #include "accounts.h"
 void LuckyStats_AccountChange(void)
@@ -250,6 +251,7 @@ void LuckyStats_AccountChange(void)
 	const char *file = Accounts_SignedInFile();
 	printf("LUCKYSTATS change from %s\n", file ? file : "-");
 }
+#endif
 
 #ifndef SW_NO_MAIN
 int main(int argc, char **argv)

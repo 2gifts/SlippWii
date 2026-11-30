@@ -44,7 +44,7 @@ typedef struct {
 } NIN_CFG;
 extern NIN_CFG *ncfg;
 
-typedef enum { FR_OK = 0, FR_DISK_ERR, FR_NO_FILE } FRESULT;
+typedef enum { FR_OK = 0, FR_DISK_ERR, FR_NO_FILE, FR_NO_PATH } FRESULT;
 #define FA_READ 0x01
 #define FA_WRITE 0x02
 #define FA_OPEN_EXISTING 0x00
@@ -65,6 +65,7 @@ typedef struct {
 } FF_DIR;
 #define DIR FF_DIR	/* (not the PC's own DIR) */
 typedef struct {
+	DWORD fsize;		/* (0: luckystats.c lists /Slippi only in the faked uploads) */
 	BYTE fattrib;
 	WCHAR fname[256];
 } FILINFO;
@@ -83,6 +84,8 @@ FRESULT f_closedir(DIR *dp);
 FRESULT f_unlink(const WCHAR *path);
 FRESULT f_rename(const WCHAR *from, const WCHAR *to);
 #define f_size(fp) ((fp)->size)
+typedef enum { RES_OK = 0, RES_ERROR } DRESULT;
+DRESULT disk_flush(int dev);
 
 const char *GetRootDevice(void);
 int IsSupportedFileExt(const char *path);

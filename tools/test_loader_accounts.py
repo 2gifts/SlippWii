@@ -1,8 +1,9 @@
 """Runs the loader's Slippi accounts (Nintendont/loader/source/accounts.c) on a PC, against fake SD
 and USB folders with scripted buttons: the header line, signing in, out and forgetting, the code
 histories that go with each account, damaged and duplicate files, a drive that can't be written, a
-power cut half way through a sign-in, the copy script's old backups, and the question at Melee's
-start. The loader's libogc/FatFS/screen calls are stand-ins (Nintendont/loader/tests/host/); the
+power cut half way through a sign-in, the copy script's old backups, the question at Melee's start,
+and which Lucky Stats key sends whose games (the real luckystats.c, its uploads faked:
+tests/host/luckystats_main.c). The loader's libogc/FatFS/screen calls are stand-ins (Nintendont/loader/tests/host/); the
 screen is printed. No disc image is needed.
 
     python tools/test_loader_accounts.py [--cc gcc] [-v]
@@ -60,6 +61,11 @@ def main():
                         '-I', str(host / 'include'), '-I', str(host), '-I', str(LOADER / 'include'),
                         str(host / 'loader_stubs.c'), str(host / 'accounts_main.c'),
                         str(LOADER / 'source/accounts.c'), str(LOADER / 'source/storage.c'), '-o', str(exe)], check=True)
+        ls_exe = tmp / 'luckystats_host.exe'   # (the same with the real luckystats.c: its engine faked)
+        subprocess.run([*shlex.split(args.cc), '-Wall', '-Werror', '-Wno-format-truncation', '-O1', '-std=gnu89', '-DSW_NO_MAIN',
+                        '-DSW_REAL_LUCKYSTATS', '-I', str(host / 'include'), '-I', str(host), '-I', str(LOADER / 'include'),
+                        str(host / 'loader_stubs.c'), str(host / 'luckystats_main.c'), str(LOADER / 'source/accounts.c'),
+                        str(LOADER / 'source/storage.c'), str(LOADER / 'source/luckystats.c'), '-o', str(ls_exe)], check=True)
         cards = 0
 
         def card(user=None, saved=(), usb=False, files=None):
@@ -440,6 +446,101 @@ def main():
             out = run('start', sd)
             expect('PICKED 1' in out and 'Who is playing?' not in out, 'asked when signed in', out)
         case("Melee's start: B is no account; not asked with fewer than two saved, or someone signed in", start_none)
+
+        # ---- Lucky Stats: whose key sends whose games (the real luckystats.c, the uploads faked) ----
+
+        def key(tail):
+            return f'key=l7u_{tail:064d}\n'.encode()
+
+        def lucky(what, sd, usb=None, answers='', send=1, runs='', dropped=0):
+            env = dict(os.environ, SW_SD=str(sd), SW_GAME_DEV='sd', SW_ANSWERS=answers, SW_LS_SEND=str(send),
+                       SW_LS_RUN=runs, SW_LS_DROPPED=str(dropped))
+            if usb:
+                env['SW_USB'] = str(usb)
+            res = subprocess.run([str(ls_exe), what], env=env, capture_output=True, text=True)
+            if args.v:
+                print(res.stdout)
+            if res.returncode != 0:
+                raise Fail(f'exit {res.returncode}\n{res.stdout}{res.stderr}')
+            if 'secret-key' in res.stdout:
+                raise Fail('a play key was shown on the screen\n' + res.stdout)
+            return res.stdout
+
+        def runs_of(out):
+            return [line for line in out.splitlines() if line.startswith(('LSRUN', 'LSDROP'))]
+
+        def own_key_first():
+            sd, usb = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('ALIC-123.luckystats.txt', key(1111))], usb=True,
+                           files={'slippwii/luckystats.txt': key(9999)})
+            out = lucky('start', sd, usb=usb, runs='ok1')
+            expect(runs_of(out) == ['LSRUN key=...1111 account=ALIC-123.json devs=3 home=0'], "not Alice's own key", out)
+            expect('1 new game sent to Lucky Stats.' in out, 'not said', out)
+        case("Lucky Stats: an account's own key, not the card's, sends its games (SD and USB, the sent list on SD)",
+             own_key_first)
+
+        def card_key_otherwise():
+            sd, _ = card(user=BOB, saved=[('BOBB-456.json', BOB), ('ALIC-123.json', ALICE),
+                                          ('ALIC-123.luckystats.txt', key(1111))],
+                         files={'slippwii/luckystats.txt': key(9999)})
+            out = lucky('start', sd, runs='ok1')
+            expect(runs_of(out) == ['LSRUN key=...9999 account=BOBB-456.json devs=1 home=0'], "not the card's key", out)
+        case("Lucky Stats: an account with no key of its own uses the card's", card_key_otherwise)
+
+        def no_key_nothing():
+            sd, _ = card(user=BOB, saved=[('BOBB-456.json', BOB), ('ALIC-123.json', ALICE),
+                                          ('ALIC-123.luckystats.txt', key(1111))])
+            out = lucky('start', sd, runs='ok1')
+            expect(runs_of(out) == [] and 'Lucky Stats' not in out, "sent with another account's key, or a screen", out)
+        case("Lucky Stats: no key for this account and none on the card: nothing runs, nothing shown (not another's key)",
+             no_key_nothing)
+
+        def not_saved_yet():
+            sd, _ = card(user=ALICE, files={'slippwii/luckystats.txt': key(9999)})
+            out = lucky('start', sd, runs='ok1')
+            expect(runs_of(out) == ['LSRUN key=...9999 account=- devs=1 home=0'], "not the card's key", out)
+        case("Lucky Stats: an account signed in but not saved in accounts/ yet uses the card's key", not_saved_yet)
+
+        def switch_sends_old_first():
+            sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('BOBB-456.json', BOB),
+                                            ('ALIC-123.luckystats.txt', key(1111))],
+                         files={'slippwii/luckystats.txt': key(9999)})
+            out = lucky('menu', sd, answers='DAB', send=0, runs='ok1')
+            expect(runs_of(out) == ['LSRUN key=...1111 account=ALIC-123.json devs=1 home=0',
+                                    'LSDROP account=ALIC-123.json devs=1'], "not Alice's key, then the drop, as Alice", out)
+            expect(out.index('1 new game sent') < out.index('Signed in as Bob (BOBB#456).'), 'sent after the switch', out)
+            expect('will not be sent' not in out, 'a drop said with nothing dropped', out)
+            expect((sd / 'slippwii/user.json').read_bytes() == BOB, 'Bob not signed in')
+        case("Lucky Stats, switching: the waiting game goes with the old account's key, before the switch", switch_sends_old_first)
+
+        def switch_after_skip():
+            sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('BOBB-456.json', BOB),
+                                            ('ALIC-123.luckystats.txt', key(1111))])
+            out = lucky('menu', sd, answers='DAB', send=0, runs='cancel', dropped=1)
+            expect(runs_of(out) == ['LSRUN key=...1111 account=ALIC-123.json devs=1 home=0',
+                                    'LSDROP account=ALIC-123.json devs=1'], 'not run, then dropped, as Alice', out)
+            expect('1 game not sent to Lucky Stats yet will not be sent.' in out and
+                   'They were played before this account change.' in out, 'the drop not said', out)
+            expect(out.index('will not be sent') < out.index('Signed in as Bob (BOBB#456).'), 'said after the switch', out)
+        case("Lucky Stats, switching after Skip: what was left is written down as never sent, and said", switch_after_skip)
+
+        def change_without_key():
+            sd, _ = card(user=BOB, saved=[('BOBB-456.json', BOB), ('ALIC-123.json', ALICE),
+                                          ('ALIC-123.luckystats.txt', key(1111))])
+            out = lucky('menu', sd, answers='UAB', send=0, runs='ok1', dropped=1)
+            expect(runs_of(out) == ['LSDROP account=BOBB-456.json devs=1'], 'run with a key, or not dropped', out)
+            expect('Lucky Stats' not in out, 'a Lucky Stats screen with no key', out)
+            expect((sd / 'slippwii/user.json').read_bytes() == ALICE, 'Alice not signed in')
+        case("Lucky Stats, switching from an account with no key: Bob's games are never sent with Alice's, and nothing is shown",
+             change_without_key)
+
+        def sign_out_and_forget_send_first():
+            for answers, title in (('XB', 'sign out'), ('YAB', 'forget')):
+                sd, _ = card(user=ALICE, saved=[('ALIC-123.json', ALICE), ('ALIC-123.luckystats.txt', key(1111))])
+                out = lucky('menu', sd, answers=answers, send=0, runs='ok1')
+                expect(runs_of(out) == ['LSRUN key=...1111 account=ALIC-123.json devs=1 home=0',
+                                        'LSDROP account=ALIC-123.json devs=1'], f'{title}: not with her key first', out)
+                expect('SIGNED -' in out, f'{title}: still signed in', out)
+        case("Lucky Stats: sign out, and forgetting the account signed in, send with its key first", sign_out_and_forget_send_first)
 
     print('PASS' if not failures else f'{failures} FAILED')
     return 1 if failures else 0
