@@ -97,6 +97,18 @@ install. (A very old SlippWii with no *Check for Updates* row has to be updated 
 SlippWii only installs its own signed releases, and it contacts GitHub only when you press the
 button: nothing about you or your console is sent.
 
+### Lucky Stats (optional)
+
+SlippWii can send your replays to your [Lucky Stats](https://luckystats.gg) account. It's a Lucky Stats
+Premium feature, and it's off unless you set it up:
+
+1. Turn on **Slippi Replays** (the *Slippi Settings* page).
+2. On luckystats.gg, under *Account > App uploads*, make a key for **SlippWii**.
+3. Save it on the SD card as `slippwii/luckystats.txt`, with one line: `key=l7u_...`
+
+New games are sent each time SlippWii starts, never while you play. More in
+[`docs/LUCKY_STATS.md`](docs/LUCKY_STATS.md).
+
 ### Your Slippi account
 
 Slippi Launcher keeps your login in a file named `user.json`; SlippWii needs a copy in
@@ -111,7 +123,10 @@ Slippi Launcher keeps your login in a file named `user.json`; SlippWii needs a c
   Linux, look for `user.json` in Slippi Launcher's application folder.
 
 If the account is missing or damaged, SlippWii says so on the TV before Melee starts, and explains
-how to fix it. When it is fine, the start-up screen shows *Slippi account: your name (your code)*.
+how to fix it. Every SlippWii screen shows who is signed in at the top.
+
+Several people can keep their accounts on one card and switch on the Wii, under *Slippi Settings >
+Slippi Account*: see [`docs/ACCOUNTS.md`](docs/ACCOUNTS.md).
 
 **Treat `user.json` like a password:** anyone with it can play as you. Don't share it, and don't
 post your SD card's files online.
@@ -137,6 +152,7 @@ On the *Slippi Settings* page:
 | Setting | What it does |
 |---|---|
 | **Check for Updates** | Looks for a newer SlippWii and installs it (see *Updating*). |
+| **Slippi Account** | Who is signed in, and switching between the accounts saved on the card. |
 | **No Music** | Turns the game's music off, in the menus and in matches. Sound effects stay. |
 | **Quick Chat** | Slippi's quick chat, with Slippi Dolphin's three choices: **Yes**, **Direct** (in Direct only) or **No**. |
 | **Team Indicators** | In online games your own character's tag says YOU, and in Teams your teammates keep their marker. |
@@ -158,7 +174,8 @@ On the SD card:
 | Path | What |
 |---|---|
 | `apps/SlippWii/` | The app (Homebrew Channel) |
-| `slippwii/user.json` | Your Slippi account (keep it private) |
+| `slippwii/user.json` | The Slippi account signed in (keep it private) |
+| `slippwii/accounts/` | The Slippi accounts saved on the card, each with its Direct and Teams codes (keep them private) |
 | `slippwii/netplay.gct`, `slippwii/files/`, `slippwii/patches/` | Slippi's online code, menu files and patches |
 | `slippwii/logs/` | Problem reports and logs (see *Reporting problems*) |
 | `slippwii_nincfg.bin` | SlippWii's settings (Slippi Nintendont uses `slippi_nincfg.bin`) |
@@ -170,6 +187,10 @@ If your games are on a USB drive, SlippWii copies what it needs to `slippwii/` o
 SlippWii checks everything before Melee starts and explains any problem on the TV. The common ones:
 
 - **"No Slippi account on the SD card":** run `Copy my Slippi account to SD.bat` (see above).
+- **"Account : none" at the top:** nobody is signed in. Pick an account in *Slippi Settings > Slippi
+  Account*.
+- **"SD card full" at the top:** replays (about 3 MB a game) fill the card's `Slippi` folder. Move
+  the `Game_*.slp` files to a computer, or turn off *Slippi Replays*.
 - **"Could not make Slippi's online menus":** your Melee disc image isn't an unmodified NTSC 1.02
   copy (GALE01 revision 2), or SlippWii's files are incomplete: extract the zip onto the card again.
   Slippi needs the same vanilla 1.02 image.
@@ -241,8 +262,8 @@ Building from source: [`docs/BUILDING.md`](docs/BUILDING.md).
   (slippi-ssbm-asm) and Slippi Nintendont, which this is built on. Thank you, Fizzi and the Slippi team.
 - [Nintendont](https://github.com/FIX94/Nintendont) by FIX94, crediar and contributors.
 - [ENet](http://enet.bespin.org/) by Lee Salzman (MIT).
-- [BearSSL](https://bearssl.org/) by Thomas Pornin (MIT) and puff by Mark Adler (zlib licence), for
-  *Check for Updates*.
+- [BearSSL](https://bearssl.org/) by Thomas Pornin (MIT), for *Check for Updates* and Lucky Stats, and
+  puff by Mark Adler (zlib licence), for *Check for Updates*.
 
 SlippWii is licensed under the GNU General Public License v2 (see [LICENSE](LICENSE)), as
 Nintendont is. Slippi's online code that SlippWii downloads and runs (slippi-ssbm-asm) is GPLv3.

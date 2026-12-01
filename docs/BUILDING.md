@@ -37,6 +37,8 @@ includes have been generated.
 | `tools/ppc/` | The crash reporter and diagnostics (PowerPC assembly) |
 | `tools/rollback/` | The savestate engine for rollback on the Wii ([ROLLBACK.md](ROLLBACK.md)) |
 | `Nintendont/loader/source/slippwii.c`, `vcdiff.c` | Before Melee starts: the account check, and Slippi's menu patches applied to the disc (first start) |
+| `Nintendont/loader/source/accounts.c` | The Slippi accounts saved on the card: the header's *Account* line, *Slippi Account* (sign in, sign out, forget), and who plays when nobody is signed in |
+| `tools/test_loader_accounts.py`, `tools/test_copy_account.py` | The accounts on a PC (fake SD and USB folders, scripted buttons), and the account-copy script (needs PowerShell) |
 | `release/` | What goes on the SD card besides the app: the Homebrew Channel icon and `meta.xml`, the account-copy script |
 | `tools/slippi_files.py` | Slippi's pinned files; `netplay.gct`, and a PC-side patcher for development |
 | `tools/slippi_version.py` | Which Slippi the checkout builds for: 3.6.4, or the version after it ([NEXT_SLIPPI.md](NEXT_SLIPPI.md)) |
@@ -48,6 +50,9 @@ includes have been generated.
 | `tools/build_bearssl.py` | BearSSL, the updater's TLS library: its pinned source built for the Wii into `Nintendont/loader/extlibs` (committed) |
 | `tools/sign_update.py` | The release key, and a release's signed `update.txt` |
 | `tools/test_update.py` | The updater's core on a PC: signatures, a web server playing GitHub, a folder playing the card |
+| `Nintendont/loader/source/luckystats.c`, `luckystats/` | Uploads to Lucky Stats: the Wii's part, and the part a PC can test (what is sent, HTTPS with the certificate checked) |
+| `tools/make_luckystats_roots.py` | The authorities those uploads trust (`ls_roots.inc`) |
+| `tools/test_luckystats.py` | The uploads on a PC: two web servers and a certificate authority of its own, folders playing the drives, power cuts |
 | `tools/update_wii_test.py` | The updater on a Wii with nobody there: a test build, a server on the PC, a capture card |
 | `tools/online_selftest.py`, `tools/sweep/`, `tools/wii_mirror.py`, `tools/slp_compare.py` | Test tools |
 
@@ -60,7 +65,10 @@ python tools/online_selftest.py pc --game                       # the client vs 
 python tools/online_selftest.py pc --game --rollback 2          # the same, rolling back (docs/ROLLBACK.md)
 python tools/rollback/test/run.py                               # the savestate engine vs a simulated Wii
 python tools/test_update.py [--live]                            # the updater's core (--live: a download from GitHub)
+python tools/test_luckystats.py                                 # the Lucky Stats uploads (Linux, macOS)
 python tools/test_loader_slippwii.py --iso Melee.iso --zip dist/SlippWii-vX.zip   # the loader's file making, on a PC
+python tools/test_loader_accounts.py                            # the accounts: sign in, out, forget, the codes with them
+python tools/test_copy_account.py                               # the account-copy script (PowerShell; pwsh on macOS/Linux)
 python tools/test_hsd_links.py --iso Melee.iso                  # the next Slippi's linked files, C and Python
 python tools/online_selftest.py pc --next-mm                    # matchmaking as after 3.6.4 (WebSocket, TLS, STUN)
 ```
