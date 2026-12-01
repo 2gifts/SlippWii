@@ -7,7 +7,7 @@
   shows who is signed in. With two or more accounts saved and nobody signed in, starting Melee asks
   who is playing; with one account nothing changes. The PC's copy script saves to
   `slippwii/accounts/`. By dbschrier.
-- **Lucky Stats (optional).** With an upload key on the card, SlippWii sends your new games to your
+- **Lucky Stats (optional, a Lucky Stats Premium feature).** With an upload key on the card, SlippWii sends your new games to your
   [Lucky Stats](https://luckystats.gg) account each time it starts, before the game list (never
   while Melee runs; **B** skips). Without a key it is off and contacts nobody. Each account can have
   its own key. By 0xburn, with a fix by dbschrier.

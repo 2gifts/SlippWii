@@ -99,31 +99,15 @@ button: nothing about you or your console is sent.
 
 ### Lucky Stats (optional)
 
-SlippWii can send the games it saves to your own [Lucky Stats](https://luckystats.gg) account. It is
-off, and SlippWii contacts Lucky Stats not at all, unless you put a key on the card:
+SlippWii can send your replays to your [Lucky Stats](https://luckystats.gg) account. It's a Lucky Stats
+Premium feature, and it's off unless you set it up:
 
-1. Turn on **Slippi Replays** (the *Slippi Settings* page): what is sent are those files.
-2. On luckystats.gg, under *Account > App uploads*, make a key for **SlippWii** (uploads need Premium).
-3. Save it on the SD card as `slippwii/luckystats.txt`, a text file with one line: `key=l7u_...`
+1. Turn on **Slippi Replays** (the *Slippi Settings* page).
+2. On luckystats.gg, under *Account > App uploads*, make a key for **SlippWii**.
+3. Save it on the SD card as `slippwii/luckystats.txt`, with one line: `key=l7u_...`
 
-From then on SlippWii sends new finished games each time it **starts**, before the game list; it never
-does while Melee runs. So after playing, start SlippWii once more to send that session. **B** skips it:
-the games are kept and sent the next time. What was on a drive when SlippWii first saw it with a key is
-not sent; add a line `history=yes` to send all of it. What was sent is listed in
-`slippwii/luckystats_sent.txt` on each drive; leave that file there. Any `Game_*.slp` in the `Slippi`
-folder counts, Slippi Nintendont's too.
-
-The Wii's date and time must be right (*Wii Settings > Calendar*): they are what Lucky Stats'
-certificate is checked against, and nothing is sent when it doesn't fit. The key can only send games to
-your account, but anyone with the card can read it: don't share the file, and revoke the key on the site
-if you lose the card. To stop, delete `slippwii/luckystats.txt`.
-
-With several accounts on the card (see *Several accounts on one Wii*), each can have its own key: save
-it beside the account as `slippwii/accounts/NAME.luckystats.txt`, where `NAME.json` is that account's
-file (for example `ABCD-123.luckystats.txt` beside `ABCD-123.json`). The games then go with the key of
-whoever is signed in, or with `slippwii/luckystats.txt` for an account without its own. When the
-account changes, the games not sent yet go first, with the key of the account that played them. If
-they can't (no connection, or **B**), they are left out, so they never go to the next player's account.
+New games are sent each time SlippWii starts, never while you play. More in
+[`docs/LUCKY_STATS.md`](docs/LUCKY_STATS.md).
 
 ### Your Slippi account
 
@@ -139,34 +123,13 @@ Slippi Launcher keeps your login in a file named `user.json`; SlippWii needs a c
   Linux, look for `user.json` in Slippi Launcher's application folder.
 
 If the account is missing or damaged, SlippWii says so on the TV before Melee starts, and explains
-how to fix it. Every SlippWii screen shows who is signed in at the top: *Account : your name (your
-code)* in green, or in red when nobody is.
+how to fix it. Every SlippWii screen shows who is signed in at the top.
 
-The space left on the card (or the USB drive the games are on) is shown on the *Slippi Settings* page
-when *Slippi Replays* is picked. Under 100 MB, the top of every screen says so in orange, and in red when a
-replay no longer fits. A full card saves nothing: no replays, no connect codes, no account switch.
+Several people can keep their accounts on one card and switch on the Wii, under *Slippi Settings >
+Slippi Account*: see [`docs/ACCOUNTS.md`](docs/ACCOUNTS.md).
 
 **Treat `user.json` like a password:** anyone with it can play as you. Don't share it, and don't
 post your SD card's files online.
-
-### Several accounts on one Wii
-
-Each account saved on the card is a file in `slippwii/accounts/`, and the one signed in is
-`slippwii/user.json`. To add one, run `Copy my Slippi account to SD.bat` on that person's PC (it
-also brings the connect codes they played in Direct and Teams), or copy their `user.json` into
-`slippwii/accounts/` with any name ending in `.json`.
-
-On the Wii, press **B** on the game list, go to the *Slippi Settings* page and pick **Slippi
-Account**:
-
-- **A** signs in with the account picked. The one signed in before stays saved, with its codes.
-- **X** signs out: online play is off until someone signs in. The account stays saved.
-- **Y** forgets the account picked, after asking: its file is deleted from the card (and the USB
-  drive). To sign in with it again, copy it from a PC.
-
-Each account keeps its own recent connect codes for Direct and Teams. When two or more accounts are
-saved and nobody is signed in, starting Melee asks who is playing (**B**: nobody, then Melee can start
-without online play). With one account, nothing changes: it is signed in, and Melee starts as before.
 
 ## Play
 
@@ -189,7 +152,7 @@ On the *Slippi Settings* page:
 | Setting | What it does |
 |---|---|
 | **Check for Updates** | Looks for a newer SlippWii and installs it (see *Updating*). |
-| **Slippi Account** | Who is signed in, and the accounts saved on the card: sign in, sign out, forget (see *Several accounts on one Wii*). |
+| **Slippi Account** | Who is signed in, and switching between the accounts saved on the card. |
 | **No Music** | Turns the game's music off, in the menus and in matches. Sound effects stay. |
 | **Quick Chat** | Slippi's quick chat, with Slippi Dolphin's three choices: **Yes**, **Direct** (in Direct only) or **No**. |
 | **Team Indicators** | In online games your own character's tag says YOU, and in Teams your teammates keep their marker. |
@@ -224,11 +187,10 @@ If your games are on a USB drive, SlippWii copies what it needs to `slippwii/` o
 SlippWii checks everything before Melee starts and explains any problem on the TV. The common ones:
 
 - **"No Slippi account on the SD card":** run `Copy my Slippi account to SD.bat` (see above).
-- **"Account : none" at the top:** nobody is signed in. Pick one in *Slippi Settings > Slippi
-  Account*, or add one (see *Several accounts on one Wii*).
-- **"SD card full: replays won't save" at the top, or "The SD card is full" when switching
-  accounts:** each game's replay (about 3 MB) goes to the card's `Slippi` folder. Move those
-  `Game_*.slp` files to a computer, or turn off *Slippi Replays*.
+- **"Account : none" at the top:** nobody is signed in. Pick an account in *Slippi Settings > Slippi
+  Account*.
+- **"SD card full" at the top:** replays (about 3 MB a game) fill the card's `Slippi` folder. Move
+  the `Game_*.slp` files to a computer, or turn off *Slippi Replays*.
 - **"Could not make Slippi's online menus":** your Melee disc image isn't an unmodified NTSC 1.02
   copy (GALE01 revision 2), or SlippWii's files are incomplete: extract the zip onto the card again.
   Slippi needs the same vanilla 1.02 image.
