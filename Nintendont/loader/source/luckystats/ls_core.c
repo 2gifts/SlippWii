@@ -581,6 +581,7 @@ static int js_text(const char *object, const char *name, char *out, size_t size)
 typedef struct {
 	const LsConfig *config;
 	LsAnswer a;
+	LsConn *store;		/* kept alive across PUTs in one batch */
 	uint32_t retry_after;
 } Session;
 
@@ -749,7 +750,7 @@ static int put_file(Session *s, Drive *d, LsFile *f)
 			ls_plat_close(r.file);
 		return LS_REDO;		/* (deleted or another file since) */
 	}
-	res = ls_request(&r, &s->a);
+	res = ls_request_on(&s->store, &r, &s->a);
 	ls_plat_close(r.file);
 	if (res != LS_OK)
 		return res;
@@ -786,14 +787,19 @@ static int upload(Session *s, Drive *d, int sent_before)
 			sent_before + ((int)d->waiting > d->count ? (int)d->waiting : d->count));
 		ls_plat_progress(what, 0, d->f[i].size);
 		res = put_file(s, d, &d->f[i]);
-		if (res != LS_OK)
+		if (res != LS_OK) {
+			ls_conn_close(&s->store);
 			return res;
+		}
 		d->f[i].put = 1;
 		snprintf(line, sizeof(line), "k %d\n", i);
 		res = append(d, line);
-		if (res != LS_OK)
+		if (res != LS_OK) {
+			ls_conn_close(&s->store);
 			return res;
+		}
 	}
+	ls_conn_close(&s->store);	/* (free before complete() opens a connection to the site) */
 	if (!done) {
 		snprintf(path, sizeof(path), "/api/integrations/v1/uploads/%s/complete", id);
 		res = site(s, path, NULL, "");
@@ -979,6 +985,7 @@ int ls_run(const LsConfig *config, int devs, int state_dev, int *sent, uint32_t 
 		for (dev = 0; dev < 2 && res == LS_OK; dev++)
 			if (d[dev])
 				res = drive(&s, d[dev], sent, &online);
+		ls_conn_close(&s.store);
 		if (res == LS_OK && (d[state_dev]->failures || key_changed)) {
 			append(d[state_dev], "w 0 0\n");
 		} else if (res != LS_OK && res != LS_CANCEL && res != LS_CARD) {

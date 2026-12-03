@@ -49,16 +49,42 @@ static const char *const dev_name[2] = { "sd", "usb" };
  * All the waiting is in the poll: in slices, so Skip works, and given up after LINK_WAIT_MS with nothing
  * (as upd_plat_send did). A blocking send waits for room for all of its bytes, with no limit: one that
  * outgrew the room the poll found could hang on a dropped connection until TCP gave up, minutes later.
- * So a send is at most LINK_SEND bytes, the room a socket has when its poll says it is writable (BSD's
- * send low-water mark), and it goes at once. */
+ * So a send is capped at the socket's confirmed send low-water mark (at least LINK_SEND, up to
+ * LINK_SEND_MAX when IOS accepts a larger SO_SNDLOWAT), and it goes at once. */
 #define LINK_SEND 2048
+#define LINK_SEND_MAX 8192
+#define LINK_SNDBUF 32768
 #define LINK_WAIT_MS 20000
 #define LINK_SLICE_MS 100
+#define PAD_POLL_MS 50
+
+static int link_send = LINK_SEND;
+
+int ls_plat_connect(const char *host, uint16_t port)
+{
+	s32 s = upd_plat_connect(host, port), flags;
+	int buf = LINK_SNDBUF, lowat = LINK_SEND_MAX, got = 0;
+	socklen_t got_len = sizeof(got);
+	if (s < 0)
+		return s;
+	/* Clear O_NONBLOCK (4, left set by upd_plat_connect) once per connection instead of on every chunk. */
+	flags = net_fcntl(s, F_GETFL, 0);
+	if (flags >= 0 && (flags & 4))
+		net_fcntl(s, F_SETFL, flags & ~4);
+	/* Ask IOS for a larger send buffer and low-water mark to cut per-chunk IPC round-trips; keep
+	 * LINK_SEND unless IOS confirms the higher SO_SNDLOWAT. */
+	link_send = LINK_SEND;
+	net_setsockopt(s, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
+	if (net_setsockopt(s, SOL_SOCKET, SO_SNDLOWAT, &lowat, sizeof(lowat)) == 0 &&
+	    net_getsockopt(s, SOL_SOCKET, SO_SNDLOWAT, &got, &got_len) == 0 && got >= LINK_SEND)
+		link_send = got > LINK_SEND_MAX ? LINK_SEND_MAX : got;
+	return s;
+}
 
 static int link_ready(s32 s, u32 events)
 {
 	struct pollsd p;
-	s32 flags, n;
+	s32 n;
 	u32 waited;
 	for (waited = 0;; waited += LINK_SLICE_MS) {
 		if (ls_plat_cancelled())
@@ -77,9 +103,6 @@ static int link_ready(s32 s, u32 events)
 			break;
 		}
 	}
-	flags = net_fcntl(s, F_GETFL, 0);	/* (upd_plat_connect leaves it non-blocking: 4) */
-	if (flags >= 0 && (flags & 4))
-		net_fcntl(s, F_SETFL, flags & ~4);
 	return 0;
 }
 
@@ -88,7 +111,7 @@ int ls_plat_send(int sock, const uint8_t *buf, int len)
 	int res = link_ready(sock, POLLOUT);
 	if (res != 0)
 		return res;
-	return net_send(sock, buf, len > LINK_SEND ? LINK_SEND : len, 0);
+	return net_send(sock, buf, len > link_send ? link_send : len, 0);
 }
 
 int ls_plat_recv(int sock, uint8_t *buf, int len)
@@ -105,6 +128,7 @@ static s64 start_ticks;
 
 static char line1[64];
 static int cancelled;
+static s64 pad_polled;
 
 static void draw(const char *text, u32 color, const char *text2, const char *btn_a, const char *btn_b)
 {
@@ -120,11 +144,18 @@ static void draw(const char *text, u32 color, const char *text2, const char *btn
 
 int ls_plat_cancelled(void)
 {
+	s64 now;
 	if (Shutdown)
 		LoaderShutdown();
-	FPAD_Update();
-	if (FPAD_Cancel(0))
-		cancelled = 1;
+	if (cancelled)
+		return 1;
+	now = gettime();
+	if (!pad_polled || ticks_to_millisecs(diff_ticks(pad_polled, now)) >= PAD_POLL_MS) {
+		pad_polled = now;
+		FPAD_Update();
+		if (FPAD_Cancel(0))
+			cancelled = 1;
+	}
 	return cancelled;
 }
 
@@ -349,6 +380,7 @@ static int run(int changing)
 	if (!start_time || load_key(home, &text, &len) != 0)
 		return 0;	/* no key: off (and no clock: LuckyStats_Run has not been) */
 	cancelled = 0;
+	pad_polled = 0;
 	res = ls_config(text, len, &config);
 	memset(text, 0, len);
 	upd_plat_free(text);
