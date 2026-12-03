@@ -24,25 +24,35 @@
 #define HEAD_MAX 8192
 #define PIECE 0x4000
 
+/* ChaCha20-Poly1305 before AES-GCM: a Wii's 32-bit PowerPC has no AES or carryless-multiply
+ * instructions, so BearSSL's software ChaCha20-Poly1305 is substantially faster than its
+ * constant-time AES + GHASH (matching br_ssl_client_init_full's own order). Servers that do not
+ * offer ChaCha20 fall back to AES-GCM. */
 static const uint16_t suites[] = {
-	BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-	BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
 	BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
 	BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+	BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
 	BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 	BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 };
 
 /* On the heap while a request runs: without a key none of this takes memory. */
-typedef struct {
+struct LsConn {
 	int sock;
+	char host[128];
+	uint16_t port;
+	int storage;
+	int reusable;
 	br_ssl_client_context sc;
 	br_x509_minimal_context xc;
 	br_sslio_context io;
 	unsigned char buf[BR_SSL_BUFSIZE_BIDI];
 	char head[HEAD_MAX];
 	uint8_t piece[PIECE];
-} Conn;
+};
+
+typedef struct LsConn Conn;
 
 #ifdef LS_TEST
 /* tests/luckystats/: one more root, and where the two servers are. Never in the loader. */
@@ -82,6 +92,11 @@ static void tls_profile(Conn *c, const LsRequest *r)
 	br_ssl_client_init_full(&c->sc, &c->xc, roots, n);
 	br_ssl_engine_set_versions(&c->sc.eng, BR_TLS12, BR_TLS12);
 	br_ssl_engine_set_suites(&c->sc.eng, suites, COUNT(suites));
+	/* S3 negotiates AES-128-GCM (no ChaCha20 on TLS 1.2). The storage connection carries game
+	 * replays only (never the upload key), and on a single-user Wii's 32-bit PowerPC without AES
+	 * instructions, BearSSL's table-based aes_big is substantially faster than bit-sliced aes_ct. */
+	if (r->storage)
+		br_ssl_engine_set_aes_ctr(&c->sc.eng, &br_aes_big_ctr_vtable);
 	br_ssl_engine_add_flags(&c->sc.eng, BR_OPT_NO_RENEGOTIATION);
 	br_x509_minimal_set_time(&c->xc, now / 86400 + 719528, now % 86400);	/* (days since the year 0) */
 	br_ssl_engine_set_buffer(&c->sc.eng, c->buf, sizeof(c->buf), 1);
@@ -257,14 +272,34 @@ static int read_body(In *in, const char *length, int chunked, LsAnswer *a)
 	}
 }
 
-static int send_body(Conn *c, const LsRequest *r, LsAnswer *a)
+static int header_has(const char *val, const char *tok)
+{
+	size_t n = strlen(tok), i;
+	if (!val)
+		return 0;
+	while (*val && *val != '\r' && *val != '\n') {
+		while (*val == ' ' || *val == '\t' || *val == ',')
+			val++;
+		for (i = 0; i < n && lower(val[i]) == lower(tok[i]); i++)
+			;
+		if (i == n && (!val[n] || val[n] == '\r' || val[n] == '\n' || val[n] == ',' || val[n] == ' ' || val[n] == '\t'))
+			return 1;
+		while (*val && *val != '\r' && *val != '\n' && *val != ',')
+			val++;
+	}
+	return 0;
+}
+
+static int send_body(Conn *c, const LsRequest *r, LsAnswer *a, int *file_read)
 {
 	uint32_t at = 0;
 	while (at < r->body_len) {
 		uint32_t n = r->body_len - at < PIECE ? r->body_len - at : PIECE;
 		const uint8_t *from = r->body ? r->body + at : c->piece;
 		if (!r->body) {
-			int got = ls_plat_read(r->file, c->piece, (int)n);
+			int got;
+			*file_read = 1;
+			got = ls_plat_read(r->file, c->piece, (int)n);
 			if (got <= 0)
 				return LS_CARD;	/* (shorter than it was, or unreadable) */
 			n = (uint32_t)got;
@@ -280,30 +315,29 @@ static int send_body(Conn *c, const LsRequest *r, LsAnswer *a)
 	return br_sslio_flush(&c->io) == 0 ? LS_OK : failed(c, a);
 }
 
-static int exchange(Conn *c, const LsRequest *r, LsAnswer *a)
+static int exchange(Conn *c, const LsRequest *r, LsAnswer *a, int keep_alive, int *file_read)
 {
-	char authority[144], type[80] = "";
-	const char *v;
-	int n, at, res, sent = 0;
+	char authority[144], type[80] = "", length[16] = "";
+	const char *v, *conn_hdr;
+	int n, at, res, sent = 0, chunked, http11, can_keep;
 	In in;
 
-	if (!br_ssl_client_reset(&c->sc, r->host, 0))
-		return failed(c, a);
-	br_sslio_init(&c->io, &c->sc.eng, low_read, c, low_write, c);
+	c->reusable = 0;
 	snprintf(authority, sizeof(authority), r->port == 443 ? "%s" : "%s:%u", r->host, (unsigned)r->port);
 	if (r->content_type)
 		snprintf(type, sizeof(type), "Content-Type: %s\r\n", r->content_type);
 	/* (a file is announced first: a link that has run out, or a file that is there already, is told
 	 * before its megabytes are sent) */
 	n = snprintf(c->head, HEAD_MAX, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SlippWii\r\nAccept: application/json\r\n"
-		"Connection: close\r\n%sContent-Length: %lu\r\n%s%s\r\n", r->method, r->path, authority, type,
-		(unsigned long)r->body_len, r->file ? "Expect: 100-continue\r\n" : "", r->headers ? r->headers : "");
+		"Connection: %s\r\n%sContent-Length: %lu\r\n%s%s\r\n", r->method, r->path, authority,
+		keep_alive ? "keep-alive" : "close", type, (unsigned long)r->body_len,
+		r->file ? "Expect: 100-continue\r\n" : "", r->headers ? r->headers : "");
 	if (n >= HEAD_MAX)
 		return LS_SERVER;
 	res = br_sslio_write_all(&c->io, c->head, (size_t)n) == 0 && br_sslio_flush(&c->io) == 0 ? LS_OK : failed(c, a);
 	memset(c->head, 0, (size_t)n);	/* (it held the key) */
 	if (res == LS_OK && !r->file)
-		res = send_body(c, r, a);
+		res = send_body(c, r, a, file_read);
 	if (res != LS_OK)
 		return res;
 	for (;;) {
@@ -315,33 +349,84 @@ static int exchange(Conn *c, const LsRequest *r, LsAnswer *a)
 		if (!r->file || sent)
 			return LS_SERVER;
 		sent = 1;
-		res = send_body(c, r, a);
+		res = send_body(c, r, a, file_read);
 		if (res != LS_OK)
 			return res;
 	}
 	v = header(c->head, "Retry-After");
 	a->retry_after = v ? (uint32_t)strtoul(v, NULL, 10) : 0;
-	if (r->storage || a->status == 204 || a->status == 304)
+	conn_hdr = header(c->head, "Connection");
+	http11 = strncmp(c->head, "HTTP/1.1", 8) == 0;
+	can_keep = keep_alive && !header_has(conn_hdr, "close") && (http11 || header_has(conn_hdr, "keep-alive"));
+	chunked = (v = header(c->head, "Transfer-Encoding")) && lower(v[0]) == 'c';
+	if ((v = header(c->head, "Content-Length")))
+		snprintf(length, sizeof(length), "%.10s", v);
+	if (r->storage || a->status == 204 || a->status == 304) {
+		/* Keep-alive only when no unread body bytes remain on the wire (e.g. S3 200 Content-Length: 0). */
+		int zero_len = !chunked && length[0] == '0' &&
+			(!length[1] || length[1] == '\r' || length[1] == '\n' || length[1] == ' ' || length[1] == '\t');
+		if (can_keep && at == n && (a->status == 204 || a->status == 304 || zero_len))
+			c->reusable = 1;
 		return LS_OK;	/* (the file store's answer is its status) */
-	{
-		char length[16] = "";
-		int chunked = (v = header(c->head, "Transfer-Encoding")) && lower(v[0]) == 'c';
-		if ((v = header(c->head, "Content-Length")))
-			snprintf(length, sizeof(length), "%.10s", v);
-		in.c = c;
-		in.at = at;
-		in.have = n;
-		if (read_body(&in, length[0] ? length : NULL, chunked, a) < 0)
-			return failed(c, a);
 	}
+	in.c = c;
+	in.at = at;
+	in.have = n;
+	if (read_body(&in, length[0] ? length : NULL, chunked, a) < 0)
+		return failed(c, a);
+	if (can_keep && in.at == in.have)
+		c->reusable = 1;
 	a->body[a->len] = 0;
 	return LS_OK;
 }
 
-int ls_request(const LsRequest *r, LsAnswer *a)
+void ls_conn_close(LsConn **conn)
+{
+	Conn *c;
+	if (!conn || !*conn)
+		return;
+	c = *conn;
+	*conn = NULL;
+	if (c->sock >= 0)
+		upd_plat_close(c->sock);
+	memset(c, 0, sizeof(*c));
+	upd_plat_free(c);
+}
+
+static int open_conn(const LsRequest *r, LsAnswer *a, Conn **out)
 {
 	Conn *c;
 	int res;
+
+	if (strlen(r->host) >= sizeof(c->host))
+		return LS_SERVER;
+	c = upd_plat_alloc(sizeof(*c));
+	if (!c)
+		return LS_NET;
+	memset(c, 0, sizeof(*c));
+	c->sock = ls_plat_connect(r->host, r->port);
+	if (c->sock < 0) {
+		upd_plat_free(c);
+		return LS_NET;
+	}
+	strcpy(c->host, r->host);
+	c->port = r->port;
+	c->storage = r->storage;
+	tls_profile(c, r);
+	if (!br_ssl_client_reset(&c->sc, r->host, 0)) {
+		res = failed(c, a);
+		ls_conn_close(&c);
+		return res;
+	}
+	br_sslio_init(&c->io, &c->sc.eng, low_read, c, low_write, c);
+	*out = c;
+	return LS_OK;
+}
+
+int ls_request_on(LsConn **conn, const LsRequest *r, LsAnswer *a)
+{
+	Conn *c = NULL;
+	int res, reused = 0, file_read = 0;
 
 	a->status = 0;
 	a->retry_after = 0;
@@ -350,19 +435,43 @@ int ls_request(const LsRequest *r, LsAnswer *a)
 	a->tls_error = 0;
 	if (ls_plat_cancelled())
 		return LS_CANCEL;
-	c = upd_plat_alloc(sizeof(*c));
-	if (!c)
-		return LS_NET;
-	memset(c, 0, sizeof(*c));
-	c->sock = upd_plat_connect(r->host, r->port);
-	if (c->sock < 0) {
-		upd_plat_free(c);
-		return LS_NET;
+	if (conn && *conn) {
+		c = *conn;
+		if (c->reusable && c->storage == r->storage && c->port == r->port && strcmp(c->host, r->host) == 0) {
+			*conn = NULL;
+			reused = 1;
+		} else {
+			ls_conn_close(conn);
+			c = NULL;
+		}
 	}
-	tls_profile(c, r);
-	res = exchange(c, r, a);
-	upd_plat_close(c->sock);
-	memset(c, 0, sizeof(*c));
-	upd_plat_free(c);
+	if (!c) {
+		res = open_conn(r, a, &c);
+		if (res != LS_OK)
+			return res;
+	}
+	res = exchange(c, r, a, conn != NULL, &file_read);
+	if (reused && res == LS_NET && !file_read) {
+		/* Idle keep-alive connection was closed by the peer before any file bytes were read: reconnect once. */
+		ls_conn_close(&c);
+		a->status = 0;
+		a->retry_after = 0;
+		a->len = 0;
+		a->body[0] = 0;
+		a->tls_error = 0;
+		res = open_conn(r, a, &c);
+		if (res != LS_OK)
+			return res;
+		res = exchange(c, r, a, conn != NULL, &file_read);
+	}
+	if (conn && res == LS_OK && c->reusable)
+		*conn = c;
+	else
+		ls_conn_close(&c);
 	return res;
+}
+
+int ls_request(const LsRequest *r, LsAnswer *a)
+{
+	return ls_request_on(NULL, r, a);
 }

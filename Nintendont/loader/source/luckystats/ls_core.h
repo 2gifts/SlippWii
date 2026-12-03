@@ -90,8 +90,13 @@ typedef struct {
 	int tls_error;		/* BearSSL's, when the connection failed */
 } LsAnswer;
 
-/* LS_OK (then a->status), LS_NET, LS_CLOCK, LS_CERT, LS_CANCEL, LS_CARD, LS_SERVER. */
+typedef struct LsConn LsConn;
+
+/* LS_OK (then a->status), LS_NET, LS_CLOCK, LS_CERT, LS_CANCEL, LS_CARD, LS_SERVER.
+ * ls_request_on keeps a reusable HTTPS connection in `*conn` across requests to the same host. */
 int ls_request(const LsRequest *r, LsAnswer *a);
+int ls_request_on(LsConn **conn, const LsRequest *r, LsAnswer *a);
+void ls_conn_close(LsConn **conn);
 int ls_url(const char *url, char *host, size_t size, uint16_t *port, const char **path);
 
 /* ---- the platform's part ---- */
@@ -99,9 +104,10 @@ int ls_url(const char *url, char *host, size_t size, uint16_t *port, const char 
 typedef void (*LsFound)(void *arg, const char *name, uint32_t size);
 
 uint32_t ls_plat_time(void);			/* seconds since 1970 by the console's clock */
-/* The HTTPS connection's bytes, on a socket from upd_plat_connect: some of `len` (> 0), or < 0. Not
- * upd_plat_send/recv: on a Wii those send again after -EAGAIN, which IOS can answer to a big send it took
- * part of, and a byte sent twice breaks TLS (luckystats.c). */
+/* The HTTPS connection's socket and bytes: ls_plat_connect opens a blocking socket ready for
+ * ls_plat_send/recv (not upd_plat_send/recv: on a Wii those send again after -EAGAIN, which IOS can
+ * answer to a big send it took part of, and a byte sent twice breaks TLS: luckystats.c). */
+int ls_plat_connect(const char *host, uint16_t port);
 int ls_plat_send(int sock, const uint8_t *buf, int len);
 int ls_plat_recv(int sock, uint8_t *buf, int len);	/* > 0; 0: closed; < 0: failed, timed out or skipped */
 int ls_plat_network(void);			/* LS_OK, LS_NET or LS_CANCEL; may wait */
