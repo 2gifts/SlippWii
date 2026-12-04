@@ -20,12 +20,17 @@ typedef struct {
 	/* One bulk-IN transfer: hand each frame in it to rtlk_rx_frame().
 	 * Called on the receive thread, holding the lwIP lock. */
 	void (*rx)(const u8 *buf, int len);
-	/* Fills the RTLK_TX_HDR_LEN bytes before a frame of len bytes. */
-	void (*tx_header)(u8 *hdr, u32 len);
+	/* buf holds a frame of len bytes after RTLK_TX_HDR_LEN free bytes, and
+	 * has room for 16 more after it. Fills in the header, pads the frame as
+	 * the chip needs (mps: the bulk OUT endpoint's packet size, never 0),
+	 * and returns how many bytes of buf to send. */
+	u32 (*tx_header)(u8 *buf, u32 len, u32 mps);
 } RtlkDriver;
 
 extern const RtlkDriver rtlk_drv_rtl815x;	/* drv_rtl815x.c */
+extern const RtlkDriver rtlk_drv_rtl8156;	/* drv_rtl815x.c */
 extern const RtlkDriver rtlk_drv_ax88179;	/* drv_ax88179.c */
+extern const RtlkDriver rtlk_drv_ax88179a;	/* drv_ax88179.c */
 
 /* ---- for the drivers (rtlk.c) -------------------------------------------- */
 /* A received Ethernet frame (no CRC), to lwIP. */
@@ -36,6 +41,11 @@ void rtlk_rx_error(void);
  * when out), through a 32-byte aligned buffer; len at most 32. Returns < 0
  * on a USB error (counted for the log), else >= 0. */
 s32 rtlk_ctrl(int in, u8 request, u16 value, u16 index, u16 len, void *data);
+/* For a header whose length field may count padding: when the transfer
+ * (RTLK_TX_HDR_LEN + len) would be a whole number of packets, which would
+ * need a zero-length packet to end it, 4 zero bytes are added after the
+ * frame. Returns the new len. */
+u32 rtlk_tx_pad_zlp(u8 *buf, u32 len, u32 mps);
 
 static inline u32 rtlk_get_le32(const u8 *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
 static inline u16 rtlk_get_le16(const u8 *p) { return (u16)(p[0] | (p[1] << 8)); }

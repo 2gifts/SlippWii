@@ -1,6 +1,6 @@
 /*
- * rtl815x - Realtek RTL8152 / RTL8153 / RTL8153B USB Ethernet driver for
- * Wii homebrew (libogc).
+ * rtl815x - Realtek RTL8152 / RTL8153 / RTL8153B / RTL8156(B) USB Ethernet
+ * driver for Wii homebrew (libogc).
  *
  * The chip programming sequences (register access, chip init, NIC reset,
  * RX/TX descriptor formats) are ported from FreeBSD's if_ure driver:
@@ -92,6 +92,9 @@
 static const struct { u16 vid, pid; } rtl_ids[] = {
 	{ 0x0bda, 0x8050 }, { 0x0bda, 0x8053 },   /* Realtek RTL8050/RTL8053  */
 	{ 0x0bda, 0x8152 }, { 0x0bda, 0x8153 },   /* Realtek RTL8152/RTL8153  */
+	{ 0x0bda, 0x8156 },                       /* Realtek RTL8156(B) 2.5G  */
+	{ 0x0fe6, 0x9900 },                       /* CoreChips SR9900 (an RTL8152
+	                                             workalike; Linux's r8152)  */
 	{ 0x13b1, 0x0041 },                       /* Linksys USB3GIGV1        */
 	{ 0x2001, 0xb301 },                       /* D-Link DUB-E1312         */
 	{ 0x056e, 0x4017 },                       /* Elecom EDC-QUA3C         */
@@ -287,17 +290,26 @@ static void ure_read_chipver(void)
 	switch (s_ver) {
 	case 0x4c00: s_chipver = URE_CHIP_VER_4C00; s_flags = URE_FLAG_8152;  break;
 	case 0x4c10: s_chipver = URE_CHIP_VER_4C10; s_flags = URE_FLAG_8152;  break;
+	/* 0x4800 is not in if_ure; Linux's r8152 (RTL_VER_07) treats it exactly
+	 * as 0x4c10 everywhere, so it does here too. */
+	case 0x4800: s_chipver = URE_CHIP_VER_4C10; s_flags = URE_FLAG_8152;  break;
 	case 0x5c00: s_chipver = URE_CHIP_VER_5C00; s_flags = URE_FLAG_8153;  break;
 	case 0x5c10: s_chipver = URE_CHIP_VER_5C10; s_flags = URE_FLAG_8153;  break;
 	case 0x5c20: s_chipver = URE_CHIP_VER_5C20; s_flags = URE_FLAG_8153;  break;
 	case 0x5c30: s_chipver = URE_CHIP_VER_5C30; s_flags = URE_FLAG_8153;  break;
 	case 0x6000: s_chipver = URE_CHIP_VER_6000; s_flags = URE_FLAG_8153B; break;
 	case 0x6010: s_chipver = URE_CHIP_VER_6010; s_flags = URE_FLAG_8153B; break;
+	case 0x7020: s_chipver = URE_CHIP_VER_7020; s_flags = URE_FLAG_8156;  break;
+	case 0x7030: s_chipver = URE_CHIP_VER_7030; s_flags = URE_FLAG_8156;  break;
+	case 0x7400: s_chipver = URE_CHIP_VER_7400; s_flags = URE_FLAG_8156B; break;
+	case 0x7410: s_chipver = URE_CHIP_VER_7410; s_flags = URE_FLAG_8156B; break;
 	default: break;
 	}
 	if (s_flags & URE_FLAG_8152)       s_chip = RTL_CHIP_8152;
 	else if (s_flags & URE_FLAG_8153)  s_chip = RTL_CHIP_8153;
 	else if (s_flags & URE_FLAG_8153B) s_chip = RTL_CHIP_8153B;
+	else if (s_flags & URE_FLAG_8156)  s_chip = RTL_CHIP_8156;
+	else if (s_flags & URE_FLAG_8156B) s_chip = RTL_CHIP_8156B;
 	else                               s_chip = RTL_CHIP_UNKNOWN;
 }
 
@@ -322,7 +334,7 @@ static void ure_reset(void)
 
 static void ure_disable_teredo(void)
 {
-	if (s_flags & URE_FLAG_8153B)
+	if (s_flags & (URE_FLAG_8153B | URE_FLAG_8156 | URE_FLAG_8156B))
 		ure_write_1(URE_PLA_TEREDO_CFG, URE_MCU_TYPE_PLA, 0xff);
 	else
 		URE_CLRBIT_2(URE_PLA_TEREDO_CFG, URE_MCU_TYPE_PLA,
@@ -570,15 +582,37 @@ static void ure_rtl8153_init(void)
 	ure_write_mem(URE_USB_TOLERANCE, URE_MCU_TYPE_USB | URE_BYTE_EN_SIX_BYTES, u1u2, sizeof(u1u2));
 }
 
+/* if_ure's ure_rtl8153b_init, which also brings up the RTL8156(B). */
 static void ure_rtl8153b_init(void)
 {
 	u16 val;
 	int i;
 
+	if (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B)) {
+		URE_CLRBIT_1(0xd26b, URE_MCU_TYPE_USB, 0x01);
+		ure_write_2(0xd32a, URE_MCU_TYPE_USB, 0);
+		URE_SETBIT_2(0xcfee, URE_MCU_TYPE_USB, 0x0020);
+	}
+
+	if (s_flags & URE_FLAG_8156B)
+		URE_SETBIT_2(0xb460, URE_MCU_TYPE_USB, 0x08);
+
 	ure_enable_aldps(0);
 
 	/* Disable U1U2 */
 	URE_CLRBIT_2(URE_USB_LPM_CONFIG, URE_MCU_TYPE_USB, URE_LPM_U1U2_EN);
+
+	/* Wait loading flash */
+	if (s_chipver == URE_CHIP_VER_7410) {
+		if ((ure_read_2(0xd3ae, URE_MCU_TYPE_PLA) & 0x0002) &&
+		    !(ure_read_2(0xd284, URE_MCU_TYPE_USB) & 0x0020)) {
+			for (i = 0; i < 100; i++) {
+				if (ure_read_2(0xd284, URE_MCU_TYPE_USB) & 0x0004)
+					break;
+				pause_ms(1);
+			}
+		}
+	}
 
 	for (i = 0; i < URE_TIMEOUT; i++) {
 		if (ure_read_2(URE_PLA_BOOT_CTRL, URE_MCU_TYPE_PLA) & URE_AUTOLOAD_DONE)
@@ -588,7 +622,15 @@ static void ure_rtl8153b_init(void)
 	if (i == URE_TIMEOUT)
 		logf_("timeout waiting for chip autoload");
 
-	ure_phy_status(0);
+	val = ure_phy_status(0);
+	/* An RTL8156(B) PHY still in its external init. (if_ure means to do
+	 * this but tests it with '&' for '&&', which is never true; Linux's
+	 * r8156_init does it, as here.) */
+	if (val == URE_PHY_STAT_EXT_INIT && (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B))) {
+		ure_ocp_reg_write(0xa468, ure_ocp_reg_read(0xa468) & ~0x0a);
+		if (s_flags & URE_FLAG_8156B)
+			ure_ocp_reg_write(0xa466, ure_ocp_reg_read(0xa466) & ~0x01);
+	}
 
 	val = ure_ocp_reg_read(URE_OCP_BASE_MII + MII_BMCR * 2);
 	if (val & BMCR_PDOWN) {
@@ -627,6 +669,23 @@ static void ure_rtl8153b_init(void)
 
 	/* (U1U2 stays disabled: the Wii is a USB 2.0 host.) */
 
+	if (s_flags & URE_FLAG_8156B) {
+		URE_CLRBIT_2(0xc010, URE_MCU_TYPE_PLA, 0x0800);
+		URE_SETBIT_2(0xe854, URE_MCU_TYPE_PLA, 0x0001);
+
+		/* enable fc timer and set timer to 600 ms. */
+		ure_write_2(URE_USB_FC_TIMER, URE_MCU_TYPE_USB, URE_CTRL_TIMER_EN | (600 / 8));
+
+		if (!(ure_read_1(0xdc6b, URE_MCU_TYPE_PLA) & 0x80)) {
+			val = ure_read_2(URE_USB_FW_CTRL, URE_MCU_TYPE_USB);
+			val |= URE_FLOW_CTRL_PATCH_OPT | 0x0100;
+			val &= ~0x08;
+			ure_write_2(URE_USB_FW_CTRL, URE_MCU_TYPE_USB, val);
+		}
+
+		URE_SETBIT_2(URE_USB_FW_TASK, URE_MCU_TYPE_USB, URE_FC_PATCH_TASK);
+	}
+
 	val = ure_read_2(URE_PLA_EXTRA_STATUS, URE_MCU_TYPE_PLA);
 	if (ure_get_link_status())
 		val |= URE_CUR_LINK_OK;
@@ -636,11 +695,22 @@ static void ure_rtl8153b_init(void)
 	ure_write_2(URE_PLA_EXTRA_STATUS, URE_MCU_TYPE_PLA, val);
 
 	/* MAC clock speed down */
-	URE_SETBIT_2(URE_PLA_MAC_PWR_CTRL2, URE_MCU_TYPE_USB, URE_MAC_CLK_SPDWN_EN);
+	if (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B)) {
+		ure_write_2(URE_PLA_MAC_PWR_CTRL, URE_MCU_TYPE_PLA, 0x0403);
+		val = ure_read_2(URE_PLA_MAC_PWR_CTRL2, URE_MCU_TYPE_PLA);
+		val &= ~0xff;
+		val |= URE_MAC_CLK_SPDWN_EN | 0x03;
+		ure_write_2(URE_PLA_MAC_PWR_CTRL2, URE_MCU_TYPE_PLA, val);
+	} else {
+		URE_SETBIT_2(URE_PLA_MAC_PWR_CTRL2, URE_MCU_TYPE_USB, URE_MAC_CLK_SPDWN_EN);
+	}
 	URE_CLRBIT_2(URE_PLA_MAC_PWR_CTRL3, URE_MCU_TYPE_PLA, URE_PLA_MCU_SPDWN_EN);
 
 	/* Enable Rx aggregation. */
 	URE_CLRBIT_2(URE_USB_USB_CTRL, URE_MCU_TYPE_USB, URE_RX_AGG_DISABLE | URE_RX_ZERO_EN);
+
+	if (s_flags & URE_FLAG_8156)
+		URE_SETBIT_1(0xd4b4, URE_MCU_TYPE_USB, 0x02);
 
 	/* Reset tally */
 	URE_SETBIT_2(URE_PLA_RSTTALLY, URE_MCU_TYPE_USB, URE_TALLY_RESET);
@@ -672,9 +742,11 @@ static void ure_rtl8153b_nic_reset(void)
 
 	URE_CLRBIT_1(URE_PLA_OOB_CTRL, URE_MCU_TYPE_PLA, URE_NOW_IS_OOB);
 	URE_CLRBIT_2(URE_PLA_SFF_STS_7, URE_MCU_TYPE_PLA, URE_MCU_BORW_EN);
-	ure_wait_link_list_ready();
-	URE_SETBIT_2(URE_PLA_SFF_STS_7, URE_MCU_TYPE_PLA, URE_RE_INIT_LL);
-	ure_wait_link_list_ready();
+	if (s_flags & URE_FLAG_8153B) {
+		ure_wait_link_list_ready();
+		URE_SETBIT_2(URE_PLA_SFF_STS_7, URE_MCU_TYPE_PLA, URE_RE_INIT_LL);
+		ure_wait_link_list_ready();
+	}
 
 	/* Configure rxvlan: hardware VLAN tagging off */
 	val = ure_read_2(0xc012, URE_MCU_TYPE_PLA);
@@ -684,21 +756,54 @@ static void ure_rtl8153b_nic_reset(void)
 	ure_write_2(URE_PLA_RMS, URE_MCU_TYPE_PLA, URE_FRAMELEN(ETHER_MTU));
 	ure_write_1(URE_PLA_MTPS, URE_MCU_TYPE_PLA, URE_MTPS_JUMBO);
 
-	URE_SETBIT_2(URE_PLA_TCR0, URE_MCU_TYPE_PLA, URE_TCR0_AUTO_FIFO);
-	ure_reset();
+	if (s_flags & URE_FLAG_8153B) {
+		URE_SETBIT_2(URE_PLA_TCR0, URE_MCU_TYPE_PLA, URE_TCR0_AUTO_FIFO);
+		ure_reset();
+	}
+
+	/* Configure fc parameter */
+	if (s_flags & URE_FLAG_8156) {
+		ure_write_2(0xc0a6, URE_MCU_TYPE_PLA, 0x0400);
+		ure_write_2(0xc0aa, URE_MCU_TYPE_PLA, 0x0800);
+	} else if (s_flags & URE_FLAG_8156B) {
+		ure_write_2(0xc0a6, URE_MCU_TYPE_PLA, 0x0200);
+		ure_write_2(0xc0aa, URE_MCU_TYPE_PLA, 0x0400);
+	}
 
 	/* Configure Rx FIFO threshold. */
-	ure_write_4(URE_PLA_RXFIFO_CTRL0, URE_MCU_TYPE_PLA, URE_RXFIFO_THR1_NORMAL);
-	ure_write_2(URE_PLA_RXFIFO_CTRL1, URE_MCU_TYPE_PLA, URE_RXFIFO_THR2_NORMAL);
-	ure_write_2(URE_PLA_RXFIFO_CTRL2, URE_MCU_TYPE_PLA, URE_RXFIFO_THR3_NORMAL);
-	ure_write_4(URE_USB_RX_BUF_TH, URE_MCU_TYPE_USB, URE_RX_THR_B);
+	if (s_flags & URE_FLAG_8153B) {
+		ure_write_4(URE_PLA_RXFIFO_CTRL0, URE_MCU_TYPE_PLA, URE_RXFIFO_THR1_NORMAL);
+		ure_write_2(URE_PLA_RXFIFO_CTRL1, URE_MCU_TYPE_PLA, URE_RXFIFO_THR2_NORMAL);
+		ure_write_2(URE_PLA_RXFIFO_CTRL2, URE_MCU_TYPE_PLA, URE_RXFIFO_THR3_NORMAL);
+		ure_write_4(URE_USB_RX_BUF_TH, URE_MCU_TYPE_USB, URE_RX_THR_B);
+	} else {
+		ure_write_2(0xc0a2, URE_MCU_TYPE_PLA,
+		    (ure_read_2(0xc0a2, URE_MCU_TYPE_PLA) & ~0xfff) | 0x08);
+		ure_write_4(URE_USB_RX_BUF_TH, URE_MCU_TYPE_USB, 0x00600400);
+	}
 
 	/* Configure Tx FIFO threshold. */
-	ure_write_4(URE_PLA_TXFIFO_CTRL, URE_MCU_TYPE_PLA, URE_TXFIFO_THR_NORMAL2);
+	if (s_flags & URE_FLAG_8153B) {
+		ure_write_4(URE_PLA_TXFIFO_CTRL, URE_MCU_TYPE_PLA, URE_TXFIFO_THR_NORMAL2);
+	} else if (s_flags & URE_FLAG_8156) {
+		ure_write_2(URE_PLA_TXFIFO_CTRL, URE_MCU_TYPE_PLA, URE_TXFIFO_THR_NORMAL2);
+		URE_SETBIT_2(0xd4b4, URE_MCU_TYPE_USB, 0x0002);
+	} else if (s_flags & URE_FLAG_8156B) {
+		ure_write_2(URE_PLA_TXFIFO_CTRL, URE_MCU_TYPE_PLA, 0x0008);
+		ure_write_2(0xe61a, URE_MCU_TYPE_PLA, (URE_FRAMELEN(ETHER_MTU) + 0x100) / 16);
+	}
 
 	URE_CLRBIT_2(URE_PLA_MAC_PWR_CTRL3, URE_MCU_TYPE_PLA, URE_PLA_MCU_SPDWN_EN);
 
+	if (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B))
+		URE_CLRBIT_2(0xd32a, URE_MCU_TYPE_USB, 0x300);
+
 	ure_enable_aldps(1);
+
+	if (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B)) {
+		/* Enable U2P3 */
+		URE_SETBIT_2(URE_USB_U2P3_CTRL, URE_MCU_TYPE_USB, URE_U2P3_ENABLE);
+	}
 }
 
 /* Accept our own address, broadcast and all multicast. */
@@ -719,6 +824,8 @@ static void ure_start_autoneg(void)
 	ure_ocp_reg_write(URE_OCP_BASE_MII + MII_ANAR * 2, anar);
 	if (!(s_flags & URE_FLAG_8152))
 		ure_ocp_reg_write(URE_OCP_BASE_MII + MII_100T2CR * 2, GTCR_ADV_1000TFDX | GTCR_ADV_1000THDX);
+	if (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B))	/* and 2.5G (if_ure's ure_ifmedia_upd) */
+		ure_ocp_reg_write(0xa5d4, ure_ocp_reg_read(0xa5d4) | URE_ADV_2500TFDX);
 	ure_ocp_reg_write(URE_OCP_BASE_MII + MII_BMCR * 2, BMCR_AUTOEN | BMCR_STARTNEG);
 }
 
@@ -927,6 +1034,8 @@ const char *rtl_chip_name(void)
 	case RTL_CHIP_8152:  return "RTL8152";
 	case RTL_CHIP_8153:  return "RTL8153";
 	case RTL_CHIP_8153B: return "RTL8153B";
+	case RTL_CHIP_8156:  return "RTL8156";
+	case RTL_CHIP_8156B: return "RTL8156B";
 	default:             return "unknown";
 	}
 }
@@ -977,15 +1086,16 @@ static int open_tail(void)
 	}
 	logf_("chip version 0x%04x -> %s", s_ver, rtl_chip_name());
 	if (s_chip == RTL_CHIP_UNKNOWN) {
-		fail("unsupported chip version 0x%04x (RTL8156 and newer aren't supported)", s_ver);
+		fail("unsupported chip version 0x%04x", s_ver);
 		goto err;
 	}
 
+	/* (32 KB for an RTL8156 too: rtl_configure sizes its aggregates to it) */
 	s_rx_bufsz = (s_flags & URE_FLAG_8152) ? URE_8152_RX_BUFSZ : URE_8153_RX_BUFSZ;
 
 	if (s_flags & URE_FLAG_8152)
 		ure_rtl8152_init();
-	else if (s_flags & URE_FLAG_8153B)
+	else if (s_flags & (URE_FLAG_8153B | URE_FLAG_8156 | URE_FLAG_8156B))
 		ure_rtl8153b_init();
 	else
 		ure_rtl8153_init();
@@ -1084,7 +1194,7 @@ int rtl_configure(void)
 	if (s_fd == -1)
 		return fail("device not open");
 
-	if (s_flags & URE_FLAG_8153B)
+	if (s_flags & (URE_FLAG_8153B | URE_FLAG_8156 | URE_FLAG_8156B))
 		ure_rtl8153b_nic_reset();
 	else
 		ure_reset();
@@ -1108,6 +1218,21 @@ int rtl_configure(void)
 		reg = URE_8153_RX_BUFSZ - (URE_FRAMELEN(ETHER_MTU) + RXPKT_HDR_LEN + URE_RXPKT_ALIGN);
 		ure_write_2(URE_USB_RX_EARLY_SIZE, URE_MCU_TYPE_USB, reg / 8);
 		ure_write_1(URE_USB_UPT_RXDMA_OWN, URE_MCU_TYPE_USB, URE_OWN_UPDATE | URE_OWN_CLEAR);
+	} else if (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B)) {
+		/* if_ure sizes this for a 48 KB transfer; the size here is the
+		 * buffer the reads use (32 KB, as for the RTL8153), so that no
+		 * aggregate can be bigger than it. */
+		ure_write_2(URE_USB_RX_EARLY_AGG, URE_MCU_TYPE_USB, 80);
+		ure_write_2(URE_USB_RX_EXTRA_AGG_TMR, URE_MCU_TYPE_USB, 1875);
+		reg = URE_8153_RX_BUFSZ - (URE_FRAMELEN(ETHER_MTU) + RXPKT_HDR_LEN + URE_RXPKT_ALIGN);
+		ure_write_2(URE_USB_RX_EARLY_SIZE, URE_MCU_TYPE_USB, reg / 8);
+		ure_write_1(URE_USB_UPT_RXDMA_OWN, URE_MCU_TYPE_USB, URE_OWN_UPDATE | URE_OWN_CLEAR);
+	}
+
+	if (s_flags & URE_FLAG_8156B) {
+		URE_CLRBIT_2(URE_USB_FW_TASK, URE_MCU_TYPE_USB, URE_FC_PATCH_TASK);
+		pause_ms(2);
+		URE_SETBIT_2(URE_USB_FW_TASK, URE_MCU_TYPE_USB, URE_FC_PATCH_TASK);
 	}
 
 	/* Reset the packet filter. */
@@ -1249,12 +1374,21 @@ int rtl_link_poll(int *speed_mbps, int *full_duplex)
 	st = ure_read_2(URE_PLA_PHYSTATUS, URE_MCU_TYPE_PLA);
 	if (s_stats.ctrl_errors != before)
 		return -1;
+	if ((st & URE_PHYSTATUS_LINK) && !s_link && (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B))) {
+		/* if_ure's ure_link_state, when an RTL8156's link comes up */
+		URE_SETBIT_1(URE_PLA_CR, URE_MCU_TYPE_PLA, URE_CR_RE | URE_CR_TE);
+		if (st & URE_PHYSTATUS_2500MBPS)
+			URE_CLRBIT_2(URE_PLA_MAC_PWR_CTRL4, URE_MCU_TYPE_PLA, 0x40);
+		else
+			URE_SETBIT_2(URE_PLA_MAC_PWR_CTRL4, URE_MCU_TYPE_PLA, 0x40);
+	}
 	s_link = (st & URE_PHYSTATUS_LINK) ? 1 : 0;
 	if (speed_mbps)
-		*speed_mbps = (st & URE_PHYSTATUS_1000MBPS) ? 1000 :
+		*speed_mbps = (st & URE_PHYSTATUS_2500MBPS) ? 2500 :
+		              (st & URE_PHYSTATUS_1000MBPS) ? 1000 :
 		              (st & URE_PHYSTATUS_100MBPS) ? 100 :
 		              (st & URE_PHYSTATUS_10MBPS) ? 10 : 0;
-	if (full_duplex)
-		*full_duplex = (st & URE_PHYSTATUS_FDX) ? 1 : 0;
+	if (full_duplex)	/* (2.5G is full duplex only) */
+		*full_duplex = (st & (URE_PHYSTATUS_FDX | URE_PHYSTATUS_2500MBPS)) ? 1 : 0;
 	return s_link;
 }

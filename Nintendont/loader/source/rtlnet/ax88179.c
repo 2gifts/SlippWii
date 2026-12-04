@@ -1,8 +1,16 @@
 /*
  * loader/source/rtlnet/ax88179.c
- * ASIX AX88178A / AX88179 / AX88179A USB gigabit Ethernet: the loader's part
- * (common/include/RtlNet.h has the whole picture; the runtime, receive and
- * send framing and the link, is kernel/rtlnet/drv_ax88179.c).
+ * ASIX AX88178A / AX88179 / AX88179A USB gigabit Ethernet, and the AX88772D/E
+ * USB 2.0 Fast Ethernet: the loader's part (common/include/RtlNet.h has the
+ * whole picture; the runtime, receive and send framing and the link, is
+ * kernel/rtlnet/drv_ax88179.c).
+ *
+ * The AX88772D/E (USB 0b95:1790 with bcdDevice 3.00) is built like the
+ * AX88179A and is run in that family's native firmware mode, following the
+ * Linux driver for it ("ax88179_178a: Add support for AX88179A-based chips",
+ * Birger Koblitz, based on ASIX's own driver; GPL-2.0-or-later, as is this
+ * project, so the code below under "native mode" is under the GPL). The
+ * rest is the FreeBSD port described next.
  *
  * The chip programming (register access, power-up, RX filter, medium, the
  * firmware mode of the AX88179A, the USB IDs) is ported from FreeBSD's
@@ -86,6 +94,34 @@
 #define AXGE_PWLHR		0x54
 #define AXGE_PWLLR		0x55
 #define AXGE_PHY_ADDR		3
+
+/* ---- the AX88179A family's native mode (Linux's ax88179_lib.h) ---------------- */
+#define AX_RELOAD_EEPROM_EFUSE	0x06
+#define AX_FW_MODE_179A		0x0001	/* native mode (wValue) */
+#define AX_GPHY_CTL		0x0F
+#define AX_GPHY_EEE_CTRL	0x01
+#define AX88179A_ACCESS_BL	0x2A
+#define AX88179A_SW_REVISION	0xFC
+#define AX88179A_SW_VERSION	0xFD
+#define AX88179A_PHY_POWER	0x31
+#define AX_PHY_POWER		0x02
+#define AX88179A_AUTODETACH	0xC0
+#define AX88179A_AUTODETACH_DELAY 0x0500
+#define AX_CHIP_STATUS		0x05
+#define AX_VERSION_AX88179A	6	/* CHIP_STATUS's upper nibble */
+#define AX_RX_CTL_AP		0x0020
+#define AX_PAUSE_WATERLVL_LOW	0x54
+#define AX_PAUSE_WATERLVL_HIGH	0x55
+#define AX88179A_VLAN_ID_CONTROL 0x2B
+#define AX88179A_MAC_BM_INT_MASK 0x41
+#define AX88179A_MAC_BM_RX_DMA_CTL 0x43
+#define AX88179A_MAC_BM_TX_DMA_CTL 0x46
+#define AX88179A_MAC_ARC_CTRL	0x9E
+#define AX88179A_MAC_SWP_CTRL	0xB1
+#define AX88179A_MAC_BULK_OUT_CTRL 0xB9
+#define AX_MAC_EFF_EN		0x02
+#define AX88179A_MAC_TX_HDR_CKSUM 0xCC
+#define AX_MONITOR_MODE_RWMP	0x04
 
 /* ---- MII (IEEE 802.3 clause 22) ----------------------------------------------- */
 #define MII_BMCR		0x00
@@ -231,6 +267,17 @@ static void phy_write(u16 reg, u16 val)
 	ax_write_cmd_2(AXGE_ACCESS_PHY, reg, AXGE_PHY_ADDR, val);
 }
 
+/* A command without data (Linux's ax88179_write_cmd with size 0). */
+static void ax_cmd(u8 cmd, u16 val, u16 index)
+{
+	s32 r = USB_OGC_WriteCtrlMsg(s_fd, USB_CTRLTYPE_DIR_HOST2DEVICE | USB_CTRLTYPE_TYPE_VENDOR | USB_CTRLTYPE_REC_DEVICE,
+	                             cmd, val, index, 0, NULL);
+	if (r < 0) {
+		s_ctrl_errors++;
+		s_last_usb_error = r;
+	}
+}
+
 /* ---- USB IDs, endpoints ------------------------------------------------------------- */
 int ax_match(u16 vid, u16 pid)
 {
@@ -324,8 +371,96 @@ const char *ax_chip_name(void)
 	case AX_CHIP_178A: return "AX88178A";
 	case AX_CHIP_179:  return "AX88179";
 	case AX_CHIP_179A: return "AX88179A";
+	case AX_CHIP_772D: return "AX88772D/E";
 	default:           return "ASIX (unknown)";
 	}
+}
+
+/* ---- native mode ------------------------------------------------------------- */
+
+/* Linux's ax88179a_bind, from the chip version on: the version and firmware
+ * (for the log; reading them may fail and doesn't count), the native
+ * firmware mode, the address reloaded from the eFuse, the PHY powered. */
+static void native_bind(void)
+{
+	static const u8 phy_on = AX_PHY_POWER;
+	u8 v = 0, fw[4];
+	u32 errors;
+	s32 last;
+	int i;
+
+	ax_read_mem(AXGE_ACCESS_MAC, 1, AX_CHIP_STATUS, &v, 1);
+	errors = s_ctrl_errors;
+	last = s_last_usb_error;
+	for (i = 0; i < 3; i++)
+		if (ax_read_mem(AX88179A_ACCESS_BL, 1, AX88179A_SW_VERSION + i, &fw[i], 1) < 0)
+			fw[i] = 0xff;
+	if (ax_read_mem(AX88179A_ACCESS_BL, 1, AX88179A_SW_REVISION, &fw[3], 1) < 0)
+		fw[3] = 0xff;
+	s_ctrl_errors = errors;
+	s_last_usb_error = last;
+	logf_("chip version %u%s, firmware %u.%u.%u.%u", v >> 4,
+	      (v >> 4) == AX_VERSION_AX88179A ? "" : " (the AX88179A family's is 6)",
+	      fw[0], fw[1], fw[2], fw[3]);
+
+	ax_cmd(AXGE_FW_MODE, AX_FW_MODE_179A, 0);
+	ax_cmd(AX_RELOAD_EEPROM_EFUSE, 0, 0);
+	ax_read_mem(AXGE_ACCESS_MAC, 6, AXGE_NIDR, s_mac, 6);
+	ax_write_mem(AX88179A_PHY_POWER, 0, 0, &phy_on, 1);
+	pause_ms(250);
+}
+
+/* Linux's ax88179a_reset, then what phylink has the PHY do: advertise 10
+ * and 100 Mbps and both pause bits (never 1000: the AX88772D's PHY may claim
+ * it, Linux's PHY driver removes it), and restart autonegotiation. The
+ * medium, the RX aggregation and the MAC's paths are set when the link
+ * comes up (the kernel, as Linux's ax88179a_mac_link_up). */
+static void native_reset(void)
+{
+	static const u8 phy_on = AX_PHY_POWER;
+	u8 v;
+
+	ax_write_mem(AX88179A_PHY_POWER, 0, 0, &phy_on, 1);
+	pause_ms(250);
+	ax_cmd(AX88179A_AUTODETACH, AX88179A_AUTODETACH_DELAY, 0);
+
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX88179A_MAC_BULK_OUT_CTRL, AX_MAC_EFF_EN);
+	ax_write_cmd_2(AXGE_ACCESS_MAC, 2, AXGE_RCR, 0);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX_PAUSE_WATERLVL_LOW, 0x04);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX_PAUSE_WATERLVL_HIGH, 0x10);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX88179A_VLAN_ID_CONTROL, 0);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX88179A_MAC_BM_INT_MASK, 0xff);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX88179A_MAC_BM_RX_DMA_CTL, 0);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX88179A_MAC_BM_TX_DMA_CTL, 0);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX88179A_MAC_ARC_CTRL, 0);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX88179A_MAC_SWP_CTRL, 0);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AX88179A_MAC_TX_HDR_CKSUM, 0);
+
+	ax_write_mem(AXGE_ACCESS_MAC, 6, AXGE_NIDR, s_mac, 6);
+
+	/* No checksum offload. */
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AXGE_CRCR, 0);
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AXGE_CTCR, 0);
+
+	/* Receiving: our address, broadcast, all multicast. The kernel writes
+	 * this same value again when the link comes up. */
+	ax_write_cmd_2(AXGE_ACCESS_MAC, 2, AXGE_RCR,
+	               RCR_START | AX_RX_CTL_AP | RCR_ACPT_ALL_MCAST | RCR_ACPT_BCAST);
+
+	ax_write_cmd_1(AXGE_ACCESS_MAC, AXGE_MMSR, AX_MONITOR_MODE_RWMP);
+
+	/* The default medium: receiving, full duplex, pause both ways (no
+	 * gigabit mode on the AX88772D). */
+	ax_write_cmd_2(AXGE_ACCESS_MAC, 2, AXGE_MSR, MSR_RE | MSR_TFC | MSR_RFC | MSR_FD);
+
+	ax_read_mem(AXGE_ACCESS_MAC, 1, AXGE_MMSR, &v, 1);	/* (Linux's WoL check) */
+
+	/* Energy Efficient Ethernet off. */
+	ax_cmd(AX_GPHY_CTL, AX_GPHY_EEE_CTRL, 0);
+
+	phy_write(MII_ANAR, ANAR_CSMA | ANAR_10 | ANAR_10_FD | ANAR_TX | ANAR_TX_FD | ANAR_FC | ANAR_PAUSE_ASYM);
+	phy_write(MII_100T2CR, 0);
+	phy_write(MII_BMCR, BMCR_AUTOEN | BMCR_STARTNEG);
 }
 
 int ax_open_device(s32 device_id, u16 vid, u16 pid)
@@ -372,16 +507,23 @@ int ax_open_device(s32 device_id, u16 vid, u16 pid)
 	}
 
 	/* if_axge's table: the AX88179 with bcdDevice 1.00 or lower, the AX88179A
-	 * with 2.00 or higher (an AX88179 is assumed in between). */
+	 * with 2.00 or higher (an AX88179 is assumed in between); but 3.00 is an
+	 * AX88772D/E (Linux's table), run in native mode. */
 	if (pid == 0x178a)
 		s_chip = AX_CHIP_178A;
+	else if (pid == 0x1790 && s_bcd == 0x0300)
+		s_chip = AX_CHIP_772D;
 	else if (pid == 0x1790 && s_bcd >= 0x0200)
 		s_chip = AX_CHIP_179A;
 	else
 		s_chip = AX_CHIP_179;
 
-	chip_init();
-	ax_read_mem(AXGE_ACCESS_MAC, 6, AXGE_NIDR, s_mac, 6);
+	if (s_chip == AX_CHIP_772D) {
+		native_bind();
+	} else {
+		chip_init();
+		ax_read_mem(AXGE_ACCESS_MAC, 6, AXGE_NIDR, s_mac, 6);
+	}
 	if (s_ctrl_errors) {
 		fail("register access fails (%u errors, USB error %d)", (unsigned)s_ctrl_errors, (int)s_last_usb_error);
 		goto err;
@@ -409,6 +551,11 @@ int ax_configure(void)
 
 	if (s_fd == -1)
 		return fail("device not open");
+
+	if (s_chip == AX_CHIP_772D) {
+		native_reset();
+		goto done;
+	}
 
 	/* Stop receiving while the MAC is set up (axge_stop). */
 	msr = ax_read_cmd_2(AXGE_ACCESS_MAC, 2, AXGE_MSR);
@@ -441,6 +588,7 @@ int ax_configure(void)
 	phy_write(MII_100T2CR, GTCR_ADV_1000TFDX | GTCR_ADV_1000THDX);
 	phy_write(MII_BMCR, BMCR_AUTOEN | BMCR_STARTNEG);
 
+done:
 	USB_OGC_ClearHalt(s_fd, s_ep_in);
 	USB_OGC_ClearHalt(s_fd, s_ep_out);
 	if (s_ctrl_errors)

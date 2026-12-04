@@ -64,7 +64,7 @@ static void tr(const char *fmt, ...)
 }
 
 /* ---- the bus ---------------------------------------------------------------------- */
-enum { DEV_OTHER, DEV_RTL, DEV_AX };
+enum { DEV_OTHER, DEV_RTL, DEV_AX, DEV_ZEROCD };
 typedef struct {
 	s32 device_id;
 	u16 vid, pid, bcd;
@@ -72,8 +72,17 @@ typedef struct {
 	int swapped_desc;	/* descriptor words byte-swapped (as IOS may hand them) */
 	int cdc_until_config;	/* shows a CDC interface until SET_CONFIGURATION 1 */
 	int ctrl_fails;		/* every control request fails */
-	int open, configured;
+	int bl_fails;		/* (ASIX) the firmware version reads fail */
+	int reenum_on_config;	/* SET_CONFIGURATION 1 makes it leave the bus and come back */
+	int never_back;		/* (CD) the switch never brings the adapter */
+	int open, configured, gone;
+	int cbw_ok;		/* (CD) the switch command it got was right */
 } Dev;
+
+/* A device that left the bus comes back, as another device, after this many
+ * device list reads (the detector reads it every 100 ms). */
+static int back_in = -1;
+static Dev back_as;
 
 static Dev bus[8];
 static int nbus;
@@ -81,7 +90,7 @@ static int usb_inits, usb_deinits;
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("  FAIL: " __VA_ARGS__); printf("\n"); failures++; } } while (0)
 
-static void bus_reset(void) { memset(bus, 0, sizeof(bus)); nbus = 0; usb_inits = usb_deinits = 0; }
+static void bus_reset(void) { memset(bus, 0, sizeof(bus)); nbus = 0; usb_inits = usb_deinits = 0; back_in = -1; }
 static Dev *bus_add(int kind, u16 vid, u16 pid, u16 bcd)
 {
 	Dev *d = &bus[nbus];
@@ -97,6 +106,18 @@ static Dev *dev_of(s32 fd)
 	if (i < 0 || i >= nbus || !bus[i].open) { printf("FAIL: request on fd %d, not an open device\n", fd); exit(1); }
 	return &bus[i];
 }
+#define GONE_ERR (-7022)
+/* d leaves the bus (its slot stays, so open descriptors stay valid). */
+static void leave_bus(Dev *d, int polls, int kind, u16 vid, u16 pid)
+{
+	d->gone = 1;
+	back_as = *d;
+	back_as.gone = 0; back_as.open = 0;
+	back_as.kind = kind; back_as.vid = vid; back_as.pid = pid;
+	back_as.device_id = d->device_id + 0x5000;
+	back_as.cdc_until_config = 0;
+	back_in = polls;
+}
 static void check_align(const void *p) { if (((uintptr_t)p) & 31) { printf("FAIL: unaligned USB buffer %p\n", p); exit(1); } }
 
 s32 USB_OGC_Initialize(void) { usb_inits++; return 0; }
@@ -104,14 +125,21 @@ s32 USB_OGC_Deinitialize(void) { usb_deinits++; return 0; }
 
 s32 USB_OGC_GetDeviceList(usb_device_entry *d, u8 n, u8 cls, u8 *cnt)
 {
-	int i;
+	int i, k = 0;
 	(void)cls;
-	for (i = 0; i < nbus && i < n; i++) {
-		d[i].device_id = bus[i].device_id;
-		d[i].vid = bus[i].vid;
-		d[i].pid = bus[i].pid;
+	if (back_in > 0 && --back_in == 0 && nbus < 8) {
+		bus[nbus++] = back_as;
+		back_in = -1;
 	}
-	*cnt = (u8)i;
+	for (i = 0; i < nbus && k < n; i++) {
+		if (bus[i].gone)
+			continue;
+		d[k].device_id = bus[i].device_id;
+		d[k].vid = bus[i].vid;
+		d[k].pid = bus[i].pid;
+		k++;
+	}
+	*cnt = (u8)k;
 	return 0;
 }
 
@@ -119,7 +147,7 @@ s32 USB_OGC_OpenDevice(s32 id, u16 vid, u16 pid, s32 *fd)
 {
 	int i;
 	for (i = 0; i < nbus; i++)
-		if (bus[i].device_id == id && bus[i].vid == vid && bus[i].pid == pid) {
+		if (bus[i].device_id == id && bus[i].vid == vid && bus[i].pid == pid && !bus[i].gone) {
 			if (bus[i].open) { printf("FAIL: device opened twice\n"); exit(1); }
 			bus[i].open = 1;
 			*fd = 100 + i;
@@ -143,8 +171,12 @@ s32 USB_OGC_SetConfiguration(s32 fd, u8 c)
 {
 	Dev *d = dev_of(fd);
 	tr("setconfig %u\n", c);
+	if (d->gone)
+		return GONE_ERR;
 	if (c == 1)
 		d->configured = 1;
+	if (c == 1 && d->reenum_on_config)
+		leave_bus(d, 3, d->kind, d->vid, d->pid);
 	return 0;
 }
 
@@ -159,6 +191,7 @@ s32 USB_OGC_GetDescriptors(s32 fd, usb_devdesc *dd)
 	usb_interfacedesc *id = calloc(1, sizeof(*id));
 	usb_endpointdesc *ep = calloc(3, sizeof(*ep));
 	int cdc = d->cdc_until_config && !d->configured;
+	if (d->gone) { free(cd); free(id); free(ep); return GONE_ERR; }
 	memset(dd, 0, sizeof(*dd));
 	dd->idVendor = d->swapped_desc ? sw(d->vid) : d->vid;
 	dd->idProduct = d->swapped_desc ? sw(d->pid) : d->pid;
@@ -166,7 +199,7 @@ s32 USB_OGC_GetDescriptors(s32 fd, usb_devdesc *dd)
 	dd->bNumConfigurations = 1;
 	dd->configurations = cd;
 	cd->bNumInterfaces = 1; cd->bConfigurationValue = 1; cd->interfaces = id;
-	id->bInterfaceClass = cdc ? 0x02 : 0xff; id->bNumEndpoints = 3; id->endpoints = ep;
+	id->bInterfaceClass = d->kind == DEV_ZEROCD ? 0x08 : cdc ? 0x02 : 0xff; id->bNumEndpoints = 3; id->endpoints = ep;
 	ep[0].bEndpointAddress = 0x81; ep[0].bmAttributes = 2; ep[0].wMaxPacketSize = d->swapped_desc ? sw(512) : 512;
 	ep[1].bEndpointAddress = 0x02; ep[1].bmAttributes = 2; ep[1].wMaxPacketSize = d->swapped_desc ? sw(512) : 512;
 	ep[2].bEndpointAddress = 0x83; ep[2].bmAttributes = 3; ep[2].wMaxPacketSize = 8;
@@ -181,7 +214,21 @@ void USB_OGC_FreeDescriptors(usb_devdesc *dd)
 }
 
 s32 USB_OGC_ReadBlkMsg(s32 fd, u8 ep, u16 len, void *data) { (void)fd; (void)ep; (void)len; (void)data; printf("FAIL: the loader read bulk data\n"); exit(1); }
-s32 USB_OGC_WriteBlkMsg(s32 fd, u8 ep, u16 len, void *data) { (void)fd; (void)ep; (void)len; (void)data; printf("FAIL: the loader wrote bulk data\n"); exit(1); }
+/* Only the SR9900's CD gets bulk data: the switch command, in a command block. */
+s32 USB_OGC_WriteBlkMsg(s32 fd, u8 ep, u16 len, void *data)
+{
+	Dev *d = dev_of(fd);
+	const u8 *b = data;
+	static const u8 want[31] = { 'U', 'S', 'B', 'C', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0xE0 };
+	check_align(data);
+	if (d->kind != DEV_ZEROCD) { printf("FAIL: the loader wrote bulk data to %04x:%04x\n", d->vid, d->pid); exit(1); }
+	d->cbw_ok = ep == 0x02 && len == 31 && !memcmp(b, want, 31);
+	if (!d->never_back)
+		leave_bus(d, 5, DEV_RTL, 0x0fe6, 0x9900);
+	else
+		d->gone = 1;
+	return len;
+}
 
 /* ---- the Realtek chip (as in the rtlnet test app's simulator) ----------------------- */
 static u8 pla[65536], usbr[65536], ocp[65536];
@@ -226,6 +273,7 @@ static s32 rtl_ctrl(int in, u8 rt, u8 rq, u16 val, u16 idx, u16 len, u8 *d)
 /* ---- the ASIX AX88179 chip --------------------------------------------------------------- */
 static u8 axmac[256];
 static u16 axphy[32];
+static int ax_bl_fails;
 static char axlog[256][64];
 static int naxlog;
 static void ax_reset_chip(const u8 *mac)
@@ -233,6 +281,7 @@ static void ax_reset_chip(const u8 *mac)
 	memset(axmac, 0, sizeof(axmac)); memset(axphy, 0, sizeof(axphy)); naxlog = 0;
 	if (mac) memcpy(&axmac[0x10], mac, 6);
 	axmac[0x02] = 0x02;	/* PLSR: USB high speed */
+	axmac[0x05] = 0x60;	/* CHIP_STATUS: the AX88179A family (an AX88179 reads 0x40) */
 	axmac[0x22] = 0x00; axmac[0x23] = 0x00;
 	axphy[1] = 0x7949;	/* BMSR: no link yet */
 }
@@ -263,6 +312,14 @@ static s32 ax_ctrl(int in, u8 rt, u8 rq, u16 val, u16 idx, u16 len, u8 *d)
 		axl("%s phy %02x %s", in ? "R" : "W", idx, hex);
 	} else if (rq == 0x08) {
 		axl("%s fwmode v%u i%u %s", in ? "R" : "W", val, idx, hex);
+	} else if (rq == 0x2a && in && idx == 1 && len == 1 && val >= 0xfc) {	/* boot loader: firmware version */
+		if (ax_bl_fails) return -7005;
+		d[0] = val == 0xfc ? 0 : (u8)(0x100 - val);	/* 1.2.3.0 */
+		axl("R bl %02x", val);
+	} else if (!in && len == 0 && (rq == 0x06 || rq == 0xc0 || rq == 0x0f)) {
+		axl("W cmd %02x v%04x i%u", rq, val, idx);
+	} else if (rq == 0x31 && !in && val == 0 && idx == 0 && len == 1) {
+		axl("W phypower %s", hex);
 	} else {
 		printf("FAIL: ASIX request %02x\n", rq); exit(1);
 	}
@@ -276,6 +333,9 @@ static s32 ctrl(int in, s32 fd, u8 rt, u8 rq, u16 val, u16 idx, u16 len, void *d
 	check_align(data);
 	if (d->ctrl_fails)
 		return -7004;
+	if (d->gone)
+		return GONE_ERR;
+	ax_bl_fails = d->bl_fails;
 	if (d->kind == DEV_RTL) {
 		if (!in) { int i; tr("W %04x %04x %u", val, idx, len); for (i = 0; i < len; i++) tr(" %02x", ((u8 *)data)[i]); tr("\n"); }
 		r = rtl_ctrl(in, rt, rq, val, idx, len, data);
@@ -396,11 +456,13 @@ static void test_ax(const char *name, u16 pid, u16 bcd, int swapped, int expect_
 static void test_rtl(void)
 {
 	int f0 = failures;
+	/* RTL_VER=<hex>: another chip version, for the trace comparison only */
+	u16 ver = getenv("RTL_VER") ? (u16)strtoul(getenv("RTL_VER"), NULL, 16) : 0x5c20;
 	start("Realtek RTL8153 (with another device before it)");
 	bus_reset();
 	bus_add(DEV_OTHER, 0x057e, 0x0306, 0x0100);
-	bus_add(DEV_RTL, 0x0bda, 0x8153, 0x3000);
-	rtl_reset(0x5c20);
+	bus_add(DEV_RTL, 0x0bda, (ver >> 8) == 0x4c ? 0x8152 : 0x8153, 0x3000);
+	rtl_reset(ver);
 	if (getenv("TRACE_OUT")) trace = fopen(getenv("TRACE_OUT"), "w");
 	RtlNet_Handoff(1);
 	if (trace) {
@@ -410,6 +472,10 @@ static void test_rtl(void)
 		   h->rx_bufsz, h->mac[0], h->mac[1], h->mac[2], h->mac[3], h->mac[4], h->mac[5], h->full_speed, h->code_size, h->code_sum, h->note);
 		fclose(trace);
 		trace = NULL;
+	}
+	if (ver != 0x5c20) {
+		printf("  (trace only, version %04x)\n", ver);
+		return;
 	}
 	check_handoff_common();
 #ifndef OLD_LOADER
@@ -423,6 +489,151 @@ static void test_rtl(void)
 }
 
 #ifndef OLD_LOADER
+static u16 pla16(u16 a) { return (u16)(pla[a] | (pla[a + 1] << 8)); }
+static u16 usb16(u16 a) { return (u16)(usbr[a] | (usbr[a + 1] << 8)); }
+static u16 ocp16(u16 a) { return (u16)(ocp[a] | (ocp[a + 1] << 8)); }
+
+/* An RTL8156(B), or an RTL8152 with version 0x4800 or behind the SR9900's
+ * ID: the handoff, and the registers the chip family's own steps leave.
+ * TRACE8156=dir: writes each one's USB requests there (to read against
+ * if_ure). */
+static void test_rtl_more(const char *name, u16 vid, u16 pid, u16 ver, int drv, int chip, u16 rxbuf)
+{
+	int f0 = failures;
+	char path[256];
+	start(name);
+	bus_reset();
+	bus_add(DEV_RTL, vid, pid, 0x3000);
+	rtl_reset(ver);
+	if (getenv("TRACE8156")) {
+		snprintf(path, sizeof(path), "%s/trace_%04x_%04x.txt", getenv("TRACE8156"), pid, ver);
+		trace = fopen(path, "w");
+	}
+	RtlNet_Handoff(0);
+	if (trace) { fclose(trace); trace = NULL; }
+	check_handoff_common();
+	CHECK(H->driver == (u32)drv && H->chip == (u32)chip && H->chip_version == ver, "driver %u chip %u version %04x", H->driver, H->chip, H->chip_version);
+	CHECK(H->vid == vid && H->pid == pid && H->rx_bufsz == rxbuf, "ids %04x:%04x rx_bufsz %u", H->vid, H->pid, H->rx_bufsz);
+	CHECK(strstr(H->note, "set up, 0 register errors") != NULL, "note '%s'", H->note);
+	CHECK(H->mac[0] == 0x00 && H->mac[1] == 0xe0 && H->mac[5] == 0x56, "MAC");
+	if (drv == RTLNET_DRIVER_RTL8156) {
+		u16 early = (u16)((0x8000 - (1500 + 14 + 4 + 4 + 24 + 8)) / 8);
+		CHECK(usb16(0xd42c) == 80 && usb16(0xd42e) == early, "RX early agg %u size %u (expected 80, %u)", usb16(0xd42c), usb16(0xd42e), early);
+		CHECK(ocp16(0xa5d4) & 0x0080, "2.5G not advertised (a5d4 = %04x)", ocp16(0xa5d4));
+		CHECK(ocp16(0xa408) == 0x0de1 && ocp16(0xa412) == 0x0300 && ocp16(0xa400) == 0x1200, "PHY %04x %04x %04x", ocp16(0xa408), ocp16(0xa412), ocp16(0xa400));
+		CHECK(pla16(0xe0c0) == 0x0403 && (pla16(0xe0ca) & 0x80ff) == 0x8003, "MAC clock %04x %04x", pla16(0xe0c0), pla16(0xe0ca));
+		CHECK(usb16(0xcfee) & 0x0020, "cfee");
+		CHECK(usb16(0xb460) & 0x0001, "U2P3 not enabled again (%04x)", usb16(0xb460));
+		CHECK((usb16(0xd32a) & 0x0300) == 0, "d32a %04x", usb16(0xd32a));
+		CHECK((pla16(0xc0a2) & 0x0fff) == 0x08, "c0a2 %04x", pla16(0xc0a2));
+		CHECK(usbr[0xd40c] == 0x00 && usbr[0xd40d] == 0x04 && usbr[0xd40e] == 0x60 && usbr[0xd40f] == 0x00, "RX_BUF_TH");
+		CHECK(pla16(0xe618) == 0x0008, "TX FIFO %04x", pla16(0xe618));
+		if (chip == RTLNET_CHIP_8156) {
+			CHECK(pla16(0xc0a6) == 0x0400 && pla16(0xc0aa) == 0x0800, "fc %04x %04x", pla16(0xc0a6), pla16(0xc0aa));
+			CHECK(usbr[0xd4b4] & 0x02, "d4b4");
+			CHECK(!(usb16(0xb460) & 0x0008), "8156B-only bit set");
+		} else {
+			CHECK(pla16(0xc0a6) == 0x0200 && pla16(0xc0aa) == 0x0400, "fc %04x %04x", pla16(0xc0a6), pla16(0xc0aa));
+			CHECK(usb16(0xb460) & 0x0008, "b460");
+			CHECK(usb16(0xd340) == (0x8000 | 75), "fc timer %04x", usb16(0xd340));
+			CHECK(usb16(0xd334) == 0x0101, "FW_CTRL %04x", usb16(0xd334));
+			CHECK(usb16(0xd4e8) & 0x0001, "FC patch task");
+			CHECK(pla16(0xe854) & 0x0001, "e854");
+			CHECK(pla16(0xe61a) == (1522 + 0x100) / 16, "e61a %04x", pla16(0xe61a));
+		}
+	}
+	if (failures == f0) printf("  ok\n");
+}
+
+/* The AX88772D/E: Linux's bind and reset, in its order. */
+static void test_ax772d(const char *name, int bl_fails)
+{
+	static const u8 mac[6] = { 0x00, 0x0e, 0xc6, 0x77, 0x2d, 0x01 };
+	const char *expect =
+		"R mac 05 |R bl fd|R bl fe|R bl ff|R bl fc|W fwmode v1 i0 |W cmd 06 v0000 i0|R mac 10 |W phypower 02|"
+		"W phypower 02|W cmd c0 v0500 i0|W mac b9 02|W mac 0b 0000|W mac 54 04|W mac 55 10|W mac 2b 00|"
+		"W mac 41 ff|W mac 43 00|W mac 46 00|W mac 9e 00|W mac b1 00|W mac cc 00|W mac 10 000ec6772d01|"
+		"W mac 34 00|W mac 35 00|W mac 0b aa00|W mac 24 04|W mac 22 3201|R mac 24 |W cmd 0f v0001 i0|"
+		"W phy 04 e10d|W phy 09 0000|W phy 00 0012|";
+	char got[4096] = "";
+	int f0 = failures, i;
+	Dev *d;
+	start(name);
+	bus_reset();
+	d = bus_add(DEV_AX, 0x0b95, 0x1790, 0x0300);
+	d->bl_fails = bl_fails;
+	ax_reset_chip(mac);
+	RtlNet_Handoff(0);
+	check_handoff_common();
+	CHECK(H->driver == RTLNET_DRIVER_AX88179A && H->chip == RTLNET_CHIP_AX88772D && H->chip_version == 0x0300,
+	      "driver %u chip %u version %04x", H->driver, H->chip, H->chip_version);
+	CHECK(H->rx_bufsz == 0x8000 && memcmp(H->mac, mac, 6) == 0, "rx_bufsz %u, MAC", H->rx_bufsz);
+	CHECK(strstr(H->note, "AX88772D/E set up, 0 register errors") != NULL, "note '%s'", H->note);
+	for (i = 0; i < naxlog; i++) {
+		if (bl_fails && !strncmp(axlog[i], "R bl", 4))
+			continue;
+		strcat(got, axlog[i]); strcat(got, "|");
+	}
+	{
+		char exp[4096];
+		const char *p = expect;
+		exp[0] = 0;
+		if (bl_fails) {	/* (the version reads failed: they're not logged) */
+			strcpy(exp, "R mac 05 |");
+			p = strstr(expect, "W fwmode");
+		}
+		strcat(exp, p);
+		CHECK(!strcmp(exp, got), "register sequence differs\n    expected %s\n    got      %s", exp, got);
+	}
+	CHECK(axmac[0x0b] == 0xaa && axmac[0x22] == 0x32 && axmac[0x23] == 0x01, "RX_CTL, medium");
+	CHECK(axphy[4] == 0x0de1 && axphy[9] == 0 && axphy[0] == 0x1200, "PHY: 10/100 with pause, no gigabit");
+	if (failures == f0) printf("  ok\n");
+}
+
+/* The SR9900 showing up as its driver CD: switched, then set up as an RTL8152. */
+static void test_zerocd(int never_back)
+{
+	int f0 = failures;
+	Dev *cd;
+	start(never_back ? "an SR9900 CD that never comes back as an adapter: nothing, after the wait" :
+	                   "CoreChips SR9900 as its driver CD: switched to its network mode, then set up");
+	bus_reset();
+	bus_add(DEV_OTHER, 0x057e, 0x0306, 0x0100);
+	cd = bus_add(DEV_ZEROCD, 0x0fe6, 0x9910, 0x0200);
+	cd->never_back = never_back;
+	rtl_reset(0x4c10);
+	RtlNet_Handoff(0);
+	CHECK(cd->cbw_ok, "the switch command: a 31-byte command block with SCSI E0h, to the bulk OUT endpoint");
+	CHECK(!cd->open, "the CD was left open");
+	if (never_back) {
+		check_no_handoff();
+	} else {
+		check_handoff_common();
+		CHECK(H->driver == RTLNET_DRIVER_RTL815X && H->chip == RTLNET_CHIP_8152 && H->vid == 0x0fe6 && H->pid == 0x9900,
+		      "driver %u chip %u %04x:%04x", H->driver, H->chip, H->vid, H->pid);
+		CHECK(H->device_id == 100 + 2, "the adapter that came back (device %d)", H->device_id);
+	}
+	if (failures == f0) printf("  ok\n");
+}
+
+/* An adapter that resets itself when its configuration is selected: looked
+ * for again, and set up when it's back. */
+static void test_reenum(void)
+{
+	int f0 = failures;
+	Dev *d;
+	start("an ASIX adapter that leaves the bus when configuration 1 is selected: set up when it's back");
+	bus_reset();
+	d = bus_add(DEV_AX, 0x0b95, 0x1790, 0x0200);
+	d->cdc_until_config = 1;
+	d->reenum_on_config = 1;
+	ax_reset_chip((const u8 *)"\x00\x0e\xc6\x01\x02\x03");
+	RtlNet_Handoff(0);
+	CHECK(H->magic == RTLNET_HANDOFF_MAGIC && H->driver == RTLNET_DRIVER_AX88179 && H->chip == RTLNET_CHIP_AX88179A, "driver %u chip %u", H->driver, H->chip);
+	CHECK(H->device_id == 100 + 1 && !bus[0].open && bus[1].open, "the device that came back is the one handed over");
+	if (failures == f0) printf("  ok\n");
+}
+
 static void test_none(const char *name, int kind_vid_pid)
 {
 	int f0 = failures;
@@ -548,6 +759,17 @@ int main(void)
 	test_ax_cdc();
 	test_ax_nomac();
 	test_all_ids();
+	test_rtl_more("Realtek RTL8156 (0x7020)", 0x0bda, 0x8156, 0x7020, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156, 0x8000);
+	test_rtl_more("Realtek RTL8156 (0x7030)", 0x0bda, 0x8156, 0x7030, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156, 0x8000);
+	test_rtl_more("Realtek RTL8156B (0x7400)", 0x0bda, 0x8156, 0x7400, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156B, 0x8000);
+	test_rtl_more("Realtek RTL8156B (0x7410)", 0x0bda, 0x8156, 0x7410, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156B, 0x8000);
+	test_rtl_more("Realtek RTL8152 version 0x4800", 0x0bda, 0x8152, 0x4800, RTLNET_DRIVER_RTL815X, RTLNET_CHIP_8152, 0x4000);
+	test_rtl_more("CoreChips SR9900 (as an RTL8152B)", 0x0fe6, 0x9900, 0x4c10, RTLNET_DRIVER_RTL815X, RTLNET_CHIP_8152, 0x4000);
+	test_ax772d("ASIX AX88772D/E (bcdDevice 3.00): native mode, Linux's sequence", 0);
+	test_ax772d("ASIX AX88772D/E whose firmware version can't be read: set up all the same", 1);
+	test_zerocd(0);
+	test_zerocd(1);
+	test_reenum();
 #endif
 	printf("\n%s (%d failures)\n", failures ? "FAILED" : "ALL PASSED", failures);
 	return failures ? 1 : 0;

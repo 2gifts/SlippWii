@@ -35,13 +35,15 @@ $CC $FLAGS -w -iquote "$OUT/old/loader/source/rtlnet" -c "$OUT/old/loader/source
 $CC $FLAGS -DOLD_LOADER -I "$OUT/old/common/include" -c "$HERE/ldtest.c" -o "$OUT/old_test.o"
 $CC -o "$OUT/ldtest_old" "$OUT/old_loader.o" "$OUT/old_test.o"
 
-echo "### the loader at $OLD_REF the driver table (Realtek only)"
-TRACE_OUT="$OUT/trace_old.txt" $Q "$OUT/ldtest_old"
-echo "### the loader as it is"
-TRACE_OUT="$OUT/trace_new.txt" $Q "$OUT/ldtest_new"
-echo "### Realtek: USB requests and handoff, at $OLD_REF vs now"
-if cmp -s "$OUT/trace_old.txt" "$OUT/trace_new.txt"; then
-	echo "identical ($(wc -l < "$OUT/trace_new.txt") lines)"
-else
-	diff "$OUT/trace_old.txt" "$OUT/trace_new.txt" | head -20; echo "DIFFERENT"; exit 1
-fi
+for v in 5c20 4c00 4c10 5c00 5c10 5c30 6000 6010; do
+	echo "### Realtek version $v: USB requests and handoff, at $OLD_REF vs now"
+	RTL_VER=$v TRACE_OUT="$OUT/trace_old_$v.txt" $Q "$OUT/ldtest_old" > "$OUT/old_$v.log" || { [ "$v" = 5c20 ] && { cat "$OUT/old_$v.log"; exit 1; }; }
+	RTL_VER=$v TRACE_OUT="$OUT/trace_new_$v.txt" $Q "$OUT/ldtest_new" > "$OUT/new_$v.log" || { [ "$v" = 5c20 ] && { cat "$OUT/new_$v.log"; exit 1; }; }
+	if cmp -s "$OUT/trace_old_$v.txt" "$OUT/trace_new_$v.txt"; then
+		echo "identical ($(wc -l < "$OUT/trace_new_$v.txt") lines)"
+	else
+		diff "$OUT/trace_old_$v.txt" "$OUT/trace_new_$v.txt" | head -20; echo "DIFFERENT"; exit 1
+	fi
+done
+echo "### the full run, as it is"
+$Q "$OUT/ldtest_new"

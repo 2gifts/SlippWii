@@ -1,4 +1,5 @@
-/* The USB LAN path of the kernel (MOCK_CHIP=ax: the ASIX driver, else the
+/* The USB LAN path of the kernel (MOCK_CHIP=ax: the ASIX driver; ax772d: the
+ * ASIX native-mode one with an AX88772D; rtl8156: the RTL8156 one; else the
  * Realtek one; MOCK_CHIP=bad: a handoff naming no driver), end to end, on a real network
  * (a TAP device, Linux's stack on the other side), through SlippWii's own
  * net.c, so_socket.c and so_tcp.c. Build and run: run.sh */
@@ -30,7 +31,10 @@ extern volatile int mock_speed;
 extern volatile u16 mock_ax_msr;
 extern volatile u8 mock_ax_bulk[5];
 extern volatile u32 mock_ax_programs, mock_ax_dummies;
-static int ax, bad;
+extern volatile u8 mock_axmac[256];
+extern volatile u32 mock_772d_dropped, mock_8156_programs;
+extern volatile u8 mock_8156_pla[8];
+static int ax, bad, ax772d, r8156;
 
 static int failures;
 #define CHECK(c, ...) do { if (c) { printf("  ok: "); printf(__VA_ARGS__); printf("\n"); } \
@@ -64,7 +68,23 @@ static void fake_loader(void)
 	h->ep_in = 0x81;
 	h->ep_out = 0x02;
 	h->ep_out_mps = 512;
-	if (ax) {
+	if (ax772d) {
+		h->driver = RTLNET_DRIVER_AX88179A;
+		h->vid = 0x0b95;
+		h->pid = 0x1790;
+		h->chip = RTLNET_CHIP_AX88772D;
+		h->chip_version = 0x0300;
+		h->rx_bufsz = 0x8000;
+		strcpy(h->note, "AX88772D/E set up, 0 register errors");
+	} else if (r8156) {
+		h->driver = RTLNET_DRIVER_RTL8156;
+		h->vid = 0x0bda;
+		h->pid = 0x8156;
+		h->chip = RTLNET_CHIP_8156B;
+		h->chip_version = 0x7410;
+		h->rx_bufsz = 0x8000;
+		strcpy(h->note, "RTL8156B set up, 0 register errors");
+	} else if (ax) {
 		h->driver = RTLNET_DRIVER_AX88179;
 		h->vid = 0x0b95;
 		h->pid = 0x1790;
@@ -141,8 +161,11 @@ int main(void)
 
 	host_log_echo = getenv("QUIET") ? 0 : 1;
 	ax = getenv("MOCK_CHIP") && !strcmp(getenv("MOCK_CHIP"), "ax");
+	ax772d = getenv("MOCK_CHIP") && !strcmp(getenv("MOCK_CHIP"), "ax772d");
+	r8156 = getenv("MOCK_CHIP") && !strcmp(getenv("MOCK_CHIP"), "rtl8156");
 	bad = getenv("MOCK_CHIP") && !strcmp(getenv("MOCK_CHIP"), "bad");
-	printf("### the %s\n", ax ? "ASIX AX88179 driver" : bad ? "handoff with an unknown driver" : "Realtek RTL815x driver");
+	printf("### the %s\n", ax ? "ASIX AX88179 driver" : ax772d ? "ASIX AX88772D (native mode) driver" : r8156 ? "Realtek RTL8156 driver" :
+	       bad ? "handoff with an unknown driver" : "Realtek RTL815x driver");
 	if (bad) {
 		fake_loader();
 		CHECK(rtlnet_present() == 0, "a handoff naming a driver this kernel lacks is refused (IOS's network is used)");
@@ -180,6 +203,20 @@ int main(void)
 		static const u8 b100[5] = { 7, 0xae, 0x07, 0x18, 0xff };
 		CHECK(mock_ax_msr == (0x0100 | 0x0200 | 0x0002 | 0x0030) && !memcmp((const void *)mock_ax_bulk, b100, 5) && mock_ax_programs == 1,
 		      "ASIX: medium %04x for 100 Mbps full duplex with pause, its RX aggregation, programmed once (%u)", mock_ax_msr, mock_ax_programs);
+	}
+	if (ax772d) {
+		static const u8 b100[5] = { 5, 0xC0, 0x04, 0x06, 0x0F };
+		volatile u8 *m = mock_axmac;
+		CHECK(mock_ax_msr == (0x0100 | 0x0002 | 0x0030) && !memcmp((const void *)mock_ax_bulk, b100, 5) && mock_ax_programs == 1,
+		      "AX88772D: medium %04x for 100 Mbps full duplex with pause, its RX aggregation, programmed once (%u)", mock_ax_msr, mock_ax_programs);
+		CHECK(m[0x0b] == 0xaa && m[0x0c] == 0 && m[0xb7] == 3 && m[0x6d] == 0x78 && m[0x6e] == 0x70 && m[0x6f] == 0 && m[0xc0] == 0x40 &&
+		      m[0xb5] == 0xa5 && m[0x54] == 0x10 && m[0x55] == 0x04 && m[0x0d] == 0 && m[0xf9] == 7 && m[0xb8] == 0x29 && m[0x0e] == 0,
+		      "AX88772D: the rest of Linux's link-up programming");
+	}
+	if (r8156) {
+		CHECK((mock_8156_pla[3] & 0x0c) == 0x0c && !(mock_8156_pla[6] & 0x40) && mock_8156_programs == 1,
+		      "RTL8156: RX/TX on, MAC_PWR_CTRL4 bit 6 clear for 2.5G, set once (%u)", mock_8156_programs);
+		CHECK(rtlk_link_up(), "RTL8156: the link is up");
 	}
 
 	printf("== DNS\n");
@@ -316,8 +353,10 @@ int main(void)
 		CHECK(!rtlk_link_up(), "the link goes down");
 		r = so_tcp_open(0x0A4D0001, 9000, 2000, NULL);
 		CHECK(r < 0, "a connection fails while it's down (%d)", r);
-		if (ax)
+		if (ax || r8156)
 			mock_speed = 1000;	/* plugged into a gigabit switch this time */
+		if (ax772d)
+			mock_speed = 10;	/* or a 10 Mbps hub */
 		mock_link = 1;
 		for (start = so_time_ms(); !rtlk_link_up() && so_time_ms() - start < 3000; )
 			so_sleep_us(50000);
@@ -332,6 +371,15 @@ int main(void)
 			CHECK(mock_ax_msr == (0x0100 | 0x0001 | 0x0008 | 0x0002 | 0x0030) && !memcmp((const void *)mock_ax_bulk, b1000hs, 5) && mock_ax_programs == 2,
 			      "ASIX: reprogrammed for the new link, 1000 Mbps on USB 2 (medium %04x, %u times)", mock_ax_msr, mock_ax_programs);
 		}
+		if (ax772d) {
+			static const u8 b10[5] = { 7, 0x00, 0x00, 0x03, 0x3F };
+			volatile u8 *m = mock_axmac;
+			CHECK(mock_ax_msr == (0x0100 | 0x0002) && !memcmp((const void *)mock_ax_bulk, b10, 5) && mock_ax_programs == 2 &&
+			      m[0x6d] == 0xfa && m[0x6e] == 0x70 && m[0x6f] == 0xff && m[0xc0] == 0xfa && m[0x0b] == 0xaa && m[0xb7] == 3,
+			      "AX88772D: reprogrammed for the new link, 10 Mbps full, no pause (medium %04x, %u times)", mock_ax_msr, mock_ax_programs);
+		}
+		if (r8156)
+			CHECK((mock_8156_pla[6] & 0x40) && mock_8156_programs == 2, "RTL8156: MAC_PWR_CTRL4 bit 6 set for 1000 Mbps (%u)", mock_8156_programs);
 	}
 
 	printf("== the adapter\n");
@@ -339,6 +387,9 @@ int main(void)
 	CHECK(mock_rx_frames > 0, "%u frames received in %u transfers (%u of them aggregated)", mock_rx_frames, mock_rx_transfers, mock_aggregated);
 	if (ax)
 		CHECK(mock_ax_dummies > 0, "newer firmware's dummy headers were in the mix (%u)", mock_ax_dummies);
+	if (ax772d) {
+		CHECK(mock_772d_dropped > 0, "frames the chip marked to drop were in the mix (%u; drvtest checks they are skipped)", mock_772d_dropped);
+	}
 
 	printf("\n%s (%d failures)\n", failures ? "FAILED" : "ALL PASSED", failures);
 	fflush(stdout);

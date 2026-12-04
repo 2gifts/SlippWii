@@ -47,14 +47,20 @@
 /* The drivers: which runtime in kernel/rtlnet carries the adapter */
 #define RTLNET_DRIVER_RTL815X	1	/* Realtek (FreeBSD's if_ure) */
 #define RTLNET_DRIVER_AX88179	2	/* ASIX gigabit (FreeBSD's if_axge) */
+#define RTLNET_DRIVER_RTL8156	3	/* Realtek 2.5G: RTL815X's framing, its own link */
+#define RTLNET_DRIVER_AX88179A	4	/* ASIX AX88179A family, native mode (AX88772D/E) */
+#define RTLNET_DRIVER_LAST	RTLNET_DRIVER_AX88179A
 
 /* The chip, as the loader identified it (for the log) */
 #define RTLNET_CHIP_8152	1
 #define RTLNET_CHIP_8153	2
 #define RTLNET_CHIP_8153B	3
+#define RTLNET_CHIP_8156	4
+#define RTLNET_CHIP_8156B	5
 #define RTLNET_CHIP_AX88178A	0x21
 #define RTLNET_CHIP_AX88179	0x22
 #define RTLNET_CHIP_AX88179A	0x23
+#define RTLNET_CHIP_AX88772D	0x24
 
 typedef struct {
 	unsigned int magic;		/* RTLNET_HANDOFF_MAGIC: an adapter is ready */

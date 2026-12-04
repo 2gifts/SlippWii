@@ -27,6 +27,8 @@ typedef enum {
 	RTL_CHIP_8152,
 	RTL_CHIP_8153,
 	RTL_CHIP_8153B,
+	RTL_CHIP_8156,
+	RTL_CHIP_8156B,
 } rtl_chip_t;
 
 typedef struct {

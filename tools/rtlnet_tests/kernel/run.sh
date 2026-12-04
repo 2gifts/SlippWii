@@ -1,10 +1,11 @@
 #!/bin/sh
-# The kernel's USB LAN path on a real network: kernel/rtlnet (both drivers),
+# The kernel's USB LAN path on a real network: kernel/rtlnet (every driver),
 # lwIP and SlippWii's net.c / so_socket.c / so_tcp.c, built for big-endian
 # PowerPC (as the Wii's ARM is big-endian) and run under qemu-ppc, its
 # "adapter" a TAP device with dnsmasq (DHCP, DNS) and Linux's stack on the
-# other side; once with each driver's framing, and once with a handoff that
-# names no driver. Needs root, gcc-powerpc-linux-gnu, qemu-user, dnsmasq,
+# other side; once with each driver's framing and link (an RTL8153, an
+# AX88179, an AX88772D in native mode, an RTL8156), and once with a handoff
+# that names no driver. Needs root, gcc-powerpc-linux-gnu, qemu-user, dnsmasq,
 # iproute2. (run_drivers.sh: the drivers alone, no root.)
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -56,6 +57,6 @@ for f in "$S/net.c" "$S"/rtlnet/*.c "$S"/rtlnet/lwip/core/*.c "$S"/rtlnet/lwip/i
 	$CC $FLAGS $RENAME -c "$f" -o "$o"
 done
 $CC -o "$OUT/kernel_net_test" "$OUT"/*.o -lpthread
-for chip in rtl ax bad; do
+for chip in rtl ax ax772d rtl8156 bad; do
 	MOCK_CHIP=$chip QUIET=${QUIET:-} timeout 180 qemu-ppc -L /usr/powerpc-linux-gnu "$OUT/kernel_net_test"
 done

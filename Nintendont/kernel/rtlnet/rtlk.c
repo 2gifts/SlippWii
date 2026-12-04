@@ -160,6 +160,15 @@ static u32 rx_thread(void *unused)
 
 /* ---- transmit ---------------------------------------------------------------- */
 
+u32 rtlk_tx_pad_zlp(u8 *buf, u32 len, u32 mps)
+{
+	if ((RTLK_TX_HDR_LEN + len) % mps == 0) {
+		memset(buf + RTLK_TX_HDR_LEN + len, 0, 4);
+		len += 4;
+	}
+	return len;
+}
+
 static err_t link_output(struct netif *n, struct pbuf *p)
 {
 	u32 len, total;
@@ -177,15 +186,7 @@ static err_t link_output(struct netif *n, struct pbuf *p)
 		memset(tx_buf + RTLK_TX_HDR_LEN + len, 0, 60 - len);
 		len = 60;
 	}
-	/* A transfer that is an exact number of packets would need a zero-length
-	 * packet to end it: four bytes of padding make it not one. */
-	total = RTLK_TX_HDR_LEN + len;
-	if (dev.ep_out_mps && total % dev.ep_out_mps == 0) {
-		memset(tx_buf + total, 0, 4);
-		len += 4;
-		total += 4;
-	}
-	drv->tx_header(tx_buf, len);
+	total = drv->tx_header(tx_buf, len, dev.ep_out_mps);
 	r = USB_WriteBlkMsg(dev.fd, dev.ep_out, (u16)total, tx_buf);
 	if (r < 0) {
 		st.tx_errors++;
@@ -277,7 +278,9 @@ int rtlk_start(void)
 	if (running)
 		return 0;
 	drv = h->driver == RTLNET_DRIVER_RTL815X ? &rtlk_drv_rtl815x :
-	      h->driver == RTLNET_DRIVER_AX88179 ? &rtlk_drv_ax88179 : NULL;
+	      h->driver == RTLNET_DRIVER_RTL8156 ? &rtlk_drv_rtl8156 :
+	      h->driver == RTLNET_DRIVER_AX88179 ? &rtlk_drv_ax88179 :
+	      h->driver == RTLNET_DRIVER_AX88179A ? &rtlk_drv_ax88179a : NULL;
 	if (!drv) {
 		so_log("rtlnet: the loader named driver %u, which this kernel doesn't have", h->driver);
 		return -7;

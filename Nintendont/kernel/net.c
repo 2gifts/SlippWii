@@ -389,7 +389,7 @@ int rtlnet_present(void)
 	rtlnet_state = 0;
 	sync_before_read((void *)h, sizeof(*h));
 	if (h->magic != RTLNET_HANDOFF_MAGIC || h->version != RTLNET_HANDOFF_VERSION ||
-	    h->driver < RTLNET_DRIVER_RTL815X || h->driver > RTLNET_DRIVER_AX88179 ||
+	    h->driver < RTLNET_DRIVER_RTL815X || h->driver > RTLNET_DRIVER_LAST ||
 	    h->code_size < 16 || h->code_size > RTLNET_CODE_SIZE)
 		return 0;
 	sync_before_read((void *)code, h->code_size);

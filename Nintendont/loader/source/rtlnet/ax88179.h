@@ -1,7 +1,8 @@
 /* loader/source/rtlnet/ax88179.h
- * ASIX AX88178A / AX88179 / AX88179A USB gigabit Ethernet: the loader's
- * part (finding the chip's endpoints, powering it up, programming the MAC
- * and the PHY). The runtime is kernel/rtlnet/drv_ax88179.c. */
+ * ASIX AX88178A / AX88179 / AX88179A USB gigabit Ethernet, and the AX88772D/E
+ * (100 Mbps, the AX88179A's design): the loader's part (finding the chip's
+ * endpoints, powering it up, programming the MAC and the PHY). The runtime
+ * is kernel/rtlnet/drv_ax88179.c. */
 #ifndef AX88179_H
 #define AX88179_H
 
@@ -10,6 +11,7 @@
 #define AX_CHIP_178A	1
 #define AX_CHIP_179	2
 #define AX_CHIP_179A	3
+#define AX_CHIP_772D	4	/* AX88772D/E: the AX88179A family's native mode */
 
 typedef struct {
 	s32 fd;			/* IOS device id */
