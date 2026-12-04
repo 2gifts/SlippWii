@@ -1,19 +1,18 @@
 /* kernel/rtlnet/rtlk.c
- * The Realtek USB LAN adapter's runtime in the kernel, and lwIP on it.
+ * The USB LAN adapter's runtime in the kernel, and lwIP on it.
  *
- * The loader has already found the adapter and programmed the chip
- * (loader/source/rtlnet/), and handed its IOS device id, endpoints and MAC
- * address over (common/include/RtlNet.h). Here:
- *   - a receive thread keeps a bulk-IN read pending; each transfer holds one
- *     or more frames, each after a 24-byte descriptor (RTL815x's format), and
- *     they go to lwIP at once, on that thread;
- *   - lwIP's link output writes a frame after an 8-byte descriptor with a
- *     bulk-OUT transfer, on whichever thread lwIP sends from;
- *   - a timer thread runs lwIP's timers and reads the link state from the
- *     PHY every half second (DHCP starts when the cable is in).
- * Every lwIP call is made holding rtlk_lock(). The chip's descriptor
- * formats are FreeBSD's if_ure driver's (BSD licence, Kevin Lo), as in the
- * loader's copy of the driver. */
+ * The loader has already found the adapter, picked its driver and programmed
+ * the chip (loader/source/rtlnet/), and handed the driver, the adapter's IOS
+ * device id, endpoints and MAC address over (common/include/RtlNet.h). Here:
+ *   - a receive thread keeps a bulk-IN read pending; the driver finds the
+ *     frames in each transfer (its chip's format), and they go to lwIP at
+ *     once, on that thread;
+ *   - lwIP's link output writes a frame after the driver's 8-byte header
+ *     with a bulk-OUT transfer, on whichever thread lwIP sends from;
+ *   - a timer thread runs lwIP's timers and asks the driver for the link
+ *     every half second (DHCP starts when the cable is in).
+ * Every lwIP call is made holding rtlk_lock(). What differs between chips is
+ * in drv_*.c (rtlk_drv.h). */
 #define SO_FILE_ID "rtlnet"
 #include "global.h"
 #include "string.h"
@@ -22,6 +21,7 @@
 #include "slippi_online/so_platform.h"
 #include "../common/include/RtlNet.h"
 #include "rtlnet/rtlk.h"
+#include "rtlnet/rtlk_drv.h"
 
 #include "lwip/init.h"
 #include "lwip/netif.h"
@@ -38,23 +38,7 @@ const u32 rtlnet_header[4] __attribute__((section(".rtlnet_header"), used)) = {
 	RTLNET_CODE_MAGIC, RTLNET_HANDOFF_VERSION, 0, 0
 };
 
-#define RXPKT_HDR_LEN       24
-#define TXPKT_HDR_LEN       8
-#define RXPKT_LEN_MASK      0x7fff
-#define RXPKT_ALIGN         8
-#define TXPKT_TX_FS         0x80000000u
-#define TXPKT_TX_LS         0x40000000u
-#define ETHER_HDR_LEN       14
-#define ETHER_CRC_LEN       4
 #define MAX_FRAME           1536
-
-#define PLA_PHYSTATUS       0xe908
-#define MCU_TYPE_PLA        0x0100
-#define PHYSTATUS_FDX       0x0001
-#define PHYSTATUS_LINK      0x0002
-#define PHYSTATUS_10MBPS    0x0004
-#define PHYSTATUS_100MBPS   0x0008
-#define PHYSTATUS_1000MBPS  0x0010
 
 #define USBV5_SUSPEND_RESUME 16
 
@@ -74,13 +58,14 @@ static struct {
 	u8 mac[6];
 } dev;
 
+static const RtlkDriver *drv;
 static struct netif netif;
 static SoMutex lock;
 static volatile int running;
 static volatile int link_up, link_speed, link_fdx;
 static u32 last_ip;
 static u8 *rx_buf;	/* RTLNET_HEAP_ARM: the adapter's aggregate, 32-byte aligned */
-static u8 tx_buf[TXPKT_HDR_LEN + MAX_FRAME + 32] __attribute__((aligned(32)));
+static u8 tx_buf[RTLK_TX_HDR_LEN + MAX_FRAME + 32] __attribute__((aligned(32)));
 static u8 ctl_buf[32] __attribute__((aligned(32)));
 static u8 rx_stack[STACK_SIZE] __attribute__((aligned(32)));
 static u8 timer_stack[STACK_SIZE] __attribute__((aligned(32)));
@@ -104,29 +89,37 @@ u32_t sys_now(void)
 	return so_time_ms();
 }
 
-static u32 get_le32(const u8 *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
-static void put_le32(u8 *p, u32 v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
-
-/* The PHY's status register (vendor request 0x05, as the loader's driver):
- * 1 link up, 0 down, < 0 a USB error. */
-static int read_link(int *speed, int *fdx)
+/* A vendor control request (rtlk_drv.h). Only the timer thread makes them
+ * once the threads run (before, rtlk_start), so one buffer does. */
+s32 rtlk_ctrl(int in, u8 request, u16 value, u16 index, u16 len, void *data)
 {
-	u16 v;
-	s32 r = USB_ReadCtrlMsg(dev.fd, USB_CTRLTYPE_DIR_DEVICE2HOST | USB_CTRLTYPE_TYPE_VENDOR | USB_CTRLTYPE_REC_DEVICE,
-	                        USB_REQ_SETADDRESS, PLA_PHYSTATUS & ~3, MCU_TYPE_PLA, 4, ctl_buf);
-	if (r < 0) {
-		st.last_error = r;
-		return r;
+	s32 r;
+	if (len > sizeof(ctl_buf))
+		return -1;
+	if (in) {
+		memset(ctl_buf, 0, len);
+		r = USB_ReadCtrlMsg(dev.fd, USB_CTRLTYPE_DIR_DEVICE2HOST | USB_CTRLTYPE_TYPE_VENDOR | USB_CTRLTYPE_REC_DEVICE,
+		                    request, value, index, len, ctl_buf);
+		if (r >= 0)
+			memcpy(data, ctl_buf, len);
+	} else {
+		memcpy(ctl_buf, data, len);
+		r = USB_WriteCtrlMsg(dev.fd, USB_CTRLTYPE_DIR_HOST2DEVICE | USB_CTRLTYPE_TYPE_VENDOR | USB_CTRLTYPE_REC_DEVICE,
+		                     request, value, index, len, ctl_buf);
 	}
-	v = (u16)(get_le32(ctl_buf) >> ((PLA_PHYSTATUS & 2) << 3));
-	*speed = (v & PHYSTATUS_1000MBPS) ? 1000 : (v & PHYSTATUS_100MBPS) ? 100 : (v & PHYSTATUS_10MBPS) ? 10 : 0;
-	*fdx = (v & PHYSTATUS_FDX) ? 1 : 0;
-	return (v & PHYSTATUS_LINK) ? 1 : 0;
+	if (r < 0)
+		st.last_error = r;
+	return r;
 }
 
 /* ---- receive --------------------------------------------------------------- */
 
-static void rx_frame(const u8 *frame, u32 len)
+void rtlk_rx_error(void)
+{
+	st.rx_errors++;
+}
+
+void rtlk_rx_frame(const u8 *frame, u32 len)
 {
 	struct pbuf *p;
 	if (len > MAX_FRAME) {
@@ -144,32 +137,6 @@ static void rx_frame(const u8 *frame, u32 len)
 	st.rx_frames++;
 }
 
-/* One transfer: frames, each after a 24-byte descriptor whose length counts
- * the CRC, padded to 8 bytes. A bad length leaves the rest unreadable. */
-static void rx_parse(const u8 *buf, int actlen)
-{
-	int off = 0;
-	while (actlen > 0) {
-		u32 len;
-		if (actlen < RXPKT_HDR_LEN) {
-			st.rx_errors++;
-			return;
-		}
-		len = get_le32(buf + off) & RXPKT_LEN_MASK;
-		off += RXPKT_HDR_LEN;
-		actlen -= RXPKT_HDR_LEN;
-		if (len >= RXPKT_LEN_MASK || (int)len > actlen) {
-			st.rx_errors++;
-			return;
-		}
-		if (len >= ETHER_HDR_LEN + ETHER_CRC_LEN)
-			rx_frame(buf + off, len - ETHER_CRC_LEN);
-		len = (len + RXPKT_ALIGN - 1) & ~(RXPKT_ALIGN - 1);
-		off += len;
-		actlen -= len;
-	}
-}
-
 static u32 rx_thread(void *unused)
 {
 	(void)unused;
@@ -184,7 +151,7 @@ static u32 rx_thread(void *unused)
 		st.rx_transfers++;
 		if (r > 0) {
 			rtlk_lock();
-			rx_parse(rx_buf, r);
+			drv->rx(rx_buf, r);
 			rtlk_unlock();
 		}
 	}
@@ -205,21 +172,20 @@ static err_t link_output(struct netif *n, struct pbuf *p)
 		st.tx_errors++;
 		return ERR_BUF;
 	}
-	pbuf_copy_partial(p, tx_buf + TXPKT_HDR_LEN, (u16_t)len, ETH_PAD_SIZE);
+	pbuf_copy_partial(p, tx_buf + RTLK_TX_HDR_LEN, (u16_t)len, ETH_PAD_SIZE);
 	if (len < 60) {		/* Ethernet's minimum */
-		memset(tx_buf + TXPKT_HDR_LEN + len, 0, 60 - len);
+		memset(tx_buf + RTLK_TX_HDR_LEN + len, 0, 60 - len);
 		len = 60;
 	}
 	/* A transfer that is an exact number of packets would need a zero-length
 	 * packet to end it: four bytes of padding make it not one. */
-	total = TXPKT_HDR_LEN + len;
+	total = RTLK_TX_HDR_LEN + len;
 	if (dev.ep_out_mps && total % dev.ep_out_mps == 0) {
 		memset(tx_buf + total, 0, 4);
 		len += 4;
 		total += 4;
 	}
-	put_le32(tx_buf, len | TXPKT_TX_FS | TXPKT_TX_LS);
-	put_le32(tx_buf + 4, 0);
+	drv->tx_header(tx_buf, len);
 	r = USB_WriteBlkMsg(dev.fd, dev.ep_out, (u16)total, tx_buf);
 	if (r < 0) {
 		st.tx_errors++;
@@ -263,7 +229,7 @@ static u32 timer_thread(void *unused)
 	for (;;) {
 		u32 now = so_time_ms();
 		if (now - last_link >= 500 || !last_link) {
-			int speed = 0, fdx = 0, up = read_link(&speed, &fdx);
+			int speed = 0, fdx = 0, up = drv->link(&speed, &fdx);
 			last_link = now ? now : 1;
 			rtlk_lock();
 			if (up > 0 && !link_up) {
@@ -285,8 +251,8 @@ static u32 timer_thread(void *unused)
 		if (now - last_stats >= (last_stats ? 60000u : 5000u)) {
 			const RtlNetHandoff *h = (const RtlNetHandoff *)RTLNET_HANDOFF_ARM;
 			if (!last_stats)
-				so_log("rtlnet: %04x:%04x chip %u (version %04x), link %s, %d Mbps; loader: %.63s",
-				       h->vid, h->pid, h->chip, h->chip_version, link_up ? "up" : "down", link_speed, h->note);
+				so_log("rtlnet: %s, %04x:%04x chip %u (version %04x), link %s, %d Mbps; loader: %.63s",
+				       drv->name, h->vid, h->pid, h->chip, h->chip_version, link_up ? "up" : "down", link_speed, h->note);
 			last_stats = now;
 			so_log("rtlnet: rx %u frames in %u transfers (dropped %u, errors %u), tx %u (errors %u), last USB error %d",
 			       st.rx_frames, st.rx_transfers, st.rx_dropped, st.rx_errors, st.tx_frames, st.tx_errors, (int)st.last_error);
@@ -310,14 +276,20 @@ int rtlk_start(void)
 
 	if (running)
 		return 0;
+	drv = h->driver == RTLNET_DRIVER_RTL815X ? &rtlk_drv_rtl815x :
+	      h->driver == RTLNET_DRIVER_AX88179 ? &rtlk_drv_ax88179 : NULL;
+	if (!drv) {
+		so_log("rtlnet: the loader named driver %u, which this kernel doesn't have", h->driver);
+		return -7;
+	}
 	dev.fd = h->device_id;
 	dev.ep_in = h->ep_in;
 	dev.ep_out = h->ep_out;
 	dev.ep_out_mps = h->ep_out_mps ? h->ep_out_mps : 512;
 	dev.rx_bufsz = h->rx_bufsz && h->rx_bufsz <= RTLK_RX_BUFFER_SIZE ? h->rx_bufsz : 0x4000;
 	memcpy(dev.mac, h->mac, 6);
-	so_log("rtlnet: %04x:%04x, chip %u (version %04x), device %08x, endpoints %02x/%02x, loader: %.63s",
-	       h->vid, h->pid, h->chip, h->chip_version, (u32)h->device_id, h->ep_in, h->ep_out, h->note);
+	so_log("rtlnet: %s, %04x:%04x, chip %u (version %04x), device %08x, endpoints %02x/%02x, loader: %.63s",
+	       drv->name, h->vid, h->pid, h->chip, h->chip_version, (u32)h->device_id, h->ep_in, h->ep_out, h->note);
 
 	if (so_mutex_init(&lock) < 0)
 		return -1;
@@ -331,7 +303,7 @@ int rtlk_start(void)
 	buf[0] = dev.fd;
 	buf[2] = 1;
 	res = IOS_Ioctl(ven, USBV5_SUSPEND_RESUME, buf, 32, NULL, 0);
-	if (read_link(&speed, &fdx) < 0) {
+	if (drv->link(&speed, &fdx) < 0) {
 		so_log("rtlnet: the adapter does not answer (resume %d, USB error %d)", (int)res, (int)st.last_error);
 		return -3;
 	}

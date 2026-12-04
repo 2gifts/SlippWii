@@ -423,7 +423,7 @@ int _main( int argc, char *argv[] )
 	// this memory outlives a restart, and the last session may have ended by it)
 	write32(SO_TEST_EXIT_WORD, 0);
 	sync_after_write((void*)SO_TEST_EXIT_WORD, 4);
-	// A Realtek USB LAN adapter (common/include/RtlNet.h): lwIP on it, before
+	// A USB LAN adapter IOS can't drive (common/include/RtlNet.h): lwIP on it, before
 	// the client and after DIinit(), which clears the region of its heap.
 	if (UseNetwork == 1 && rtlnet_present())
 	{

@@ -132,7 +132,7 @@ int so_net_link(u32 *link, u32 *flags, u8 raw[3])
 	int fd = -1, got = 0, i;
 	*link = *flags = 0;
 	memset(raw, 0, 3);
-	/* A Realtek USB LAN adapter (kernel/rtlnet) carries the network: wired,
+	/* A USB LAN adapter of kernel/rtlnet's carries the network: wired,
 	 * whatever the Wii's settings say (they only know Wi-Fi then). */
 	if (rtlnet_present()) {
 		*link = SO_LINK_WIRED;

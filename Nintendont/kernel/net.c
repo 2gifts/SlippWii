@@ -40,7 +40,7 @@ int NCDInit(void)
 
 	dbgprintf("entered NCDInit()\n");
 
-	/* A Realtek adapter: IOS's network stack can't drive it, and is not
+	/* A USB LAN adapter IOS's network stack can't drive: it is not
 	 * started. kernel/rtlnet answers the socket requests instead, once
 	 * main.c has started it (rtlk_start, after DIinit). */
 	if (rtlnet_present()) {
@@ -372,7 +372,7 @@ s32 poll(s32 fd, struct pollsd *sds, s32 nsds, s32 timeout)
 	return res;
 }
 
-/* ---- Realtek USB LAN ---------------------------------------------------- */
+/* ---- USB LAN adapters IOS can't drive (common/include/RtlNet.h) ---------- */
 
 static int rtlnet_state = -1;	/* -1 not checked yet, 0 no, 1 yes */
 
@@ -389,6 +389,7 @@ int rtlnet_present(void)
 	rtlnet_state = 0;
 	sync_before_read((void *)h, sizeof(*h));
 	if (h->magic != RTLNET_HANDOFF_MAGIC || h->version != RTLNET_HANDOFF_VERSION ||
+	    h->driver < RTLNET_DRIVER_RTL815X || h->driver > RTLNET_DRIVER_AX88179 ||
 	    h->code_size < 16 || h->code_size > RTLNET_CODE_SIZE)
 		return 0;
 	sync_before_read((void *)code, h->code_size);

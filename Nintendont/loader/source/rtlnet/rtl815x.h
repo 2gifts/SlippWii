@@ -45,6 +45,15 @@ typedef struct {
  * Waits up to wait_ms for the adapter to show up. Returns 0 on success. */
 int rtl_open(u32 wait_ms);
 
+/* For a caller that searches the USB devices itself (the SlippWii loader's
+ * adapter detection): whether vid:pid is one of this driver's adapters, and
+ * rtl_open() for a device already found (USB_Initialize() already called).
+ * rtl_close() closes it again after a failure. */
+int rtl_match(u16 vid, u16 pid);
+int rtl_open_device(s32 device_id, u16 vid, u16 pid);
+void rtl_close(void);
+u32 rtl_ctrl_errors(void);
+
 /* Enables RX/TX and starts autonegotiation (no RX thread). */
 int rtl_configure(void);
 

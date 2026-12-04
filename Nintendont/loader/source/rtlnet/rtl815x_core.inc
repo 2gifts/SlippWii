@@ -949,24 +949,10 @@ static int alloc_buffers(void)
 	return 0;
 }
 
-int rtl_open(u32 wait_ms)
+/* After the device is open: endpoints, the chip, its MAC address. */
+static int open_tail(void)
 {
 	int iface_class;
-	s32 r;
-
-	memset(&s_stats, 0, sizeof(s_stats));
-	s_err[0] = 0;
-	s_chip = RTL_CHIP_UNKNOWN;
-
-	if (alloc_buffers() < 0)
-		return -1;
-
-	r = USB_Initialize();
-	if (r < 0)
-		return fail("USB_Initialize failed (%d)", r);
-
-	if (find_and_open(wait_ms) < 0)
-		return -1;
 
 	if (find_endpoints(&iface_class) < 0)
 		goto err;
@@ -1029,6 +1015,64 @@ err:
 	USB_CloseDevice(&s_fd);
 	s_fd = -1;
 	return -1;
+}
+
+static int open_begin(void)
+{
+	memset(&s_stats, 0, sizeof(s_stats));
+	s_err[0] = 0;
+	s_chip = RTL_CHIP_UNKNOWN;
+	return alloc_buffers();
+}
+
+int rtl_open(u32 wait_ms)
+{
+	s32 r;
+
+	if (open_begin() < 0)
+		return -1;
+
+	r = USB_Initialize();
+	if (r < 0)
+		return fail("USB_Initialize failed (%d)", r);
+
+	if (find_and_open(wait_ms) < 0)
+		return -1;
+	return open_tail();
+}
+
+int rtl_match(u16 vid, u16 pid)
+{
+	return id_supported(vid, pid);
+}
+
+int rtl_open_device(s32 device_id, u16 vid, u16 pid)
+{
+	if (open_begin() < 0)
+		return -1;
+	s_vid = vid;
+	s_pid = pid;
+	/* device_id 0 means the old /dev/usb/oh0 interface (USB 1.1). */
+	s_full_speed = (device_id == 0);
+	logf_("found %04x:%04x (device id %08x)%s", s_vid, s_pid,
+	      (unsigned)device_id, s_full_speed ? " via USB 1.1 (oh0)" : "");
+	if (USB_OpenDevice(device_id, s_vid, s_pid, &s_fd) < 0 || s_fd == -1) {
+		s_fd = -1;
+		return fail("found %04x:%04x but couldn't open it", s_vid, s_pid);
+	}
+	return open_tail();
+}
+
+void rtl_close(void)
+{
+	if (s_fd != -1)
+		USB_CloseDevice(&s_fd);
+	s_fd = -1;
+}
+
+u32 rtl_ctrl_errors(void)
+{
+	return s_stats.ctrl_errors;
 }
 
 int rtl_configure(void)

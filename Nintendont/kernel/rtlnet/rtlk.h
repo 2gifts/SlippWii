@@ -1,11 +1,12 @@
 /* kernel/rtlnet/rtlk.h
- * The kernel's Realtek USB LAN path (common/include/RtlNet.h): the adapter's
- * runtime, lwIP, and IOS's socket requests answered on them.
+ * The kernel's path for USB LAN adapters IOS can't drive (common/include/
+ * RtlNet.h): the adapter's runtime (drv_*.c, rtlk_drv.h), lwIP, and IOS's
+ * socket requests answered on them.
  *
  * Everything in kernel/rtlnet/ is linked into the separate .rtlnet region
  * (kernel.ld) that the loader copies to RTLNET_CODE_ARM. The kernel only
  * calls into it after rtlnet_present() (net.c) has checked the loader's
- * handoff and the copied code, so a boot without a Realtek adapter never
+ * handoff and the copied code, so a boot without such an adapter never
  * runs a byte of it. */
 #ifndef RTLK_H
 #define RTLK_H

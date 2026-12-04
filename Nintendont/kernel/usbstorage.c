@@ -593,7 +593,7 @@ bool __has_device_after_change()
 		// known device USB LAN
 		if (AttachedDevices[i].vid == 0x0b95 && AttachedDevices[i].pid == 0x7720)
 			continue;
-		// the Realtek USB LAN adapter kernel/rtlnet drives (common/include/RtlNet.h)
+		// the USB LAN adapter kernel/rtlnet drives (common/include/RtlNet.h)
 		if (rtlnet_present() && AttachedDevices[i].vid == ((RtlNetHandoff *)RTLNET_HANDOFF_ARM)->vid &&
 		    AttachedDevices[i].pid == ((RtlNetHandoff *)RTLNET_HANDOFF_ARM)->pid)
 			continue;

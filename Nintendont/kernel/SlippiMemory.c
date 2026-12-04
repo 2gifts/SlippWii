@@ -17,7 +17,7 @@
 // Dimensions for the circular buffer
 #define SLIPMEM_FULL_SIZE	0x00280000
 #define SLIPMEM_BASE	0x12b80000
-/* With a Realtek USB LAN adapter its top 256 KB is lwIP's heap
+/* With a USB LAN adapter of kernel/rtlnet's its top 256 KB is lwIP's heap
  * (common/include/RtlNet.h: RTLNET_HEAP_ARM); otherwise all of it is the ring. */
 static u32 SlipMemSize = SLIPMEM_FULL_SIZE;
 #define SLIPMEM_SIZE	SlipMemSize

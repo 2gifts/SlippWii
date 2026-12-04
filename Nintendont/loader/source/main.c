@@ -1033,7 +1033,7 @@ int main(int argc, char **argv)
 		while(!__SYS_SyncSram());
 	}
 
-	// A Realtek USB LAN adapter: set up for the kernel (common/include/RtlNet.h), while the
+	// A USB LAN adapter IOS can't drive: set up for the kernel (common/include/RtlNet.h), while the
 	// USB drive, if any, is still up (closing them would close USB under it).
 	RtlNet_Handoff(disk_is_initialized(DEV_USB));
 

@@ -1,17 +1,19 @@
 /* common/include/RtlNet.h
- * Realtek USB LAN support (RTL8152 / RTL8153 / RTL8153B adapters).
+ * USB LAN adapters that IOS can't drive (the name is from the first driver,
+ * Realtek's): Realtek RTL8152 / RTL8153 / RTL8153B and ASIX AX88178A /
+ * AX88179 / AX88179A.
  *
- * IOS's own network stack only drives ASIX adapters. For a Realtek one:
+ * IOS's own network stack only drives the ASIX AX88772. For one of these:
  *   1. The loader (loader/source/rtlnet/) finds the adapter after the IOS
- *      reload, programs the chip, copies the kernel's network code (lwIP and
- *      the adapter's runtime, kernel/rtlnet/) to RTLNET_CODE_ADDR and fills
- *      in the handoff below.
+ *      reload, picks the driver whose USB IDs it has, programs the chip,
+ *      copies the kernel's network code (lwIP and every driver's runtime,
+ *      kernel/rtlnet/) to RTLNET_CODE_PPC and fills in the handoff below.
  *   2. The kernel (kernel/net.c) sees the handoff, starts lwIP on the adapter
  *      and answers the IOS socket requests (/dev/net/ip/top) the rest of the
  *      kernel makes, so nothing above net.c, so_socket.c and so_tcp.c knows
- *      the difference.
- * Without a Realtek adapter the loader writes an empty handoff and the kernel
- * behaves exactly as before.
+ *      the difference. The handoff's driver says which runtime to use.
+ * Without such an adapter the loader writes an empty handoff and the kernel
+ * behaves exactly as before (an AX88772 stays IOS's).
  */
 #ifndef __RTLNET_H__
 #define __RTLNET_H__
@@ -22,7 +24,7 @@
 #define RTLNET_HANDOFF_PPC	0x932C3000
 #define RTLNET_HANDOFF_ARM	0x132C3000
 #define RTLNET_HANDOFF_MAGIC	0x52544C4E	/* 'RTLN' */
-#define RTLNET_HANDOFF_VERSION	1
+#define RTLNET_HANDOFF_VERSION	2	/* 2: the driver field */
 
 /* The kernel's network code, a separate blob (kernel.ld's .rtlnet region):
  * the 64 KB between the disc cache's top (0x12B70000, ISO.c) and the Triforce
@@ -33,19 +35,26 @@
 #define RTLNET_CODE_MAGIC	0x524E4554	/* 'RNET', the blob's first word */
 
 /* lwIP's heap: the top 256 KB of the replay ring buffer (SlippiMemory.c makes
- * the ring that much smaller, only when a Realtek adapter is in use). Zeroed
+ * the ring that much smaller, only when such an adapter is in use). Zeroed
  * by DIinit() at boot, so lwIP starts after it (main.c). */
 #define RTLNET_HEAP_ARM		0x12DC0000
 #define RTLNET_HEAP_SIZE	0x40000
 
-/* The fake descriptor of /dev/net/ip/top the kernel uses while the Realtek
+/* The fake descriptor of /dev/net/ip/top the kernel uses while the
  * adapter carries the network (IOS's own descriptors are small numbers). */
 #define RTLNET_TOP_FD		0x5254
 
-/* The chip families, as the loader found them */
+/* The drivers: which runtime in kernel/rtlnet carries the adapter */
+#define RTLNET_DRIVER_RTL815X	1	/* Realtek (FreeBSD's if_ure) */
+#define RTLNET_DRIVER_AX88179	2	/* ASIX gigabit (FreeBSD's if_axge) */
+
+/* The chip, as the loader identified it (for the log) */
 #define RTLNET_CHIP_8152	1
 #define RTLNET_CHIP_8153	2
 #define RTLNET_CHIP_8153B	3
+#define RTLNET_CHIP_AX88178A	0x21
+#define RTLNET_CHIP_AX88179	0x22
+#define RTLNET_CHIP_AX88179A	0x23
 
 typedef struct {
 	unsigned int magic;		/* RTLNET_HANDOFF_MAGIC: an adapter is ready */
@@ -55,11 +64,11 @@ typedef struct {
 	unsigned char ep_in, ep_out;	/* bulk endpoints */
 	unsigned short ep_out_mps;	/* bulk OUT max packet size */
 	unsigned int chip;		/* RTLNET_CHIP_* */
-	unsigned short chip_version;	/* PLA_TCR1 version bits (0x4c10, 0x5c20, ...) */
+	unsigned short chip_version;	/* Realtek: PLA_TCR1's version bits; ASIX: bcdDevice */
 	unsigned short rx_bufsz;	/* bytes per bulk IN read (the chip's aggregate) */
 	unsigned char mac[6];
 	unsigned char full_speed;	/* 1: USB 1.1 */
-	unsigned char pad;
+	unsigned char driver;		/* RTLNET_DRIVER_* */
 	unsigned int code_size;		/* bytes copied to RTLNET_CODE_PPC */
 	unsigned int code_sum;		/* their sum of words, checked by the kernel */
 	char note[64];			/* what the loader saw (for the kernel's log) */
