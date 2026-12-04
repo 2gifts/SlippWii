@@ -1,6 +1,8 @@
 #ifndef _NET_H_
 #define _NET_H_
 
+#include "ipc.h"
+
 #define INADDR_ANY	0
 
 #define IPPROTO_IP	0
@@ -157,5 +159,14 @@ s32 connect(s32 fd, s32 socket, struct sockaddr *name);
 s32 recvfrom(s32 fd, s32 socket, void *mem, s32 len, u32 flags);
 s32 setsockopt(s32 fd, s32 socket, u32 level, u32 optname, void *optval, u32 optlen);
 s32 poll(s32 fd, struct pollsd *sds, s32 nsds, s32 timeout);
+
+/* Realtek USB LAN (common/include/RtlNet.h): 1 when the loader handed over a
+ * Realtek adapter and the kernel's network code for it. top_fd is then
+ * RTLNET_TOP_FD, and the requests to it are answered by kernel/rtlnet. */
+int rtlnet_present(void);
+/* IOS_Ioctl / IOS_Ioctlv for /dev/net/ip/top requests: to kernel/rtlnet
+ * when fd is RTLNET_TOP_FD, to IOS otherwise. */
+s32 NetIoctl(s32 fd, u32 cmd, void *in, u32 in_len, void *out, u32 out_len);
+s32 NetIoctlv(s32 fd, u32 cmd, u32 in_cnt, u32 io_cnt, ioctlv *vec);
 
 #endif
