@@ -136,7 +136,7 @@ Memory: the kernel's code region had 2 KB left, so `kernel/rtlnet` is linked int
 own (`kernel.ld`, `.rtlnet`, 64 KB at `0x12B70000`, between the disc cache's top and the Triforce DIMM
 region; nothing else uses it), built as Thumb at `-Os`, and kept out of `kernel.bin`: the Makefile
 writes it to `loader/data/rtlnet_code.bin`, which the loader embeds. With all four entries it is
-44.6 KB (45,664 bytes), leaving 19.4 KB for more drivers. The hooks in the main kernel are small:
+44.7 KB (45,728 bytes), leaving 19.3 KB for more drivers. The hooks in the main kernel are small:
 with them its code region keeps 3,436 bytes free (`net.o` is built at `-Os` to make that room;
 devkitARM r66).
 
@@ -181,7 +181,8 @@ a thread of their own (0x48). Every lwIP call is made with one lock held; a sock
   padding for every frame length from 60 to 1536, and its link-up programming in Linux's order at
   each speed, duplex and USB speed (its gigabit registers never read); the RTL8156's link (2.5G and
   1000, the registers written, a USB error then a retry).
-- `tools/rtlnet_tests/kernel/run.sh` (root, a TAP device): `kernel/rtlnet`, lwIP and SlippWii's own
+- `tools/rtlnet_tests/kernel/run.sh` (root, a TAP device; lwIP's own asserts are on in this build,
+  `RTLK_LWIP_ASSERTS`, and any that fails fails the run): `kernel/rtlnet`, lwIP and SlippWii's own
   `net.c`, `so_socket.c` and `so_tcp.c`, built for big-endian PowerPC and run under qemu-ppc against
   a simulated adapter, with Linux and dnsmasq on the other side; once with each driver's framing:
   DHCP, DNS, a 70 KB TCP echo (`so_tcp`), 200 datagrams through `so_socket` with none lost, 50

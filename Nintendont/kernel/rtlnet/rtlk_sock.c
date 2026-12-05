@@ -89,6 +89,7 @@ static SoMutex dns_lock;
 static SoEvent dns_event;
 static volatile int dns_done;
 static ip_addr_t dns_result;
+static u32 dns_seq;	/* the request dns_found's answer is for (one that timed out may answer later) */
 
 static Slot *slot_of(s32 sock)
 {
@@ -266,7 +267,14 @@ static void slot_free(Slot *s)
 			if (slot_of(s->accepted[i]))
 				slot_free(slot_of(s->accepted[i]));
 		s->n_accepted = 0;
-		if (s->pcb.tcp) {
+		if (s->pcb.tcp && s->state == S_LISTENING) {
+			/* A listening pcb is lwIP's smaller tcp_pcb_listen: it has no
+			 * recv/sent/err fields to clear (with asserts off, tcp_recv()
+			 * & co. would write past its end), and tcp_close() frees it. */
+			tcp_arg(s->pcb.tcp, NULL);
+			tcp_accept(s->pcb.tcp, NULL);
+			tcp_close(s->pcb.tcp);
+		} else if (s->pcb.tcp) {
 			tcp_arg(s->pcb.tcp, NULL);
 			tcp_recv(s->pcb.tcp, NULL);
 			tcp_sent(s->pcb.tcp, NULL);
@@ -533,7 +541,8 @@ static s32 do_poll(struct pollsd *sds, u32 n, s32 timeout_ms)
 static void dns_found(const char *name, const ip_addr_t *addr, void *arg)
 {
 	(void)name;
-	(void)arg;
+	if ((u32)(unsigned long)arg != dns_seq)
+		return;	/* an earlier request's, which has given up */
 	if (addr)
 		dns_result = *addr;
 	else
@@ -554,17 +563,20 @@ static s32 do_gethostbyname(const char *name, u32 name_len, u8 *out, u32 out_len
 	memcpy(host, name, name_len);
 	host[name_len] = 0;
 	so_mutex_lock(&dns_lock);
+	rtlk_lock();
 	dns_done = 0;
 	ip_addr_set_zero(&dns_result);
-	rtlk_lock();
-	e = dns_gethostbyname(host, &dns_result, dns_found, NULL);
+	e = dns_gethostbyname(host, &dns_result, dns_found, (void *)(unsigned long)++dns_seq);
 	rtlk_unlock();
 	if (e == ERR_INPROGRESS) {
 		for (start = so_time_ms(); !dns_done && so_time_ms() - start < DNS_MS; )
 			so_event_wait(&dns_event, BLOCK_STEP_US);
 		e = dns_done ? ERR_OK : ERR_TIMEOUT;
 	}
+	rtlk_lock();
 	ip = ip4_addr_get_u32(ip_2_ip4(&dns_result));
+	dns_seq++;	/* (a late answer to this request is ignored) */
+	rtlk_unlock();
 	so_mutex_unlock(&dns_lock);
 	if (e != ERR_OK || !ip)
 		return -1;
@@ -656,7 +668,8 @@ s32 rtlk_ioctl(u32 cmd, void *in, u32 in_len, void *out, u32 out_len)
 		const struct setsockopt_params *sp = (const struct setsockopt_params *)in;
 		s = slot_of((s32)sp->socket);
 		r = s ? 0 : E_BADF;
-		if (s && s->type == T_TCP && s->pcb.tcp && sp->level == IPPROTO_TCP && sp->optname == TCP_NODELAY)
+		/* (not on a listening pcb: it has no flags field) */
+		if (s && s->type == T_TCP && s->pcb.tcp && s->state != S_LISTENING && sp->level == IPPROTO_TCP && sp->optname == TCP_NODELAY)
 			tcp_nagle_disable(s->pcb.tcp);
 		break;
 	}

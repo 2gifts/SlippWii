@@ -35,7 +35,9 @@
 #define LWIP_NETIF_STATUS_CALLBACK  0
 #define LWIP_NETIF_LINK_CALLBACK    0
 #define LWIP_STATS                  0
+#ifndef RTLK_LWIP_ASSERTS	/* (the host tests turn lwIP's asserts on) */
 #define LWIP_NOASSERT               1
+#endif
 #define LWIP_DEBUG                  0
 #define DNS_MAX_SERVERS             2
 

@@ -76,3 +76,11 @@ void mdelay(int ms) { usleep(ms * 1000); }
 /* kernel.ld's stack symbols (the host's threads have stacks of their own) */
 char __slippi_online_done_stack_addr, __slippi_online_done_stack_size;
 char __slippi_online_rx_stack_addr, __slippi_online_rx_stack_size;
+
+/* lwIP's asserts, on in these tests (RTLK_LWIP_ASSERTS) */
+void rtlk_assert_failed(const char *what, const char *file, int line)
+{
+	printf("FAIL: lwIP assert \"%s\" (%s:%d)\n", what, file, line);
+	fflush(stdout);
+	_exit(1);
+}

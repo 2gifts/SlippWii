@@ -1,7 +1,8 @@
 /* common/include/RtlNet.h
  * USB LAN adapters that IOS can't drive (the name is from the first driver,
- * Realtek's): Realtek RTL8152 / RTL8153 / RTL8153B and ASIX AX88178A /
- * AX88179 / AX88179A.
+ * Realtek's): Realtek RTL8152 / RTL8153 / RTL8153B / RTL8156(B) (and the
+ * CoreChips SR9900, an RTL8152 workalike), ASIX AX88178A / AX88179 /
+ * AX88179A/B and AX88772D/E.
  *
  * IOS's own network stack only drives the ASIX AX88772. For one of these:
  *   1. The loader (loader/source/rtlnet/) finds the adapter after the IOS

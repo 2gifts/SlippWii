@@ -45,7 +45,7 @@ cp "$HERE/shim/string.h" "$OUT/src/string.h"
 cp -r "$K/../common" "$OUT/common"
 S="$OUT/src"
 CC=powerpc-linux-gnu-gcc
-FLAGS="-std=gnu99 -O1 -g -w $EXTRA -I$HERE/shim -I$S -iquote $S/rtlnet -I$S/rtlnet/lwip/include -I$S/slippi_online"
+FLAGS="-std=gnu99 -O1 -g -w -DRTLK_LWIP_ASSERTS $EXTRA -I$HERE/shim -I$S -iquote $S/rtlnet -I$S/rtlnet/lwip/include -I$S/slippi_online"
 $CC $FLAGS $RENAME -c "$HERE/test_main.c" -o "$OUT/test_main.o"
 $CC $FLAGS $RENAME -c "$HERE/mocks.c" -o "$OUT/mocks.o"
 $CC $FLAGS $RENAME -c "$HERE/hostplat.c" -o "$OUT/hostplat.o"
