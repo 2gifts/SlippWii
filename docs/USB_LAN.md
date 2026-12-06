@@ -6,11 +6,16 @@ adapters are built on. The loader detects which one is plugged in and picks its 
 
 | Driver | Chips | Adapters (USB IDs) | On a Wii |
 |---|---|---|---|
-| Realtek (FreeBSD's `if_ure`) | RTL8152 (and its version 0x4800), RTL8153, RTL8153B | Realtek's own and those built on them (TP-Link UE300 and UE200, Cable Matters 202013, Lenovo, Microsoft Surface, Samsung, NVIDIA, D-Link DUB-E1312, Linksys USB3GIGV1, Elecom): `rtl_ids[]` in `loader/source/rtlnet/rtl815x_core.inc` | Played online at 100 Mbps, no disconnects. Two gigabit adapters received only part of the traffic (DHCP worked, matchmaking mostly didn't) until the reads were cut to 16 KB (below): **retest** |
+| Realtek (FreeBSD's `if_ure`) | RTL8152 (and its version 0x4800), RTL8153, RTL8153B | Realtek's own and those built on them (TP-Link UE300 and UE200, Cable Matters 202013, Lenovo, Microsoft Surface, Samsung, NVIDIA, D-Link DUB-E1312, Linksys USB3GIGV1, Elecom): `rtl_ids[]` in `loader/source/rtlnet/rtl815x_core.inc` | Played online (an RTL8152, 100 Mbps), no disconnects |
 | Realtek, 2.5 GbE | RTL8156, RTL8156B | `0bda:8156` (most USB-A 2.5G adapters: Cable Matters 202485, Sabrent, RIITOP; USB-C ones too) | **Not yet**: simulation only |
 | Realtek, as an RTL8152 | CoreChips SR9900 | `0fe6:9900` (cheap no-name 10/100 dongles); one that shows up as its driver CD (`0fe6:9910`) is switched to its network mode first | **Not yet**: simulation only |
 | ASIX (FreeBSD's `if_axge`) | AX88178A, AX88179, AX88179A/B | ASIX's own and those built on them (Amazon Basics, TP-Link UE306, UGREEN 20256, Plugable USB3-E1000, Belkin B2B128, D-Link DUB-1312, Lenovo, Sitecom LN-032, Samsung, Toshiba, Cypress GX3, MCT, Allied Telesis AT-UMC200/2000): `ax_ids[]` in `loader/source/rtlnet/ax88179.c` | **Not yet**: simulation only |
 | ASIX, native mode (Linux's AX88179A-family driver) | AX88772D, AX88772E | `0b95:1790` with bcdDevice 3.00 (UGREEN's 10/100 adapter, sold "not for Wii") | **Not yet**: simulation only |
+
+Two gigabit adapters (their chips weren't recorded: each is a Realtek RTL8153/8153B or an ASIX
+AX88179/179A/B, the only gigabit chips the loader takes) also play online on a Wii, since the
+reads were cut to 16 KB ("16 KB reads", below); before, they passed DHCP but lost most of what they
+received.
 
 An adapter IOS drives (the AX88772/AX88772B, `0b95:7720` / `0b95:772b`: Plugable USB2-E100, the
 older UGREEN and Nintendo 10/100 adapters) is in no table and stays IOS's. Without one of these adapters, nothing changes: the paths below never run. (The code keeps
@@ -53,14 +58,15 @@ length, first 24 and last 16 bytes).
 
 Every bulk-IN read is 16 KB at most (`RTLK_RX_XFER_MAX` in `kernel/rtlnet/lwipopts.h`,
 `RTL_RX_XFER_MAX` in the loader's Realtek code), and every chip's RX aggregation is set to fit it.
-FreeBSD and Linux read 20 to 48 KB at a time; on the Wii, with two gigabit adapters (32 KB reads),
-nearly every received transfer had an error while an RTL8152 (16 KB reads, as FreeBSD sets) worked:
-the Realtek one delivered about one aggregate per read and lost the rest (DHCP worked, the TLS
-handshake to matchmaking took 10 to 15 s or failed, DNS answers went missing), and the ASIX one got
-no DHCP answer at all. What fits all of it (not yet confirmed on a Wii): IOS's `/dev/usb/ven` doesn't end a read over 16 KB at
-the device's short packet (as Linux's usbfs once split such reads into 16 KB parts), so the next
-transfer lands 16 KB into the buffer and is lost with the read; an ASIX aggregate, whose header is
-its last 4 bytes, then never parses. SlippWii's own USB storage code never reads more than 16 KB
+FreeBSD and Linux read 20 to 48 KB at a time. On the Wii, with two gigabit adapters (32 KB reads),
+nearly every received transfer had an error, while an RTL8152 (16 KB reads, as FreeBSD sets) worked:
+one adapter got a DHCP address but lost most of the rest (the TLS handshake to matchmaking took 10
+to 15 s or failed, DNS answers went missing), the other got no DHCP answer at all. The explanation
+that fits both: IOS's `/dev/usb/ven` doesn't end a read over 16 KB at the device's short packet (as
+Linux's usbfs once split such reads into 16 KB parts), so the next transfer lands 16 KB into the
+buffer and is lost with the read. A Realtek aggregate (a header before each frame) still gives its
+first frames; an ASIX aggregate (its header is its last 4 bytes) gives nothing. With 16 KB reads
+both adapters play online. SlippWii's own USB storage code never reads more than 16 KB
 either. What it costs: more reads per second at gigabit rates, which Slippi's few hundred packets a
 second don't come near. The test mocks fail any read over 16 KB.
 
@@ -247,8 +253,9 @@ Two small changes would make this obvious to the next player it happens to (not 
 
 ## Not handled yet
 
-- The ASIX driver, the AX88772D/E, the RTL8156(B) and the SR9900 on a Wii: someone with each needs
-  to play a few games with Diagnostic Log on.
+- Which chips the two working gigabit adapters have (the kernel's log now names it), and the
+  AX88772D/E, the RTL8156(B) and the SR9900 on a Wii: someone with each needs to play a few games
+  with Diagnostic Log on.
 - The AX88279 (2.5G, bcdDevice 4.00) is taken as an AX88179A, as FreeBSD does; untested anywhere.
   The RTL8156B's version 0x7420, the RTL8153C (0x6400) and the RTL8157/8159 aren't supported (no
   FreeBSD support to port).
