@@ -45,6 +45,13 @@
  * buffer (rtlk.c puts that first); the pools come out of the heap too, so
  * nothing big sits in the 64 KB code region. */
 #define RTLK_RX_BUFFER_SIZE         0x8000
+/* The biggest bulk IN read. With 32 KB reads two gigabit adapters lost most
+ * of what they received, while 16 KB reads (an RTL8152's) work: IOS's
+ * /dev/usb/ven looks to not end a read over 16 KB at the device's short
+ * packet, so the next transfer is lost with it (docs/USB_LAN.md). The
+ * loader sets every chip's aggregates to fit 16 KB, the most the USB
+ * storage code reads too. */
+#define RTLK_RX_XFER_MAX            0x4000
 #define MEM_ALIGNMENT               4
 #define LWIP_RAM_HEAP_POINTER       ((void *)(RTLNET_HEAP_ARM + RTLK_RX_BUFFER_SIZE))
 #define MEM_SIZE                    (RTLNET_HEAP_SIZE - RTLK_RX_BUFFER_SIZE - 0x400)

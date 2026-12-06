@@ -74,7 +74,7 @@ static void fake_loader(void)
 		h->pid = 0x1790;
 		h->chip = RTLNET_CHIP_AX88772D;
 		h->chip_version = 0x0300;
-		h->rx_bufsz = 0x8000;
+		h->rx_bufsz = 0x4000;
 		strcpy(h->note, "AX88772D/E set up, 0 register errors");
 	} else if (r8156) {
 		h->driver = RTLNET_DRIVER_RTL8156;
@@ -82,7 +82,7 @@ static void fake_loader(void)
 		h->pid = 0x8156;
 		h->chip = RTLNET_CHIP_8156B;
 		h->chip_version = 0x7410;
-		h->rx_bufsz = 0x8000;
+		h->rx_bufsz = 0x8000;	/* (more than the kernel reads: it must read 16 KB) */
 		strcpy(h->note, "RTL8156B set up, 0 register errors");
 	} else if (ax) {
 		h->driver = RTLNET_DRIVER_AX88179;
@@ -90,7 +90,7 @@ static void fake_loader(void)
 		h->pid = 0x1790;
 		h->chip = RTLNET_CHIP_AX88179;
 		h->chip_version = 0x0100;
-		h->rx_bufsz = 0x8000;
+		h->rx_bufsz = 0x4000;
 		strcpy(h->note, "AX88179 set up, 0 register errors");
 	} else {
 		h->driver = bad ? 9 : RTLNET_DRIVER_RTL815X;
@@ -200,7 +200,7 @@ int main(void)
 	if (!ip)
 		return 1;
 	if (ax) {
-		static const u8 b100[5] = { 7, 0xae, 0x07, 0x18, 0xff };
+		static const u8 b100[5] = { 7, 0xae, 0x07, 0x0c, 0xff };
 		CHECK(mock_ax_msr == (0x0100 | 0x0200 | 0x0002 | 0x0030) && !memcmp((const void *)mock_ax_bulk, b100, 5) && mock_ax_programs == 1,
 		      "ASIX: medium %04x for 100 Mbps full duplex with pause, its RX aggregation, programmed once (%u)", mock_ax_msr, mock_ax_programs);
 	}
@@ -367,7 +367,7 @@ int main(void)
 		CHECK(ip && r == 0, "with an address again (%u.%u.%u.%u) and a working connection (%d)", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, r);
 		so_tcp_close();
 		if (ax) {
-			static const u8 b1000hs[5] = { 7, 0x20, 0x03, 0x16, 0xff };
+			static const u8 b1000hs[5] = { 7, 0x20, 0x03, 0x0c, 0xff };
 			CHECK(mock_ax_msr == (0x0100 | 0x0001 | 0x0008 | 0x0002 | 0x0030) && !memcmp((const void *)mock_ax_bulk, b1000hs, 5) && mock_ax_programs == 2,
 			      "ASIX: reprogrammed for the new link, 1000 Mbps on USB 2 (medium %04x, %u times)", mock_ax_msr, mock_ax_programs);
 		}

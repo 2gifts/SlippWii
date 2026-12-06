@@ -87,12 +87,17 @@
 
 #define ETHER_HDR_LEN       14
 
-/* if_axge's axge_bulk_size: ctrl, timer (low, high), size, inter-frame gap */
+/* if_axge's axge_bulk_size: ctrl, timer (low, high), size, inter-frame gap;
+ * with the size capped at AX_AGG_SIZE_MAX. An aggregate is at most (size + 2)
+ * KB (Linux's driver reads 1024 * (size + 2) bytes); if_axge's sizes (up to
+ * 0x18, 26 KB) don't fit the 16 KB reads the Wii can make (rtlk.c,
+ * RTLK_RX_XFER_MAX), 0x0c (14 KB) does with room to spare. */
+#define AX_AGG_SIZE_MAX     0x0c
 static const u8 bulk_size[4][5] = {
-	{ 7, 0x4f, 0x00, 0x12, 0xff },	/* 1000 Mbps on USB 3 */
-	{ 7, 0x20, 0x03, 0x16, 0xff },	/* 1000 Mbps on USB 2 */
-	{ 7, 0xae, 0x07, 0x18, 0xff },	/* 100 Mbps on USB 2 or 3 */
-	{ 7, 0xcc, 0x4c, 0x18, 0x08 },	/* 10 Mbps, or USB 1.1 */
+	{ 7, 0x4f, 0x00, AX_AGG_SIZE_MAX, 0xff },	/* 1000 Mbps on USB 3 (if_axge: 0x12) */
+	{ 7, 0x20, 0x03, AX_AGG_SIZE_MAX, 0xff },	/* 1000 Mbps on USB 2 (0x16) */
+	{ 7, 0xae, 0x07, AX_AGG_SIZE_MAX, 0xff },	/* 100 Mbps on USB 2 or 3 (0x18) */
+	{ 7, 0xcc, 0x4c, AX_AGG_SIZE_MAX, 0x08 },	/* 10 Mbps, or USB 1.1 (0x18) */
 };
 
 static struct {

@@ -1044,7 +1044,7 @@ static int alloc_buffers(void)
 {
 	if (!s_ctl) s_ctl = memalign(32, 64);
 	if (!s_tx)  s_tx  = memalign(32, ROUNDUP(TXPKT_HDR_LEN + RTL_MAX_FRAME + 4, 32));
-	if (!s_rx)  s_rx  = memalign(32, URE_8153_RX_BUFSZ);
+	if (!s_rx)  s_rx  = memalign(32, RTL_RX_XFER_MAX);
 #ifndef RTL_NO_THREAD
 	if (!s_q)   s_q   = memalign(32, RX_QUEUE_SLOTS * RTL_MAX_FRAME);
 	if (!s_rx_stack) s_rx_stack = memalign(32, RX_THREAD_STACK);
@@ -1090,8 +1090,11 @@ static int open_tail(void)
 		goto err;
 	}
 
-	/* (32 KB for an RTL8156 too: rtl_configure sizes its aggregates to it) */
-	s_rx_bufsz = (s_flags & URE_FLAG_8152) ? URE_8152_RX_BUFSZ : URE_8153_RX_BUFSZ;
+	/* 16 KB for every chip (if_ure reads 32 KB from an RTL8153 and 48 KB from
+	 * an RTL8156): reads over 16 KB lose data on the Wii (lwipopts.h), so
+	 * rtl_configure sizes the aggregates of the chips that make them bigger
+	 * (RTL8153, RTL8153B, RTL8156) to fit 16 KB. */
+	s_rx_bufsz = RTL_RX_XFER_MAX;
 
 	if (s_flags & URE_FLAG_8152)
 		ure_rtl8152_init();
@@ -1210,21 +1213,21 @@ int rtl_configure(void)
 	if (s_flags & URE_FLAG_8153) {
 		reg = (s_full_speed ? URE_COALESCE_SLOW : URE_COALESCE_HIGH) / 8;
 		ure_write_2(URE_USB_RX_EARLY_AGG, URE_MCU_TYPE_USB, reg);
-		reg = URE_8153_RX_BUFSZ - (URE_FRAMELEN(ETHER_MTU) + RXPKT_HDR_LEN + URE_RXPKT_ALIGN);
+		reg = s_rx_bufsz - (URE_FRAMELEN(ETHER_MTU) + RXPKT_HDR_LEN + URE_RXPKT_ALIGN);
 		ure_write_2(URE_USB_RX_EARLY_SIZE, URE_MCU_TYPE_USB, reg / 4);
 	} else if (s_flags & URE_FLAG_8153B) {
 		ure_write_2(URE_USB_RX_EARLY_AGG, URE_MCU_TYPE_USB, 158);
 		ure_write_2(URE_USB_RX_EXTRA_AGG_TMR, URE_MCU_TYPE_USB, 1875);
-		reg = URE_8153_RX_BUFSZ - (URE_FRAMELEN(ETHER_MTU) + RXPKT_HDR_LEN + URE_RXPKT_ALIGN);
+		reg = s_rx_bufsz - (URE_FRAMELEN(ETHER_MTU) + RXPKT_HDR_LEN + URE_RXPKT_ALIGN);
 		ure_write_2(URE_USB_RX_EARLY_SIZE, URE_MCU_TYPE_USB, reg / 8);
 		ure_write_1(URE_USB_UPT_RXDMA_OWN, URE_MCU_TYPE_USB, URE_OWN_UPDATE | URE_OWN_CLEAR);
 	} else if (s_flags & (URE_FLAG_8156 | URE_FLAG_8156B)) {
 		/* if_ure sizes this for a 48 KB transfer; the size here is the
-		 * buffer the reads use (32 KB, as for the RTL8153), so that no
-		 * aggregate can be bigger than it. */
+		 * buffer the reads use (16 KB, open_tail), so that no aggregate
+		 * can be bigger than it. */
 		ure_write_2(URE_USB_RX_EARLY_AGG, URE_MCU_TYPE_USB, 80);
 		ure_write_2(URE_USB_RX_EXTRA_AGG_TMR, URE_MCU_TYPE_USB, 1875);
-		reg = URE_8153_RX_BUFSZ - (URE_FRAMELEN(ETHER_MTU) + RXPKT_HDR_LEN + URE_RXPKT_ALIGN);
+		reg = s_rx_bufsz - (URE_FRAMELEN(ETHER_MTU) + RXPKT_HDR_LEN + URE_RXPKT_ALIGN);
 		ure_write_2(URE_USB_RX_EARLY_SIZE, URE_MCU_TYPE_USB, reg / 8);
 		ure_write_1(URE_USB_UPT_RXDMA_OWN, URE_MCU_TYPE_USB, URE_OWN_UPDATE | URE_OWN_CLEAR);
 	}

@@ -460,6 +460,9 @@
 #define	URE_TX_BUFSZ		16384
 #define	URE_8152_RX_BUFSZ	(16 * 1024)
 #define	URE_8153_RX_BUFSZ	(32 * 1024)
+/* The biggest bulk IN read on the Wii (reads over 16 KB lose data there:
+ * kernel/rtlnet/lwipopts.h): every chip's reads are this size. */
+#define	RTL_RX_XFER_MAX		(16 * 1024)
 #define	URE_8156_RX_BUFSZ	(48 * 1024)
 #define	URE_FLAG_LINK		0x0001
 #define	URE_FLAG_8152		0x0100	/* RTL8152 */

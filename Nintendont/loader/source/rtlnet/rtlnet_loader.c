@@ -128,10 +128,11 @@ static int ax_setup(s32 device_id, u16 vid, u16 pid, RtlNetHandoff *h)
 	h->chip = d.chip == AX_CHIP_178A ? RTLNET_CHIP_AX88178A : d.chip == AX_CHIP_179A ? RTLNET_CHIP_AX88179A :
 	          d.chip == AX_CHIP_772D ? RTLNET_CHIP_AX88772D : RTLNET_CHIP_AX88179;
 	h->chip_version = d.bcd_device;
-	/* The biggest aggregate the kernel sets (26 KB at 100 Mbps, if_axge's
-	 * axge_bulk_size; 24 KB for the AX88772D, Linux's rx_urb_size) fits:
-	 * the kernel's buffer is 32 KB. */
-	h->rx_bufsz = 0x8000;
+	/* 16 KB, the biggest read IOS gets right (kernel/rtlnet/lwipopts.h):
+	 * the kernel sets the aggregates to fit it (14 KB at most on an
+	 * AX88179; on an AX88772D Linux's size 0x06, in 2 KB units by its
+	 * AX88179A table, about 14 KB too: drv_ax88179.c). */
+	h->rx_bufsz = 0x4000;
 	memcpy(h->mac, d.mac, 6);
 	h->full_speed = (u8)d.full_speed;
 	snprintf(h->note, sizeof(h->note), "%s set up, %u register errors", ax_chip_name(), (unsigned)ax_ctrl_errors());

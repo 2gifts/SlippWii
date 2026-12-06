@@ -76,6 +76,14 @@ static struct {
 	s32 last_error;
 } st;
 
+/* The first transfer the driver found an error in, for the log: its length
+ * and its first and last bytes (the timer thread logs it once). */
+static struct {
+	volatile int state;	/* 0 none yet, 1 to log, 2 logged */
+	u32 len;
+	u8 head[24], tail[16];
+} bad;
+
 void rtlk_lock(void) { so_mutex_lock(&lock); }
 void rtlk_unlock(void) { so_mutex_unlock(&lock); }
 struct netif *rtlk_netif(void) { return &netif; }
@@ -150,9 +158,19 @@ static u32 rx_thread(void *unused)
 		}
 		st.rx_transfers++;
 		if (r > 0) {
+			u32 errors = st.rx_errors;
 			rtlk_lock();
 			drv->rx(rx_buf, r);
 			rtlk_unlock();
+			if (st.rx_errors != errors && !bad.state) {
+				bad.len = (u32)r;
+				memset(bad.head, 0, sizeof(bad.head));
+				memset(bad.tail, 0, sizeof(bad.tail));
+				memcpy(bad.head, rx_buf, r < (s32)sizeof(bad.head) ? (u32)r : sizeof(bad.head));
+				if (r >= (s32)sizeof(bad.tail))
+					memcpy(bad.tail, rx_buf + r - sizeof(bad.tail), sizeof(bad.tail));
+				bad.state = 1;
+			}
 		}
 	}
 	return 0;
@@ -225,6 +243,7 @@ static void log_address(void)
 
 static u32 timer_thread(void *unused)
 {
+	const RtlNetHandoff *h = (const RtlNetHandoff *)RTLNET_HANDOFF_ARM;
 	u32 last_link = 0, last_stats = 0;	/* 0: not yet */
 	(void)unused;
 	for (;;) {
@@ -239,7 +258,8 @@ static u32 timer_thread(void *unused)
 				link_fdx = fdx;
 				netif_set_link_up(&netif);
 				dhcp_start(&netif);
-				so_log("rtlnet: link up, %d Mbps %s duplex", speed, fdx ? "full" : "half");
+				so_log("rtlnet: link up, %d Mbps %s duplex (%s, %04x:%04x chip %u, version %04x)", speed,
+				       fdx ? "full" : "half", drv->name, h->vid, h->pid, h->chip, h->chip_version);
 			} else if (up == 0 && link_up) {
 				link_up = 0;
 				netif_set_link_down(&netif);
@@ -250,13 +270,23 @@ static u32 timer_thread(void *unused)
 		}
 		/* (the first time a few seconds in: the log file opens after rtlk_start) */
 		if (now - last_stats >= (last_stats ? 60000u : 5000u)) {
-			const RtlNetHandoff *h = (const RtlNetHandoff *)RTLNET_HANDOFF_ARM;
 			if (!last_stats)
-				so_log("rtlnet: %s, %04x:%04x chip %u (version %04x), link %s, %d Mbps; loader: %.63s",
-				       drv->name, h->vid, h->pid, h->chip, h->chip_version, link_up ? "up" : "down", link_speed, h->note);
+				so_log("rtlnet: loader: %.63s", h->note);
 			last_stats = now;
 			so_log("rtlnet: rx %u frames in %u transfers (dropped %u, errors %u), tx %u (errors %u), last USB error %d",
 			       st.rx_frames, st.rx_transfers, st.rx_dropped, st.rx_errors, st.tx_frames, st.tx_errors, (int)st.last_error);
+			/* (with every count, so that a report says which adapter it was) */
+			so_log("rtlnet: %s, %04x:%04x chip %u (version %04x), %u-byte reads, link %s %d Mbps",
+			       drv->name, h->vid, h->pid, h->chip, h->chip_version, dev.rx_bufsz, link_up ? "up" : "down", link_speed);
+		}
+		if (bad.state == 1) {
+			const u8 *a = bad.head, *t = bad.tail;
+			bad.state = 2;
+			so_log("rtlnet: first bad transfer, %u bytes: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x "
+			       "%02x%02x%02x%02x %02x%02x%02x%02x ... %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
+			       bad.len, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11],
+			       a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23],
+			       t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12], t[13], t[14], t[15]);
 		}
 		rtlk_lock();
 		sys_check_timeouts();
@@ -289,7 +319,7 @@ int rtlk_start(void)
 	dev.ep_in = h->ep_in;
 	dev.ep_out = h->ep_out;
 	dev.ep_out_mps = h->ep_out_mps ? h->ep_out_mps : 512;
-	dev.rx_bufsz = h->rx_bufsz && h->rx_bufsz <= RTLK_RX_BUFFER_SIZE ? h->rx_bufsz : 0x4000;
+	dev.rx_bufsz = h->rx_bufsz && h->rx_bufsz <= RTLK_RX_XFER_MAX ? h->rx_bufsz : RTLK_RX_XFER_MAX;
 	memcpy(dev.mac, h->mac, 6);
 	so_log("rtlnet: %s, %04x:%04x, chip %u (version %04x), device %08x, endpoints %02x/%02x, loader: %.63s",
 	       drv->name, h->vid, h->pid, h->chip, h->chip_version, (u32)h->device_id, h->ep_in, h->ep_out, h->note);

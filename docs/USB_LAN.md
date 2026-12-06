@@ -6,7 +6,7 @@ adapters are built on. The loader detects which one is plugged in and picks its 
 
 | Driver | Chips | Adapters (USB IDs) | On a Wii |
 |---|---|---|---|
-| Realtek (FreeBSD's `if_ure`) | RTL8152 (and its version 0x4800), RTL8153, RTL8153B | Realtek's own and those built on them (TP-Link UE300 and UE200, Cable Matters 202013, Lenovo, Microsoft Surface, Samsung, NVIDIA, D-Link DUB-E1312, Linksys USB3GIGV1, Elecom): `rtl_ids[]` in `loader/source/rtlnet/rtl815x_core.inc` | Played online, no disconnects |
+| Realtek (FreeBSD's `if_ure`) | RTL8152 (and its version 0x4800), RTL8153, RTL8153B | Realtek's own and those built on them (TP-Link UE300 and UE200, Cable Matters 202013, Lenovo, Microsoft Surface, Samsung, NVIDIA, D-Link DUB-E1312, Linksys USB3GIGV1, Elecom): `rtl_ids[]` in `loader/source/rtlnet/rtl815x_core.inc` | Played online at 100 Mbps, no disconnects. Two gigabit adapters received only part of the traffic (DHCP worked, matchmaking mostly didn't) until the reads were cut to 16 KB (below): **retest** |
 | Realtek, 2.5 GbE | RTL8156, RTL8156B | `0bda:8156` (most USB-A 2.5G adapters: Cable Matters 202485, Sabrent, RIITOP; USB-C ones too) | **Not yet**: simulation only |
 | Realtek, as an RTL8152 | CoreChips SR9900 | `0fe6:9900` (cheap no-name 10/100 dongles); one that shows up as its driver CD (`0fe6:9910`) is switched to its network mode first | **Not yet**: simulation only |
 | ASIX (FreeBSD's `if_axge`) | AX88178A, AX88179, AX88179A/B | ASIX's own and those built on them (Amazon Basics, TP-Link UE306, UGREEN 20256, Plugable USB3-E1000, Belkin B2B128, D-Link DUB-1312, Lenovo, Sitecom LN-032, Samsung, Toshiba, Cypress GX3, MCT, Allied Telesis AT-UMC200/2000): `ax_ids[]` in `loader/source/rtlnet/ax88179.c` | **Not yet**: simulation only |
@@ -45,7 +45,24 @@ two cases: the SR9900 switch ran (below), or an adapter that failed to set up ha
 (some chips reset themselves when their configuration is selected, and come back as a new
 device).
 The serial log (`rtlnet:` lines) says which devices were seen and which driver ran; the kernel's
-log (`SD:/slippwii/logs`, Diagnostic Log on) names the driver and the chip.
+log (`SD:/slippwii/logs`, Diagnostic Log on) names the driver and the chip on the link-up line and
+with every minute's counts, and shows the first received transfer a driver found an error in (its
+length, first 24 and last 16 bytes).
+
+### 16 KB reads
+
+Every bulk-IN read is 16 KB at most (`RTLK_RX_XFER_MAX` in `kernel/rtlnet/lwipopts.h`,
+`RTL_RX_XFER_MAX` in the loader's Realtek code), and every chip's RX aggregation is set to fit it.
+FreeBSD and Linux read 20 to 48 KB at a time; on the Wii, with two gigabit adapters (32 KB reads),
+nearly every received transfer had an error while an RTL8152 (16 KB reads, as FreeBSD sets) worked:
+the Realtek one delivered about one aggregate per read and lost the rest (DHCP worked, the TLS
+handshake to matchmaking took 10 to 15 s or failed, DNS answers went missing), and the ASIX one got
+no DHCP answer at all. What fits all of it (not yet confirmed on a Wii): IOS's `/dev/usb/ven` doesn't end a read over 16 KB at
+the device's short packet (as Linux's usbfs once split such reads into 16 KB parts), so the next
+transfer lands 16 KB into the buffer and is lost with the read; an ASIX aggregate, whose header is
+its last 4 bytes, then never parses. SlippWii's own USB storage code never reads more than 16 KB
+either. What it costs: more reads per second at gigabit rates, which Slippi's few hundred packets a
+second don't come near. The test mocks fail any read over 16 KB.
 
 ### The ASIX driver
 
@@ -55,7 +72,7 @@ also the order `tools/rtlnet_tests/loader` checks): power the PHY up and select 
 AX88179's frame layout; read the MAC address; stop receiving; set the address, the pause
 thresholds, no checksum offload, the RX filter (ours, broadcast, all multicast; no `RCR_IPE`, so no
 padding before frames), no wake-up; a default RX aggregation (if_axge's first entry, as Linux's
-driver also sets at reset); the default medium; and the PHY's advertisement (10/100/1000, both
+driver also sets at reset, its size cut to fit 16 KB reads); the default medium; and the PHY's advertisement (10/100/1000, both
 pause bits) with autonegotiation restarted. Different from if_axge: no USB SET_CONFIGURATION before
 the power-up (as Linux's driver), no checksum offload (lwIP checks and makes its own), and the PHY
 programmed directly rather than through FreeBSD's mii layer.
@@ -66,8 +83,10 @@ complete in BMSR; speed, duplex and pause resolved from the advertisements as IE
 aggregation for that speed and the USB speed, as `axge_miibus_statchg` does. Received transfers
 are parsed as `axge_rx_frame` does (frames, then a header per frame, then the count and where the
 headers start; newer firmware's dummy headers skipped; frames with CRC or drop flags counted as
-errors). A frame to send follows an 8-byte header (its length, then 0). The receive buffer is
-32 KB: the largest aggregate the kernel sets is 26 KB (100 Mbps).
+errors). A frame to send follows an 8-byte header (its length, then 0). Every aggregation entry
+has if_axge's timers and gap but a size of 0x0c, at most 14 KB (an aggregate is at most size + 2
+KB: Linux reads `1024 * (size + 2)` bytes), so that an aggregate fits the 16 KB reads (below);
+if_axge's sizes go up to 0x18, 26 KB.
 
 ### The AX88772D/E (native mode)
 
@@ -102,8 +121,8 @@ the transfer would be a whole number of packets.
 
 FreeBSD's `if_ure` drives them with the RTL8153B's steps plus their own (chip versions 0x7020,
 0x7030, 0x7400, 0x7410), and so does this port: the extra writes in the chip's init and reset, the
-flow control and FIFO settings, the RX aggregation (sized to the 32 KB the reads use, not if_ure's
-48 KB), 2.5G added to the advertisement, and, when the link comes up, RX/TX on and
+flow control and FIFO settings, the RX aggregation (sized to the 16 KB the reads use, below, not
+if_ure's 48 KB), 2.5G added to the advertisement, and, when the link comes up, RX/TX on and
 `MAC_PWR_CTRL4` set for 2.5G or not (`ure_link_state`; the kernel's RTL8156 entry does it). One
 step comes from Linux's `r8156_init` instead: a PHY still in its external init gets two bits
 cleared; if_ure means to do the same but its test uses `&` for `&&`, so it never runs there. The
@@ -174,7 +193,7 @@ a thread of their own (0x48). Every lwIP call is made with one lock held; a sock
   0x6010) gets exactly the same USB requests and handoff as there.
 - `tools/rtlnet_tests/kernel/run_drivers.sh` (qemu-ppc, no root): both drivers' kernel halves.
   ASIX receive with older and newer firmware layouts, CRC and drop flags, runts, a count, an offset
-  or a length past the end, a full 26 KB aggregate; the ASIX link at every speed and duplex, with
+  or a length past the end, a 26 KB aggregate (more than the chip now makes); the ASIX link at every speed and duplex, with
   and without pause, on USB 1.1, 2 and 3, a partner without autonegotiation, a USB error then a
   retry; the send headers and padding; Realtek receive. The AX88772D's native receive (bad frames
   skipped; a count, an offset or a length that disagree; a 24 KB aggregate), its send header and

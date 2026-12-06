@@ -236,6 +236,8 @@ s32 USB_ReadBlkMsg(s32 fd, u8 ep, u16 len, void *data)
 	int off = 0, n, first = 1;
 	if (((u32)(size_t)data) & 31) { printf("FAIL: unaligned bulk buffer\n"); exit(1); }
 	if (fd != mock_device_fd || ep != 0x81) { printf("FAIL: bulk IN fd %x ep %02x\n", fd, ep); exit(1); }
+	/* IOS's /dev/usb/ven loses data on reads over 16 KB */
+	if (len > 0x4000) { printf("FAIL: a bulk IN read of %u bytes (over 16 KB)\n", len); exit(1); }
 	if (mode() == C_AX772D)
 		return ax772d_read_blk(out, len);
 	if (is_ax())

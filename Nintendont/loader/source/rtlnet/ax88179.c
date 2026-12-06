@@ -139,9 +139,10 @@
 #define GTCR_ADV_1000THDX	0x0100
 #define GTCR_ADV_1000TFDX	0x0200
 
-/* if_axge's axge_bulk_size[0]: what Linux's driver also sets at reset. The
+/* if_axge's axge_bulk_size[0], what Linux's driver also sets at reset, with
+ * the size 0x0c (14 KB) for the Wii's 16 KB reads instead of 0x12 (20 KB). The
  * kernel replaces it with the one for the link's speed (drv_ax88179.c). */
-static const u8 bulk_default[5] = { 7, 0x4f, 0x00, 0x12, 0xff };
+static const u8 bulk_default[5] = { 7, 0x4f, 0x00, 0x0c, 0xff };
 
 /* ---- USB IDs: FreeBSD's axge_devs, and the adapters Linux's ax88179_178a
  * drives with the same chip core (all in their vendor-class configuration) */

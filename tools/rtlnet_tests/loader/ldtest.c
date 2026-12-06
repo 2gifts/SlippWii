@@ -391,7 +391,7 @@ static const char *ax_expected(int chip179a, int *n)
 	strcat(buf, "W mac 26 0000|W mac 26 2000|W mac 33 03|");
 	if (chip179a) strcat(buf, "W fwmode v0 i1 00|");
 	strcat(buf, "R mac 10 |R mac 22 |W mac 22 0000|W mac 10 MAC|W mac 55 34|W mac 54 52|W mac 35 00|W mac 34 00|"
-	            "W mac 0b 8a01|W mac 24 00|R mac 24 |W mac 2e 074f0012ff|W mac 22 3301|"
+	            "W mac 0b 8a01|W mac 24 00|R mac 24 |W mac 2e 074f000cff|W mac 22 3301|"
 	            "W phy 04 e10d|W phy 09 0003|W phy 00 0012|");
 	*n = 0;
 	{ char *p; for (p = buf; *p; p++) if (*p == '|') (*n)++; }
@@ -436,7 +436,7 @@ static void test_ax(const char *name, u16 pid, u16 bcd, int swapped, int expect_
 	CHECK(H->chip_version == bcd, "chip_version %04x", H->chip_version);
 	CHECK(H->vid == 0x0b95 && H->pid == pid, "ids %04x:%04x", H->vid, H->pid);
 	CHECK(H->device_id == 100 + 1, "device_id %d", H->device_id);
-	CHECK(H->rx_bufsz == 0x8000, "rx_bufsz %u", H->rx_bufsz);
+	CHECK(H->rx_bufsz == 0x4000, "rx_bufsz %u", H->rx_bufsz);
 	CHECK(memcmp(H->mac, mac, 6) == 0, "MAC");
 	CHECK(H->full_speed == 0, "full_speed");
 	CHECK(strstr(H->note, expect_chip == RTLNET_CHIP_AX88179A ? "AX88179A set up, 0 register errors" :
@@ -482,7 +482,12 @@ static void test_rtl(void)
 	CHECK(H->driver == RTLNET_DRIVER_RTL815X, "driver %u", H->driver);
 #endif
 	CHECK(H->chip == RTLNET_CHIP_8153 && H->chip_version == 0x5c20, "chip %u ver %04x", H->chip, H->chip_version);
-	CHECK(H->rx_bufsz == 0x8000, "rx_bufsz %u", H->rx_bufsz);
+	CHECK(H->rx_bufsz == 0x4000, "rx_bufsz %u", H->rx_bufsz);
+#ifndef OLD_LOADER
+	/* aggregates that fit the 16 KB reads (if_ure's sizing, for 16 KB) */
+	CHECK((usbr[0xd42e] | (usbr[0xd42f] << 8)) == (0x4000 - (1500 + 14 + 4 + 4 + 24 + 8)) / 4,
+	      "RX early size %u", usbr[0xd42e] | (usbr[0xd42f] << 8));
+#endif
 	CHECK(H->mac[0] == 0x00 && H->mac[1] == 0xe0 && H->mac[5] == 0x56, "MAC");
 	CHECK(usb_inits == 1 && usb_deinits == 0, "USB init %d deinit %d (USB in use: no deinit)", usb_inits, usb_deinits);
 	if (failures == f0) printf("  ok\n");
@@ -517,7 +522,7 @@ static void test_rtl_more(const char *name, u16 vid, u16 pid, u16 ver, int drv, 
 	CHECK(strstr(H->note, "set up, 0 register errors") != NULL, "note '%s'", H->note);
 	CHECK(H->mac[0] == 0x00 && H->mac[1] == 0xe0 && H->mac[5] == 0x56, "MAC");
 	if (drv == RTLNET_DRIVER_RTL8156) {
-		u16 early = (u16)((0x8000 - (1500 + 14 + 4 + 4 + 24 + 8)) / 8);
+		u16 early = (u16)((0x4000 - (1500 + 14 + 4 + 4 + 24 + 8)) / 8);
 		CHECK(usb16(0xd42c) == 80 && usb16(0xd42e) == early, "RX early agg %u size %u (expected 80, %u)", usb16(0xd42c), usb16(0xd42e), early);
 		CHECK(ocp16(0xa5d4) & 0x0080, "2.5G not advertised (a5d4 = %04x)", ocp16(0xa5d4));
 		CHECK(ocp16(0xa408) == 0x0de1 && ocp16(0xa412) == 0x0300 && ocp16(0xa400) == 0x1200, "PHY %04x %04x %04x", ocp16(0xa408), ocp16(0xa412), ocp16(0xa400));
@@ -567,7 +572,7 @@ static void test_ax772d(const char *name, int bl_fails)
 	check_handoff_common();
 	CHECK(H->driver == RTLNET_DRIVER_AX88179A && H->chip == RTLNET_CHIP_AX88772D && H->chip_version == 0x0300,
 	      "driver %u chip %u version %04x", H->driver, H->chip, H->chip_version);
-	CHECK(H->rx_bufsz == 0x8000 && memcmp(H->mac, mac, 6) == 0, "rx_bufsz %u, MAC", H->rx_bufsz);
+	CHECK(H->rx_bufsz == 0x4000 && memcmp(H->mac, mac, 6) == 0, "rx_bufsz %u, MAC", H->rx_bufsz);
 	CHECK(strstr(H->note, "AX88772D/E set up, 0 register errors") != NULL, "note '%s'", H->note);
 	for (i = 0; i < naxlog; i++) {
 		if (bl_fails && !strncmp(axlog[i], "R bl", 4))
@@ -759,10 +764,10 @@ int main(void)
 	test_ax_cdc();
 	test_ax_nomac();
 	test_all_ids();
-	test_rtl_more("Realtek RTL8156 (0x7020)", 0x0bda, 0x8156, 0x7020, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156, 0x8000);
-	test_rtl_more("Realtek RTL8156 (0x7030)", 0x0bda, 0x8156, 0x7030, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156, 0x8000);
-	test_rtl_more("Realtek RTL8156B (0x7400)", 0x0bda, 0x8156, 0x7400, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156B, 0x8000);
-	test_rtl_more("Realtek RTL8156B (0x7410)", 0x0bda, 0x8156, 0x7410, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156B, 0x8000);
+	test_rtl_more("Realtek RTL8156 (0x7020)", 0x0bda, 0x8156, 0x7020, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156, 0x4000);
+	test_rtl_more("Realtek RTL8156 (0x7030)", 0x0bda, 0x8156, 0x7030, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156, 0x4000);
+	test_rtl_more("Realtek RTL8156B (0x7400)", 0x0bda, 0x8156, 0x7400, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156B, 0x4000);
+	test_rtl_more("Realtek RTL8156B (0x7410)", 0x0bda, 0x8156, 0x7410, RTLNET_DRIVER_RTL8156, RTLNET_CHIP_8156B, 0x4000);
 	test_rtl_more("Realtek RTL8152 version 0x4800", 0x0bda, 0x8152, 0x4800, RTLNET_DRIVER_RTL815X, RTLNET_CHIP_8152, 0x4000);
 	test_rtl_more("CoreChips SR9900 (as an RTL8152B)", 0x0fe6, 0x9900, 0x4c10, RTLNET_DRIVER_RTL815X, RTLNET_CHIP_8152, 0x4000);
 	test_ax772d("ASIX AX88772D/E (bcdDevice 3.00): native mode, Linux's sequence", 0);
