@@ -91,8 +91,12 @@ int ls_drop(int devs, int *dropped)
 
 void *upd_plat_alloc(uint32_t size) { return malloc(size); }
 void upd_plat_free(void *p) { free(p); }
-int upd_plat_connect(const char *host, uint16_t port) { (void)host; (void)port; return -1; }
 int SlippWii_NetworkStart(int (*cancelled)(void)) { (void)cancelled; return 0; }
+int inet_aton(const char *cp, struct in_addr *addr) { (void)cp; (void)addr; return 0; }
+s32 net_socket(u32 domain, u32 type, u32 protocol) { (void)domain; (void)type; (void)protocol; return -1; }
+s32 net_connect(s32 s, struct sockaddr *name, socklen_t namelen) { (void)s; (void)name; (void)namelen; return -1; }
+s32 net_close(s32 s) { (void)s; return 0; }
+struct hostent *net_gethostbyname(const char *addrString) { (void)addrString; return NULL; }
 s32 net_poll(struct pollsd *sds, s32 nsds, s32 timeout) { (void)sds; (void)nsds; (void)timeout; return -1; }
 s32 net_fcntl(s32 s, u32 cmd, u32 flags) { (void)s; (void)cmd; (void)flags; return -1; }
 s32 net_setsockopt(s32 s, u32 level, u32 optname, const void *optval, socklen_t optlen) { (void)s; (void)level; (void)optname; (void)optval; (void)optlen; return -1; }
