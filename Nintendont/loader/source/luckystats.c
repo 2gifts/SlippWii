@@ -49,33 +49,26 @@ static const char *const dev_name[2] = { "sd", "usb" };
  * All the waiting is in the poll: in slices, so Skip works, and given up after LINK_WAIT_MS with nothing
  * (as upd_plat_send did). A blocking send waits for room for all of its bytes, with no limit: one that
  * outgrew the room the poll found could hang on a dropped connection until TCP gave up, minutes later.
- * So a send is capped at the socket's confirmed send low-water mark (at least LINK_SEND, up to
- * LINK_SEND_MAX when IOS accepts a larger SO_SNDLOWAT), and it goes at once. */
+ * So a send is at most LINK_SEND bytes, the room a socket has when its poll says it is writable (BSD's
+ * send low-water mark), and it goes at once.
+ *
+ * Not larger sends through SO_SNDBUF and SO_SNDLOWAT: on a Wii IOS refuses SO_SNDBUF 32768 (-22) and
+ * accepts SO_SNDLOWAT 8192, and with it each 8 KB send took about 146 ms: uploads at 56 kB/s against
+ * 170 at 2048 (measured on a Wii 2026-12-07, against a store on the LAN). */
 #define LINK_SEND 2048
-#define LINK_SEND_MAX 8192
-#define LINK_SNDBUF 32768
 #define LINK_WAIT_MS 20000
 #define LINK_SLICE_MS 100
 #define PAD_POLL_MS 50
 
-static int link_send = LINK_SEND;
-
 int ls_plat_connect(const char *host, uint16_t port)
 {
 	s32 s = upd_plat_connect(host, port), flags;
-	int buf = LINK_SNDBUF, lowat = LINK_SEND_MAX;
 	if (s < 0)
 		return s;
 	/* Clear O_NONBLOCK (4, left set by upd_plat_connect) once per connection instead of on every chunk. */
 	flags = net_fcntl(s, F_GETFL, 0);
 	if (flags >= 0 && (flags & 4))
 		net_fcntl(s, F_SETFL, flags & ~4);
-	/* Ask IOS for a larger send buffer and low-water mark to cut per-chunk IPC round-trips; keep
-	 * LINK_SEND if IOS rejects SO_SNDLOWAT. */
-	link_send = LINK_SEND;
-	net_setsockopt(s, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
-	if (net_setsockopt(s, SOL_SOCKET, SO_SNDLOWAT, &lowat, sizeof(lowat)) == 0)
-		link_send = LINK_SEND_MAX;
 	return s;
 }
 
@@ -109,7 +102,7 @@ int ls_plat_send(int sock, const uint8_t *buf, int len)
 	int res = link_ready(sock, POLLOUT);
 	if (res != 0)
 		return res;
-	return net_send(sock, buf, len > link_send ? link_send : len, 0);
+	return net_send(sock, buf, len > LINK_SEND ? LINK_SEND : len, 0);
 }
 
 int ls_plat_recv(int sock, uint8_t *buf, int len)
