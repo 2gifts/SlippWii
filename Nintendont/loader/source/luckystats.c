@@ -63,8 +63,7 @@ static int link_send = LINK_SEND;
 int ls_plat_connect(const char *host, uint16_t port)
 {
 	s32 s = upd_plat_connect(host, port), flags;
-	int buf = LINK_SNDBUF, lowat = LINK_SEND_MAX, got = 0;
-	socklen_t got_len = sizeof(got);
+	int buf = LINK_SNDBUF, lowat = LINK_SEND_MAX;
 	if (s < 0)
 		return s;
 	/* Clear O_NONBLOCK (4, left set by upd_plat_connect) once per connection instead of on every chunk. */
@@ -72,12 +71,11 @@ int ls_plat_connect(const char *host, uint16_t port)
 	if (flags >= 0 && (flags & 4))
 		net_fcntl(s, F_SETFL, flags & ~4);
 	/* Ask IOS for a larger send buffer and low-water mark to cut per-chunk IPC round-trips; keep
-	 * LINK_SEND unless IOS confirms the higher SO_SNDLOWAT. */
+	 * LINK_SEND if IOS rejects SO_SNDLOWAT. */
 	link_send = LINK_SEND;
 	net_setsockopt(s, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
-	if (net_setsockopt(s, SOL_SOCKET, SO_SNDLOWAT, &lowat, sizeof(lowat)) == 0 &&
-	    net_getsockopt(s, SOL_SOCKET, SO_SNDLOWAT, &got, &got_len) == 0 && got >= LINK_SEND)
-		link_send = got > LINK_SEND_MAX ? LINK_SEND_MAX : got;
+	if (net_setsockopt(s, SOL_SOCKET, SO_SNDLOWAT, &lowat, sizeof(lowat)) == 0)
+		link_send = LINK_SEND_MAX;
 	return s;
 }
 

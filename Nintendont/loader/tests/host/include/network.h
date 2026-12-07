@@ -15,7 +15,6 @@ typedef u32 socklen_t;
 s32 net_poll(struct pollsd *sds, s32 nsds, s32 timeout);
 s32 net_fcntl(s32 s, u32 cmd, u32 flags);
 s32 net_setsockopt(s32 s, u32 level, u32 optname, const void *optval, socklen_t optlen);
-s32 net_getsockopt(s32 s, u32 level, u32 optname, const void *optval, socklen_t *optlen);
 s32 net_send(s32 s, const void *data, s32 size, u32 flags);
 s32 net_recv(s32 s, void *mem, s32 len, u32 flags);
 s32 net_get_status(void);
