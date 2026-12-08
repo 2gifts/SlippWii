@@ -95,11 +95,16 @@ class Server:
 
     def __init__(self, authority, site_cert, store_cert):
         self.sessions, self.objects, self.log, self.fail = {}, {}, [], {}
+        self.store_conns = 0
+        self.store_puts = 0
+        self.store_drop_on = 0
+        self.store_keep_alive = False
+        self.store_ciphers = []
         self.lock = threading.Lock()
         self.site = self.serve(site_cert, self.site_request)
-        self.store = self.serve(store_cert, self.store_request)
+        self.store = self.serve(store_cert, self.store_request, is_store=True)
 
-    def serve(self, cert, handle):
+    def serve(self, cert, handle, is_store=False):
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -119,11 +124,15 @@ class Server:
         s = ThreadingHTTPServer(('127.0.0.1', 0), H)
         s.handle_error = lambda *a: None
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.options &= ~ssl.OP_CIPHER_SERVER_PREFERENCE
         ctx.load_cert_chain(*map(str, cert))
         plain = s.get_request
 
         def get_request():
             sock, addr = plain()
+            if is_store:
+                with outer.lock:
+                    outer.store_conns += 1
             return ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
         s.get_request = get_request
         threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -136,12 +145,12 @@ class Server:
         except OSError:
             pass
 
-    def answer(self, h, status, body=None, headers=(), chunked=False):
+    def answer(self, h, status, body=None, headers=(), chunked=False, keep_alive=False):
         data = b'' if body is None else json.dumps(body, separators=(',', ':')).encode()
         h.send_response(status)
         for k, v in headers:
             h.send_header(k, v)
-        h.send_header('Connection', 'close')
+        h.send_header('Connection', 'keep-alive' if keep_alive else 'close')
         if chunked:
             h.send_header('Transfer-Encoding', 'chunked')
             h.end_headers()
@@ -153,7 +162,7 @@ class Server:
             h.send_header('Content-Length', str(len(data)))
             h.end_headers()
             h.wfile.write(data)
-        h.close_connection = True
+        h.close_connection = not keep_alive
 
     def failing(self, what):
         left = self.fail.get(what)
@@ -218,10 +227,17 @@ class Server:
 
     def store_request(self, h):
         path = h.path.split('?')[0]
+        cipher = h.connection.cipher()
+        if cipher:
+            self.store_ciphers.append(cipher[0])
         self.log.append((h.command, path, h.headers.get('Authorization'), b''))
         n = int(h.headers['Content-Length'])
         assert h.headers['Content-Type'] == 'application/octet-stream' and h.headers['Expect'] == '100-continue'
         assert h.headers.get('X-App-Id') is None and h.headers['Host'] == f'store.test.example:{self.store}'
+        self.store_puts += 1
+        if self.store_drop_on and self.store_puts == self.store_drop_on:
+            self.store_drop_on = 0
+            return self.close(h)
         f = self.failing('put')
         if f == 'drop':
             return self.close(h)
@@ -240,7 +256,8 @@ class Server:
         self.objects[path] = body
         if f == 'lost':
             return self.close(h)
-        self.answer(h, 200, None, [('ETag', '"x"')])
+        keep = self.store_keep_alive and h.headers.get('Connection', '').lower() == 'keep-alive'
+        self.answer(h, 200, None, [('ETag', '"x"')], keep_alive=keep)
 
 
 def slp(seed, size=60000, finished=True, end=True):
@@ -548,6 +565,37 @@ def tests(exe, d):
     w.game(1)
     w.start(now=1230768000)
     check('the clock put right', w.start() == (OK, 1), w.out)
+
+    # keep-alive reuse across a batch, stale keep-alive reconnect, and ChaCha20-Poly1305 preference
+    w, s = fresh()
+    s.store_keep_alive = True
+    w.start()
+    for i in range(4):
+        w.game(i)
+    r = w.start()
+    check('keep-alive: 4 games reuse 1 TLS connection', r == (OK, 4) and s.store_conns == 1 and len(s.objects) == 4,
+          (r, s.store_conns, len(s.objects), w.out))
+    check('cipher: prefers ChaCha20-Poly1305 when offered',
+          bool(s.store_ciphers) and all('CHACHA20' in c for c in s.store_ciphers), s.store_ciphers)
+
+    w, s = fresh()
+    s.store_keep_alive = True
+    s.store_drop_on = 2
+    w.start()
+    for i in range(3):
+        w.game(i)
+    r = w.start()
+    check('keep-alive: reconnects transparently if peer drops idle socket',
+          r == (OK, 3) and s.store_conns == 2 and 'wait ' not in w.out, (r, s.store_conns, w.out))
+
+    w, s = fresh()
+    s.store_keep_alive = False
+    w.start()
+    for i in range(2):
+        w.game(i)
+    r = w.start()
+    check('keep-alive: falls back to new connection when peer sends Connection: close',
+          r == (OK, 2) and s.store_conns == 2 and len(s.objects) == 2, (r, s.store_conns, w.out))
 
 
 def chains(exe, d, args):

@@ -50,15 +50,32 @@ static const char *const dev_name[2] = { "sd", "usb" };
  * (as upd_plat_send did). A blocking send waits for room for all of its bytes, with no limit: one that
  * outgrew the room the poll found could hang on a dropped connection until TCP gave up, minutes later.
  * So a send is at most LINK_SEND bytes, the room a socket has when its poll says it is writable (BSD's
- * send low-water mark), and it goes at once. */
+ * send low-water mark), and it goes at once.
+ *
+ * Not larger sends through SO_SNDBUF and SO_SNDLOWAT: on a Wii IOS refuses SO_SNDBUF 32768 (-22) and
+ * accepts SO_SNDLOWAT 8192, and with it each 8 KB send took about 146 ms: uploads at 56 kB/s against
+ * 170 at 2048 (measured on a Wii 2026-12-07, against a store on the LAN). */
 #define LINK_SEND 2048
 #define LINK_WAIT_MS 20000
 #define LINK_SLICE_MS 100
+#define PAD_POLL_MS 50
+
+int ls_plat_connect(const char *host, uint16_t port)
+{
+	s32 s = upd_plat_connect(host, port), flags;
+	if (s < 0)
+		return s;
+	/* Clear O_NONBLOCK (4, left set by upd_plat_connect) once per connection instead of on every chunk. */
+	flags = net_fcntl(s, F_GETFL, 0);
+	if (flags >= 0 && (flags & 4))
+		net_fcntl(s, F_SETFL, flags & ~4);
+	return s;
+}
 
 static int link_ready(s32 s, u32 events)
 {
 	struct pollsd p;
-	s32 flags, n;
+	s32 n;
 	u32 waited;
 	for (waited = 0;; waited += LINK_SLICE_MS) {
 		if (ls_plat_cancelled())
@@ -77,9 +94,6 @@ static int link_ready(s32 s, u32 events)
 			break;
 		}
 	}
-	flags = net_fcntl(s, F_GETFL, 0);	/* (upd_plat_connect leaves it non-blocking: 4) */
-	if (flags >= 0 && (flags & 4))
-		net_fcntl(s, F_SETFL, flags & ~4);
 	return 0;
 }
 
@@ -105,6 +119,7 @@ static s64 start_ticks;
 
 static char line1[64];
 static int cancelled;
+static s64 pad_polled;
 
 static void draw(const char *text, u32 color, const char *text2, const char *btn_a, const char *btn_b)
 {
@@ -120,11 +135,18 @@ static void draw(const char *text, u32 color, const char *text2, const char *btn
 
 int ls_plat_cancelled(void)
 {
+	s64 now;
 	if (Shutdown)
 		LoaderShutdown();
-	FPAD_Update();
-	if (FPAD_Cancel(0))
-		cancelled = 1;
+	if (cancelled)
+		return 1;
+	now = gettime();
+	if (!pad_polled || ticks_to_millisecs(diff_ticks(pad_polled, now)) >= PAD_POLL_MS) {
+		pad_polled = now;
+		FPAD_Update();
+		if (FPAD_Cancel(0))
+			cancelled = 1;
+	}
 	return cancelled;
 }
 
@@ -349,6 +371,7 @@ static int run(int changing)
 	if (!start_time || load_key(home, &text, &len) != 0)
 		return 0;	/* no key: off (and no clock: LuckyStats_Run has not been) */
 	cancelled = 0;
+	pad_polled = 0;
 	res = ls_config(text, len, &config);
 	memset(text, 0, len);
 	upd_plat_free(text);

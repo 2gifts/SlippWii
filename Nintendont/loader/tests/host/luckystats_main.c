@@ -91,6 +91,7 @@ int ls_drop(int devs, int *dropped)
 
 void *upd_plat_alloc(uint32_t size) { return malloc(size); }
 void upd_plat_free(void *p) { free(p); }
+int upd_plat_connect(const char *host, uint16_t port) { (void)host; (void)port; return -1; }
 int SlippWii_NetworkStart(int (*cancelled)(void)) { (void)cancelled; return 0; }
 s32 net_poll(struct pollsd *sds, s32 nsds, s32 timeout) { (void)sds; (void)nsds; (void)timeout; return -1; }
 s32 net_fcntl(s32 s, u32 cmd, u32 flags) { (void)s; (void)cmd; (void)flags; return -1; }
