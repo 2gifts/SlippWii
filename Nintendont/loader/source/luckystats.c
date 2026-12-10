@@ -49,26 +49,75 @@ static const char *const dev_name[2] = { "sd", "usb" };
  * All the waiting is in the poll: in slices, so Skip works, and given up after LINK_WAIT_MS with nothing
  * (as upd_plat_send did). A blocking send waits for room for all of its bytes, with no limit: one that
  * outgrew the room the poll found could hang on a dropped connection until TCP gave up, minutes later.
- * So a send is at most LINK_SEND bytes, the room a socket has when its poll says it is writable (BSD's
- * send low-water mark), and it goes at once.
+ * So a send is capped at the socket's send low-water mark (LINK_SEND by default, raised to LINK_SEND_MAX
+ * only when IOS accepts SO_SNDBUF=32768 before connect()).
  *
- * Not larger sends through SO_SNDBUF and SO_SNDLOWAT: on a Wii IOS refuses SO_SNDBUF 32768 (-22) and
- * accepts SO_SNDLOWAT 8192, and with it each 8 KB send took about 146 ms: uploads at 56 kB/s against
- * 170 at 2048 (measured on a Wii 2026-12-07, against a store on the LAN). */
+ * IOS refuses SO_SNDBUF after connect() (-22), which previously starved SO_SNDLOWAT=8192 down to 56 kB/s.
+ * Setting SO_SNDBUF (32768), IOS TCP_NODELAY (0x2001), and SO_SNDLOWAT (8192) before net_connect() is
+ * accepted by IOS58 (0) and measured ~206 kB/s to AWS S3 over WAN on a real Wii (2026-12-09). */
 #define LINK_SEND 2048
+#define LINK_SEND_MAX 8192
+#define LINK_SNDBUF 32768
+#define LINK_CONNECT_MS 10000
 #define LINK_WAIT_MS 20000
 #define LINK_SLICE_MS 100
 #define PAD_POLL_MS 50
+#define IOS_TCP_NODELAY 0x2001	/* IOS /dev/net/ip/top TCP_NODELAY (kernel/net.h; libogc's 0x01 differs) */
+
+static int link_send = LINK_SEND;
 
 int ls_plat_connect(const char *host, uint16_t port)
 {
-	s32 s = upd_plat_connect(host, port), flags;
+	struct sockaddr_in sa;
+	struct in_addr address;
+	s64 t = gettime();
+	s32 s, res, flags;
+	int buf = LINK_SNDBUF, lowat = LINK_SEND_MAX, one = 1, sb;
+
+	if (!inet_aton(host, &address)) {
+		struct hostent *hp = net_gethostbyname(host);
+		if (!hp || hp->h_addrtype != PF_INET || !hp->h_addr_list || !hp->h_addr_list[0])
+			return -1;
+		memcpy(&address, hp->h_addr_list[0], sizeof(address));
+	}
+	s = net_socket(PF_INET, SOCK_STREAM, 0);
 	if (s < 0)
-		return s;
-	/* Clear O_NONBLOCK (4, left set by upd_plat_connect) once per connection instead of on every chunk. */
+		return -2;
+	/* Tune send buffer and disable Nagle before connect() (IOS rejects SO_SNDBUF after connect()).
+	 * Only raise SO_SNDLOWAT when SO_SNDBUF succeeded so we never starve a small default buffer. */
+	link_send = LINK_SEND;
+	sb = net_setsockopt(s, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
+	net_setsockopt(s, IPPROTO_TCP, IOS_TCP_NODELAY, &one, sizeof(one));
+	if (sb == 0 && net_setsockopt(s, SOL_SOCKET, SO_SNDLOWAT, &lowat, sizeof(lowat)) == 0)
+		link_send = LINK_SEND_MAX;
+
 	flags = net_fcntl(s, F_GETFL, 0);
-	if (flags >= 0 && (flags & 4))
-		net_fcntl(s, F_SETFL, flags & ~4);
+	if (flags < 0 || net_fcntl(s, F_SETFL, flags | 4) < 0) {	/* (4: non-blocking for connect) */
+		net_close(s);
+		return -3;
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = PF_INET;
+	sa.sin_len = sizeof(sa);
+	sa.sin_port = htons(port);
+	sa.sin_addr = address;
+	for (;;) {
+		if (ls_plat_cancelled()) {
+			net_close(s);
+			return -ECANCELED;
+		}
+		res = net_connect(s, (struct sockaddr *)&sa, sizeof(sa));
+		if (res >= 0 || res == -EISCONN)
+			break;
+		if ((res != -EINPROGRESS && res != -EALREADY) ||
+		    ticks_to_millisecs(diff_ticks(t, gettime())) > LINK_CONNECT_MS) {
+			net_close(s);
+			return -4;
+		}
+		usleep(20 * 1000);
+	}
+	/* Clear O_NONBLOCK once after connect() instead of calling net_fcntl on every send/recv chunk. */
+	net_fcntl(s, F_SETFL, flags & ~4);
 	return s;
 }
 
@@ -102,7 +151,7 @@ int ls_plat_send(int sock, const uint8_t *buf, int len)
 	int res = link_ready(sock, POLLOUT);
 	if (res != 0)
 		return res;
-	return net_send(sock, buf, len > LINK_SEND ? LINK_SEND : len, 0);
+	return net_send(sock, buf, len > link_send ? link_send : len, 0);
 }
 
 int ls_plat_recv(int sock, uint8_t *buf, int len)
