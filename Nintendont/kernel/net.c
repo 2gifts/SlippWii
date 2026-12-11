@@ -9,6 +9,9 @@
 #include "string.h"
 #include "debug.h"
 #include "net.h"
+#include "syscalls.h"
+#include "../common/include/RtlNet.h"
+#include "rtlnet/rtlk.h"
 
 // File descriptor for the IOS socket driver, shared by all Slippi threads
 s32 top_fd ALIGNED(32);
@@ -36,6 +39,16 @@ int NCDInit(void)
 	s32 res;
 
 	dbgprintf("entered NCDInit()\n");
+
+	/* A USB LAN adapter IOS's network stack can't drive: it is not
+	 * started. kernel/rtlnet answers the socket requests instead, once
+	 * main.c has started it (rtlk_start, after DIinit). */
+	if (rtlnet_present()) {
+		top_fd = RTLNET_TOP_FD;
+		current_ip_address = 0;
+		NetworkStarted = 1;
+		return 0;
+	}
 
 	/* NWC24 initialization. This happens in libogc, but do we actually
 	 * *need* to do this? Is NWC24 state somehow tied to whether or not
@@ -127,7 +140,7 @@ s32 socket(s32 fd, u32 domain, u32 type, u32 protocol)
 	params[1] = type;
 	params[2] = protocol;
 
-	res = IOS_Ioctl(fd, IOCTL_SO_SOCKET, params, 12, 0, 0);
+	res = NetIoctl(fd, IOCTL_SO_SOCKET, params, 12, 0, 0);
 
 	return res;
 }
@@ -142,7 +155,7 @@ s32 close(s32 fd, s32 socket)
 	if (fd < 0) return -62;
 
 	*params = socket;
-	res = IOS_Ioctl(fd, IOCTL_SO_CLOSE, params, 4, 0, 0);
+	res = NetIoctl(fd, IOCTL_SO_CLOSE, params, 4, 0, 0);
 
 	return res;
 }
@@ -165,7 +178,7 @@ s32 bind(s32 fd, s32 socket, struct sockaddr *name)//, socklen_t address_len)
 	params->has_name = 1;
 	memcpy(params->name, name, 8);
 
-	res = IOS_Ioctl(fd, IOCTL_SO_BIND, params,
+	res = NetIoctl(fd, IOCTL_SO_BIND, params,
 			sizeof(struct bind_params), 0, 0);
 
 	return res;
@@ -186,7 +199,7 @@ s32 listen(s32 fd, s32 socket, u32 backlog)
 	params[0] = socket;
 	params[1] = backlog;
 
-	res = IOS_Ioctl(fd, IOCTL_SO_LISTEN, params, 8, 0, 0);
+	res = NetIoctl(fd, IOCTL_SO_LISTEN, params, 8, 0, 0);
 
 	return res;
 }
@@ -210,7 +223,7 @@ s32 accept(s32 fd, s32 socket)
 	addr->sa_len = 8;
 	addr->sa_family = AF_INET;
 
-	res = IOS_Ioctl(fd, IOCTL_SO_ACCEPT, params, 4, addr, 8);
+	res = NetIoctl(fd, IOCTL_SO_ACCEPT, params, 4, addr, 8);
 
 	return res;
 }
@@ -249,7 +262,7 @@ s32 sendto(s32 fd, s32 socket, void *data, s32 len, u32 flags)
 	vec[1].data = params;
 	vec[1].len = sizeof(struct sendto_params);
 
-	res = IOS_Ioctlv(fd, IOCTLV_SO_SENDTO, 2, 0, vec);
+	res = NetIoctlv(fd, IOCTLV_SO_SENDTO, 2, 0, vec);
 
 	if (message_buf != NULL)
 		heap_free(0, message_buf);
@@ -280,7 +293,7 @@ s32 recvfrom(s32 fd, s32 socket, void *mem, s32 len, u32 flags)
 	vec[2].data = NULL;
 	vec[2].len = 0;
 
-	res = IOS_Ioctlv(fd, IOCTLV_SO_RECVFROM, 2, 0, vec);
+	res = NetIoctlv(fd, IOCTLV_SO_RECVFROM, 2, 0, vec);
 
 	return res;
 }
@@ -302,7 +315,7 @@ s32 connect(s32 fd, s32 socket, struct sockaddr *name)
 	params->has_addr = 1;
 	memcpy(params->name, name, 8); // always 8 I think?
 
-	res = IOS_Ioctl(fd, IOCTL_SO_CONNECT, params,
+	res = NetIoctl(fd, IOCTL_SO_CONNECT, params,
 			sizeof(struct connect_params), 0, 0);
 
 	return res;
@@ -325,7 +338,7 @@ s32 setsockopt(s32 fd, s32 socket, u32 level, u32 optname, void *optval, u32 opt
 	params->optlen = optlen;
 	if (optval && optlen)
 		memcpy(params->optval, optval, optlen);
-	res = IOS_Ioctl(fd, IOCTL_SO_SETSOCKOPT, params,
+	res = NetIoctl(fd, IOCTL_SO_SETSOCKOPT, params,
 			sizeof(struct setsockopt_params), NULL, 0);
 
 	return res;
@@ -352,9 +365,52 @@ s32 poll(s32 fd, struct pollsd *sds, s32 nsds, s32 timeout)
 	params[0] = outv.ull;
 
 	memcpy(psds, sds, (nsds*sizeof(struct pollsd)));
-	res = IOS_Ioctl(fd, IOCTL_SO_POLL, params, 8, psds, (nsds * sizeof(struct pollsd)));
+	res = NetIoctl(fd, IOCTL_SO_POLL, params, 8, psds, (nsds * sizeof(struct pollsd)));
 	memcpy(sds, psds, (nsds*sizeof(struct pollsd)));
 
 	heap_free(0, psds);
 	return res;
+}
+
+/* ---- USB LAN adapters IOS can't drive (common/include/RtlNet.h) ---------- */
+
+static int rtlnet_state = -1;	/* -1 not checked yet, 0 no, 1 yes */
+
+/* The loader's handoff, and the network code it copied: a sum of its words
+ * that matches (a blob left in memory by an earlier boot never counts, as
+ * the loader writes the handoff afresh every boot). */
+int rtlnet_present(void)
+{
+	const RtlNetHandoff *h = (const RtlNetHandoff *)RTLNET_HANDOFF_ARM;
+	const u32 *code = (const u32 *)RTLNET_CODE_ARM;
+	u32 sum = 0, i;
+	if (rtlnet_state >= 0)
+		return rtlnet_state;
+	rtlnet_state = 0;
+	sync_before_read((void *)h, sizeof(*h));
+	if (h->magic != RTLNET_HANDOFF_MAGIC || h->version != RTLNET_HANDOFF_VERSION ||
+	    h->driver < RTLNET_DRIVER_RTL815X || h->driver > RTLNET_DRIVER_LAST ||
+	    h->code_size < 16 || h->code_size > RTLNET_CODE_SIZE)
+		return 0;
+	sync_before_read((void *)code, h->code_size);
+	for (i = 0; i < h->code_size / 4; i++)
+		sum += code[i];
+	if (code[0] != RTLNET_CODE_MAGIC || sum != h->code_sum)
+		return 0;
+	rtlnet_state = 1;
+	return 1;
+}
+
+s32 NetIoctl(s32 fd, u32 cmd, void *in, u32 in_len, void *out, u32 out_len)
+{
+	if (fd == RTLNET_TOP_FD)
+		return rtlk_ioctl(cmd, in, in_len, out, out_len);
+	return IOS_Ioctl(fd, cmd, in, in_len, out, out_len);
+}
+
+s32 NetIoctlv(s32 fd, u32 cmd, u32 in_cnt, u32 io_cnt, ioctlv *vec)
+{
+	if (fd == RTLNET_TOP_FD)
+		return rtlk_ioctlv(cmd, in_cnt, io_cnt, vec);
+	return IOS_Ioctlv(fd, cmd, in_cnt, io_cnt, vec);
 }

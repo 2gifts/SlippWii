@@ -11,11 +11,16 @@
 #include "common.h"
 #include "debug.h"
 #include "string.h"
+#include "net.h"
+#include "../common/include/RtlNet.h"
 
 // Dimensions for the circular buffer
-#define SLIPMEM_SIZE	0x00280000
+#define SLIPMEM_FULL_SIZE	0x00280000
 #define SLIPMEM_BASE	0x12b80000
-#define SLIPMEM_TAIL	(SLIPMEM_HEAD + SLIPMEM_SIZE)
+/* With a USB LAN adapter of kernel/rtlnet's its top 256 KB is lwIP's heap
+ * (common/include/RtlNet.h: RTLNET_HEAP_ARM); otherwise all of it is the ring. */
+static u32 SlipMemSize = SLIPMEM_FULL_SIZE;
+#define SLIPMEM_SIZE	SlipMemSize
 #define SlipMemClear()	memset32(SlipMem, 0, SLIPMEM_SIZE)
 
 // Global state: pointer to the buffer, and a write cursor
@@ -35,6 +40,8 @@ void updateMetadata(SlpGameReader *reader, u8 *message, u32 messageLength);
  * Zero out the buffer during boot - called from kernel/main.c
  */
 void SlippiMemoryInit() { 
+	if (rtlnet_present())
+		SlipMemSize = RTLNET_HEAP_ARM - SLIPMEM_BASE;
 	SlipMemClear(); 
 	memset(&gameState, 0, sizeof(struct recordingState));
 }

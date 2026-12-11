@@ -307,3 +307,10 @@ DRESULT disk_flush (BYTE pdrv)
 
 	return RES_OK;
 }
+
+/* SlippWii: whether a drive is up (rtlnet: the USB drive's shutdown also
+ * closes USB, which the Realtek LAN handoff must not do twice) */
+int disk_is_initialized(BYTE pdrv)
+{
+	return pdrv <= DEV_USB && disk_isInit[pdrv];
+}

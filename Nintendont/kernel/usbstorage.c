@@ -31,6 +31,8 @@ distribution.
 #include "Config.h"
 #include "debug.h"
 #include "usbstorage.h"
+#include "net.h"
+#include "../common/include/RtlNet.h"
 #include "usb.h"
 #include "slippi_online/so_platform.h"
 
@@ -590,6 +592,10 @@ bool __has_device_after_change()
 	{
 		// known device USB LAN
 		if (AttachedDevices[i].vid == 0x0b95 && AttachedDevices[i].pid == 0x7720)
+			continue;
+		// the USB LAN adapter kernel/rtlnet drives (common/include/RtlNet.h)
+		if (rtlnet_present() && AttachedDevices[i].vid == ((RtlNetHandoff *)RTLNET_HANDOFF_ARM)->vid &&
+		    AttachedDevices[i].pid == ((RtlNetHandoff *)RTLNET_HANDOFF_ARM)->pid)
 			continue;
 
 		// see libogc/usb.c: USBV5_SuspendResume

@@ -65,13 +65,13 @@ int so_tcp_open(u32 addr, u16 port, u32 timeout_ms, volatile int *cancel)
 	io->params[0] = AF_INET;
 	io->params[1] = SOCK_STREAM;
 	io->params[2] = IPPROTO_IP;
-	s = timed(IOS_Ioctl(top_fd, IOCTL_SO_SOCKET, io->params, 12, 0, 0), so_time_us());
+	s = timed(NetIoctl(top_fd, IOCTL_SO_SOCKET, io->params, 12, 0, 0), so_time_us());
 	if (s < 0)
 		return s;
 	io->params[0] = (u32)s;
 	io->params[1] = F_SETFL;
 	io->params[2] = IOS_O_NONBLOCK;
-	res = timed(IOS_Ioctl(top_fd, IOCTL_SO_FCNTL, io->params, 12, 0, 0), so_time_us());
+	res = timed(NetIoctl(top_fd, IOCTL_SO_FCNTL, io->params, 12, 0, 0), so_time_us());
 	if (res < 0) {
 		so_log("tcp: the socket would not take non-blocking (%d)", (int)res);
 		close(top_fd, s);
@@ -87,7 +87,7 @@ int so_tcp_open(u32 addr, u16 port, u32 timeout_ms, volatile int *cancel)
 		sin->sin_family = AF_INET;
 		sin->sin_port = port;
 		sin->sin_addr.s_addr = addr;
-		res = timed(IOS_Ioctl(top_fd, IOCTL_SO_CONNECT, cp, sizeof(*cp), 0, 0), so_time_us());
+		res = timed(NetIoctl(top_fd, IOCTL_SO_CONNECT, cp, sizeof(*cp), 0, 0), so_time_us());
 		if (!stats.connect_calls++)
 			stats.connect_first = res;
 		stats.connect_last = res;
@@ -128,7 +128,7 @@ int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms)
 		io->vec[0].len = n;
 		io->vec[1].data = sp;
 		io->vec[1].len = sizeof(*sp);
-		res = timed(IOS_Ioctlv(top_fd, IOCTLV_SO_SENDTO, 2, 0, io->vec), so_time_us());
+		res = timed(NetIoctlv(top_fd, IOCTLV_SO_SENDTO, 2, 0, io->vec), so_time_us());
 		if (res > 0) {
 			done += (u32)res;
 			continue;
@@ -159,7 +159,7 @@ int so_tcp_recv(u8 *buf, u32 size, u32 timeout_ms)
 		io->vec[1].len = size;
 		io->vec[2].data = NULL;
 		io->vec[2].len = 0;
-		res = timed(IOS_Ioctlv(top_fd, IOCTLV_SO_RECVFROM, 1, 2, io->vec), so_time_us());
+		res = timed(NetIoctlv(top_fd, IOCTLV_SO_RECVFROM, 1, 2, io->vec), so_time_us());
 		if (res > 0) {
 			memcpy(buf, io->bounce, (u32)res);
 			return res;

@@ -11,6 +11,7 @@
 #include "Config.h"
 #include "syscalls.h"
 #include "string.h"
+#include "net.h"
 
 extern u8 wifi_mac_address[6];
 
@@ -131,6 +132,15 @@ int so_net_link(u32 *link, u32 *flags, u8 raw[3])
 	int fd = -1, got = 0, i;
 	*link = *flags = 0;
 	memset(raw, 0, 3);
+	/* A USB LAN adapter of kernel/rtlnet's carries the network: wired,
+	 * whatever the Wii's settings say (they only know Wi-Fi then). */
+	if (rtlnet_present()) {
+		*link = SO_LINK_WIRED;
+		*flags = SO_CONNECTION_WIRED | SO_CONNECTION_CHOSEN;
+		raw[0] = (u8)*flags;
+		got = 3;
+		goto out;
+	}
 	if (!config || !status || !result || !v)
 		goto out;
 	fd = IOS_Open(ncd_path, 0);

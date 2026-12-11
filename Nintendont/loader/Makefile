@@ -25,6 +25,7 @@ SOURCES		:= source
 SOURCES		+= source/unzip
 SOURCES		+= source/update
 SOURCES		+= source/luckystats
+SOURCES		+= source/rtlnet
 SOURCES		+= ../common/config
 DATA		:= data
 INCLUDES	:= include ../fatfs

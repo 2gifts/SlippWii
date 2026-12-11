@@ -57,6 +57,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "ff_utf8.h"
 #include "diskio.h"
 #include "slippwii.h"
+#include "rtlnet/rtlnet_loader.h"
 // from diskio.c
 extern DISC_INTERFACE *driver[_VOLUMES];
 
@@ -1031,6 +1032,10 @@ int main(int argc, char **argv)
 		__SYS_UnlockSram(1); // 1 -> write changes
 		while(!__SYS_SyncSram());
 	}
+
+	// A USB LAN adapter IOS can't drive: set up for the kernel (common/include/RtlNet.h), while the
+	// USB drive, if any, is still up (closing them would close USB under it).
+	RtlNet_Handoff(disk_is_initialized(DEV_USB));
 
 	//sync changes
 	CloseDevices();

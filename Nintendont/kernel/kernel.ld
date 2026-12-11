@@ -74,6 +74,9 @@ MEMORY {
 	code		: ORIGIN = 0x12F00000,	LENGTH = 0x70000
 	data		: ORIGIN = 0x12F70000,	LENGTH = 0x80000
 	stack		: ORIGIN = 0x12FF0000,	LENGTH = 0xF000
+	/* The Realtek USB LAN path (kernel/rtlnet, common/include/RtlNet.h): a blob of
+	 * its own that the loader copies here only when such an adapter is in use. */
+	rtlnet		: ORIGIN = 0x12B70000,	LENGTH = 0x10000
 }
 
 PHDRS
@@ -81,10 +84,21 @@ PHDRS
 	code  PT_LOAD AT ( 0x12F00000 );
 	data  PT_LOAD AT ( 0x12F70000 );
 	stack PT_LOAD AT ( 0x12FF0000 );
+	rtlnet PT_LOAD AT ( 0x12B70000 );
 }
 
 SECTIONS
 {
+	/* kernel/rtlnet's code and data, all of it (its zeroed variables too: the
+	 * blob is copied whole). The header word first: the loader and net.c check it. */
+	.rtlnet (0x12B70000) : AT( 0x12B70000 )
+	{
+		KEEP(*(.rtlnet_header))
+		*rtlnet/*.o(.text .text.* .rodata .rodata.* .data .data.*)
+		*rtlnet/*.o(.bss .bss.* COMMON)
+		. = ALIGN(32);
+	} >rtlnet :rtlnet
+
 	.init (0x12F00000) : AT( 0x12F00000 )
 	{
 		*(.init)

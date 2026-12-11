@@ -60,6 +60,19 @@ slippi_online/%.o : slippi_online/%.c
 	@echo  "CC	$@"
 	@$(CC) $(CFLAGS) $(SO_CFLAGS) $(CPPFLAGS) -c -MMD -MP -MF $(@:.o=.d) -o $@ $<
 
+# Realtek USB LAN (common/include/RtlNet.h): the adapter's runtime, lwIP 2.2.0 and IOS's socket
+# requests answered on them. Linked into the .rtlnet region (kernel.ld), outside kernel.bin: the loader
+# copies it from ../loader/data/rtlnet_code.bin when it found such an adapter. Thumb, for size.
+RTLNET_SOURCES := $(wildcard rtlnet/*.c) $(wildcard rtlnet/lwip/core/*.c) $(wildcard rtlnet/lwip/ipv4/*.c) \
+	$(wildcard rtlnet/lwip/netif/*.c)
+OBJECTS += $(RTLNET_SOURCES:.c=.o)
+RTLNET_CFLAGS := -mthumb -mthumb-interwork -Os -std=gnu99 -iquote rtlnet -Irtlnet/lwip/include
+RTLNET_BIN := ../loader/data/rtlnet_code.bin
+
+rtlnet/%.o : rtlnet/%.c
+	@echo  "CC	$@"
+	@$(CC) $(CFLAGS) $(RTLNET_CFLAGS) $(CPPFLAGS) -c -MMD -MP -MF $(@:.o=.d) -o $@ $<
+
 # UBJSON Implementation
 OBJECTS += ubj/ubjr.o ubj/ubjrw.o ubj/ubjw.o
 
@@ -75,6 +88,9 @@ PatchTimers.o: CFLAGS += -Os
 # (and Patch.o, for room in the code region: it patches the game at its start, nothing in play;
 # input suggestions for Slippi 3.7.0 left it 1.8 KB short at -O3, 2026-11-17)
 Patch.o: CFLAGS += -Os
+# (and net.o, IOS's socket calls' wrappers and the Realtek USB LAN path's checks: room for that path's
+# hooks, 2026-12-03)
+net.o: CFLAGS += -Os
 
 # When make is invoked with `make SLIPPI_DEBUG=1`: compile SlippiDebug.o and
 # let GCC define SLIPPI_PROFILE as a macro. Use this for some profiling code.
@@ -121,7 +137,8 @@ all: $(TARGET)
 $(TARGET): $(GECKO_H) $(COMMON_CFG) kernel.ld $(OBJECTS)
 	@echo  "LD	$@"
 	@$(LD) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
-	@$(OBJCOPY) -S -O binary kernel.elf kernel.bin
+	@$(OBJCOPY) -S -O binary -R .rtlnet kernel.elf kernel.bin
+	@$(OBJCOPY) -S -O binary -j .rtlnet kernel.elf $(RTLNET_BIN)
 	@echo  "ZIP	$(ZIPFILE)"
 	@$(ZIP) -JXjq9 $(ZIPFILE) kernel.bin
 
@@ -140,4 +157,5 @@ $(TARGET): $(GECKO_H) $(COMMON_CFG) kernel.ld $(OBJECTS)
 clean:
 	-$(RM) -f $(ZIPFILE) *.elf *.o *.bin *.d *.map lwbt/*.d lwbt/*.o option/*.d option/*.o gecko/*.h \
 		../common/config/*.o ../common/config/*.d ubj/*.o ubj/*.d \
-		slippi_online/*.o slippi_online/*.d slippi_online/enet/*.o slippi_online/enet/*.d
+		slippi_online/*.o slippi_online/*.d slippi_online/enet/*.o slippi_online/enet/*.d \
+		rtlnet/*.o rtlnet/*.d rtlnet/lwip/*/*.o rtlnet/lwip/*/*.d $(RTLNET_BIN)

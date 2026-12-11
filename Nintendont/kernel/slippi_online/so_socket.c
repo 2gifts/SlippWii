@@ -10,6 +10,7 @@
 #include "so_alloc.h"
 #include "so_util.h"
 #include "net.h"
+#include "../common/include/RtlNet.h"
 #include "ipc.h"
 #include "syscalls.h"
 #include "string.h"
@@ -123,7 +124,7 @@ static s32 ios_recvfrom(s32 s, u32 *addr, u16 *port)
 	rx_vec[1].len = sizeof(rx_buffer);
 	rx_vec[2].data = rx_from;
 	rx_vec[2].len = 8;
-	n = IOS_Ioctlv(top_fd, IOCTLV_SO_RECVFROM, 1, 2, rx_vec);
+	n = NetIoctlv(top_fd, IOCTLV_SO_RECVFROM, 1, 2, rx_vec);
 	if (n >= 0) {
 		struct sockaddr_in *sin = (struct sockaddr_in *)rx_from;
 		*addr = sin->sin_addr.s_addr;
@@ -225,7 +226,7 @@ static u32 SenderThread(void *arg)
 		while (so_socket_test_stuck && call == &tx_calls[0])
 			so_sleep_us(100000);
 		SO_TRACE(SO_THREAD_DONE);
-		res = IOS_Ioctlv(top_fd, IOCTLV_SO_SENDTO, 2, 0, call->vec);
+		res = NetIoctlv(top_fd, IOCTLV_SO_SENDTO, 2, 0, call->vec);
 		SO_TRACE(SO_THREAD_DONE);
 		call->since_us = 0;
 		took = (u32)(so_time_us() - started);
@@ -536,7 +537,7 @@ int so_socket_experiment_async_send(u32 addr, u16 port, const void *data, u32 le
 	static s32 queue = -1;
 	struct ipcmessage *done = NULL;
 	s32 res;
-	if (sock < 0 || len > sizeof(buf))
+	if (sock < 0 || len > sizeof(buf) || top_fd == RTLNET_TOP_FD)	/* (an IOS-only experiment) */
 		return -1;
 	if (queue < 0 && (queue = mqueue_create(queue_heap, 8)) < 0)
 		return queue;
@@ -586,7 +587,7 @@ static int resolve(const char *host, u32 *addr, u8 *dns_reply, char *dns_name)
 		return -1;
 	memcpy(dns_name, host, len);
 	memset(dns_reply, 0, DNS_REPLY_SIZE);
-	res = IOS_Ioctl(top_fd, IOCTL_SO_GETHOSTBYNAME, dns_name, len, dns_reply, DNS_REPLY_SIZE);
+	res = NetIoctl(top_fd, IOCTL_SO_GETHOSTBYNAME, dns_name, len, dns_reply, DNS_REPLY_SIZE);
 	if (res < 0)
 		return res;
 	if (!h->h_name || !h->h_addr_list || h->h_length != 4)
@@ -615,7 +616,7 @@ int so_resolve(const char *host, u32 *addr)
 
 u32 so_local_ip(void)
 {
-	s32 ip = IOS_Ioctl(top_fd, IOCTL_SO_GETHOSTID, 0, 0, 0, 0);
+	s32 ip = NetIoctl(top_fd, IOCTL_SO_GETHOSTID, 0, 0, 0, 0);
 	/* A valid address may be negative as an s32 (192.168.x.x); IOS errors
 	 * are small negative numbers. */
 	if (ip == 0 || (ip < 0 && ip > -0x10000))
