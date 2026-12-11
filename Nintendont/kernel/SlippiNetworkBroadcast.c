@@ -124,6 +124,11 @@ static u32 SlippiNetworkBroadcastHandlerThread(void *arg)
 
 	while (1)
 	{
+		/* With a USB LAN adapter of kernel/rtlnet's, the network starts after this thread
+		 * (main.c's rtlk_start, after DIinit): until then socket() fails, so make the
+		 * socket again, once a second, until it works. */
+		if (discover_sock < 0 && TimerDiffSeconds(broadcast_ts) >= 1)
+			startBroadcast();
 		status = getConnectionStatus();
 		if (status != CONN_STATUS_CONNECTED)
 			do_broadcast();

@@ -45,7 +45,12 @@ void rtlk_assert_failed(const char *what, const char *file, int line);
 /* kernel/string.c's memcpy returns the end of the destination, not its
  * start: lwIP never uses the value (tools/check_kernel_memcpy.py checks). */
 #include "../../string.h"
-void *memmove(void *dst, const void *src, size_t n);
+/* lwIP's memmove (def.c) is its own, in this code's blob: a function named
+ * memmove here would be the whole kernel's (the linker takes it over libc's),
+ * and BearSSL's TLS and so_suggest.c would call into a blob that is only in
+ * memory when an adapter is. */
+void *rtlk_memmove(void *dst, const void *src, size_t n);
+#define memmove rtlk_memmove
 typedef int ssize_t;
 
 #endif

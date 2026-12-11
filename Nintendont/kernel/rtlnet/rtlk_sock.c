@@ -431,24 +431,35 @@ static s32 do_send(Slot *s, const u8 *data, u32 len, const struct sendto_params 
 		pbuf_free(p);
 		return e == ERR_OK || e == ERR_IF ? (s32)len : e == ERR_MEM ? E_NOMEM : E_INVAL;
 	}
+	/* A blocking send queues all of it before returning, as IOS's does: the console mirroring
+	 * (SlippiNetwork.c) sends a replay message of up to 25 KB in one sendto() and doesn't look
+	 * at the count, and lwIP takes TCP_SND_BUF (11680 bytes) at a time. A non-blocking one
+	 * returns what fitted (so_tcp.c sends the rest). */
+	u32 sent = 0;
 	for (;;) {
 		u32 room;
-		if (s->state != S_CONNECTED || !s->pcb.tcp)
+		if (s->state != S_CONNECTED || !s->pcb.tcp) {
+			if (sent)
+				return (s32)sent;
 			return s->state == S_FAILED ? (s->error ? s->error : E_PIPE) : E_NOTCONN;
+		}
 		room = tcp_sndbuf(s->pcb.tcp);
 		if (tcp_sndqueuelen(s->pcb.tcp) >= TCP_SND_QUEUELEN - 2)
 			room = 0;
 		if (room) {
-			u32 n = len < room ? len : room;
-			if (tcp_write(s->pcb.tcp, data, (u16_t)n, TCP_WRITE_FLAG_COPY) == ERR_OK) {
+			u32 n = len - sent < room ? len - sent : room;
+			if (tcp_write(s->pcb.tcp, data + sent, (u16_t)n, TCP_WRITE_FLAG_COPY) == ERR_OK) {
 				tcp_output(s->pcb.tcp);
-				return (s32)n;
+				sent += n;
+				if (sent == len || s->nonblock)
+					return (s32)sent;
+				continue;
 			}
 		}
 		if (s->nonblock)
-			return E_AGAIN;
+			return sent ? (s32)sent : E_AGAIN;
 		if (wait_for(s, 0) < 0)
-			return E_BADF;
+			return sent ? (s32)sent : E_BADF;
 	}
 }
 

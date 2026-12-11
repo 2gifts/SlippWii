@@ -367,8 +367,9 @@ int rtlk_start(void)
 	return 0;
 }
 
-/* lwIP's lwip_itoa needs it; kernel/string.c has none */
-void *memmove(void *dst, const void *src, size_t n)
+/* lwIP's lwip_itoa needs a memmove (arch/cc.h names it this); kernel/string.c
+ * has none, and libc's must stay the rest of the kernel's */
+void *rtlk_memmove(void *dst, const void *src, size_t n)
 {
 	u8 *d = (u8 *)dst;
 	const u8 *s = (const u8 *)src;

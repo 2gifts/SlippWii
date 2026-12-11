@@ -22,6 +22,7 @@ int tap_open(const char *name);
 int host_tcp_echo(int port);
 int host_udp_echo(int port);
 int host_tcp_exchange(unsigned ip, int port, const char *msg, char *out, int out_size);
+int host_tcp_exchange_all(unsigned ip, int port, const char *msg, char *out, int out_size);
 int host_bcast_listen(int port);
 int host_bcast_take(char *out, int out_size, int timeout_ms);
 extern s32 top_fd;
@@ -110,6 +111,10 @@ static void fake_loader(void)
 /* ---- the console mirroring's server role (net.c's wrappers, as SlippiNetwork.c) ---- */
 static volatile int server_state;	/* 1 listening, 2 done, -1 failed */
 static char server_got[64];
+/* A replay message as big as SlippiNetwork.c sends (up to MAX_TX_SIZE, 25000, plus its header),
+ * in one sendto() whose count it doesn't look at: a blocking send must queue it all */
+static u8 big_msg[30000];
+static volatile s32 big_sent;
 static u32 server_thread(void *unused)
 {
 	struct sockaddr_in a;
@@ -145,6 +150,7 @@ static u32 server_thread(void *unused)
 	if (n > 0)
 		server_got[n] = 0;
 	sendto(top_fd, c, "mirror-hello", 12, 0);
+	big_sent = sendto(top_fd, c, big_msg, sizeof(big_msg), 0);
 	close(top_fd, c);
 	close(top_fd, s);
 	server_state = 2;
@@ -319,15 +325,25 @@ int main(void)
 	so_socket_close();
 
 	printf("== TCP server (net.c, as console mirroring)\n");
+	for (i = 0; i < (int)sizeof(big_msg); i++)
+		big_msg[i] = (u8)(i * 7 + 3);
 	so_thread_start(server_thread, NULL, NULL, 0, 0x40);
 	for (start = so_time_ms(); !server_state && so_time_ms() - start < 2000; )
 		so_sleep_us(10000);
 	CHECK(server_state == 1, "listening on 51441");
-	r = host_tcp_exchange(ip, 51441, "launcher-hello", reply, sizeof(reply));
-	for (start = so_time_ms(); server_state == 1 && so_time_ms() - start < 3000; )
-		so_sleep_us(10000);
-	CHECK(r > 0 && !strcmp(reply, "mirror-hello") && !strcmp(server_got, "launcher-hello") && server_state == 2,
-	      "a PC connected; poll, recvfrom and sendto worked (got \"%s\", sent \"%s\")", server_got, reply);
+	{
+		static char all[12 + sizeof(big_msg) + 16];
+		r = host_tcp_exchange_all(ip, 51441, "launcher-hello", all, sizeof(all));
+		for (start = so_time_ms(); server_state == 1 && so_time_ms() - start < 3000; )
+			so_sleep_us(10000);
+		memcpy(reply, all, 12);
+		reply[12] = 0;
+		CHECK(r >= 12 && !strcmp(reply, "mirror-hello") && !strcmp(server_got, "launcher-hello") && server_state == 2,
+		      "a PC connected; poll, recvfrom and sendto worked (got \"%s\", sent \"%s\")", server_got, reply);
+		CHECK(big_sent == (s32)sizeof(big_msg) && r == 12 + (int)sizeof(big_msg) && !memcmp(all + 12, big_msg, sizeof(big_msg)),
+		      "one blocking sendto() of %u bytes sends them all, as IOS's does (it returned %d; the PC got %d of %u)",
+		      (unsigned)sizeof(big_msg), (int)big_sent, r - 12, (unsigned)sizeof(big_msg));
+	}
 
 	printf("== broadcast (net.c, as the LAN discovery)\n");
 	{

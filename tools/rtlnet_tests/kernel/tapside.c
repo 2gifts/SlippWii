@@ -146,6 +146,28 @@ int host_tcp_exchange(unsigned ip, int port, const char *msg, char *out, int out
 	return n;
 }
 
+/* As host_tcp_exchange, but reads until the server closes: everything it sent */
+int host_tcp_exchange_all(unsigned ip, int port, const char *msg, char *out, int out_size)
+{
+	struct sockaddr_in a;
+	struct timeval tv = { 5, 0 };
+	int s = socket(AF_INET, SOCK_STREAM, 0), n, got = 0;
+	memset(&a, 0, sizeof(a));
+	a.sin_family = AF_INET;
+	a.sin_port = htons(port);
+	a.sin_addr.s_addr = htonl(ip);
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if (connect(s, (struct sockaddr *)&a, sizeof(a)) < 0) {
+		close(s);
+		return -1;
+	}
+	send(s, msg, strlen(msg), 0);
+	while (got < out_size && (n = (int)recv(s, out + got, out_size - got, 0)) > 0)
+		got += n;
+	close(s);
+	return got;
+}
+
 /* ---- broadcast listener (the LAN discovery's role) ----------------------------------- */
 static int bcast_sock = -1;
 int host_bcast_listen(int port)
