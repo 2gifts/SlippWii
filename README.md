@@ -34,7 +34,8 @@ with and help improve the project.
   a button press reaches the screen exactly when it does on a tournament console (Slippi Nintendont
   with the polling drift fix). A player has confirmed this with their own test equipment on a CRT.
   The details are in [`docs/INPUT_DELAY.md`](docs/INPUT_DELAY.md).
-- **Which delay?** Use **1** under about 50 ms of ping and **2** above that. It starts at 2.
+- **Which delay?** **1**, the one that plays like a console. It starts there. Try **2** only if a high
+  ping gives you hitches.
 - **High ping.** From about 90 ms of ping the Wii is near its limit, and you may see brief hitches.
   Opponents in your region play best.
 - **Your opponent** needs nothing special: they play you like anyone else on Slippi.

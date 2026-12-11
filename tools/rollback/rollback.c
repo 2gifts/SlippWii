@@ -2365,6 +2365,63 @@ static void clamp_stick(u8 *stick)
 		stick[0] = stick[1] = 0;
 }
 
+/* A read with no new answer takes the answer the SI holds.
+ *
+ * The SDK's PADRead gives a port PAD_ERR_TRANSFER when the SI's "new answer" flag is clear (SIGetResponse,
+ * 0x8034A32C: RDST), and Slippi's TriggerSendInput then plays the pad of the frame before: a press played a
+ * frame late. But the flag only says nobody has read the answer yet, and any read of the channel's input
+ * words clears it, not the game's alone: the kernel reads them for its input suggestions (so_exi.c: the snap,
+ * the read at the poll, the tick), and after a rollback the renewal reads again behind its early pad. With a
+ * controller in the Wii's port, 1 delay frame and 83 ms of ping, 20 to 116 of a game's 3600 reads came up
+ * empty, most of them just after one of those reads had found the answer (2026-12-10, J1210-016); with a calm
+ * connection none.
+ *
+ * The words hold the controller's newest answer all the same. So an empty read of the player's port takes them
+ * as PADRead does (0x8034DC94 on, without the flag's test): not while a transfer has the channel, not an answer
+ * with the error bit, through the SDK's own MakeStatus, and an answer that asks for its origin is left to
+ * PADRead. When nothing newer has come since the last read it makes the pad Slippi would have played again.
+ * Only in an online game: offline is the SDK's read alone.
+ *
+ * The words' address is the one the running game reads, not the disc's: Nintendont moves the game's SI from
+ * 0xCC006400 to the Wii's own at 0xCD806400 when it loads (kernel/Patch.c, DisableSIPatch; SIGetResponse's
+ * "lis r3, 0xCC00" at 0x8034A368). */
+#define SI_IS_CHAN_BUSY ((s32 (*)(s32))0x803494DCu)
+#define SI_INPUT(chan) ((volatile u32 *)(0xCD806404u + (u32)(chan) * 12))	/* SICnINBUFH, L */
+#define PAD_MAKE_STATUS 0x804D5C48u	/* pad.c's MakeStatus: (chan, PADStatus *, the two words) */
+
+/* The pad the SI's words make, as PADRead makes one: 0 when they hold none to play. */
+static int si_pad(u32 chan, u8 *pad)
+{
+	u32 data[2];
+	if (SI_IS_CHAN_BUSY((s32)chan))
+		return 0;
+	data[0] = SI_INPUT(chan)[0];
+	data[1] = SI_INPUT(chan)[1];
+	if (data[0] & 0x80000000u)
+		return 0;
+	((void (*)(s32, u8 *, u32 *))rd32(PAD_MAKE_STATUS))((s32)chan, pad, data);
+	if (pad[0] & 0x20)	/* (PAD_ORIGIN, 0x2000: PADRead reads the origin again and gives no pad) */
+		return 0;
+	pad[1] &= 0x7F;		/* (as PADRead: button &= ~0x0080) */
+	pad[0xA] = 0;
+	return 1;
+}
+
+__attribute__((noinline)) void rb_pad_fresh(u8 *status)
+{
+	u32 chan;
+	u8 made[PAD_REPORT_SIZE], *pad;
+	int i;
+	if (rd8(0x80479D30) != 8 || rd8(0x80479D33) != 2)
+		return;
+	chan = rd8(rd32(SDA_BASE + OFST_R13_ODB_ADDR) + ODB_INPUT_SOURCE_INDEX);
+	pad = status + chan * PAD_REPORT_SIZE;
+	if (chan > 3 || (s8)pad[0xA] != -3 || !si_pad(chan, made))
+		return;
+	for (i = 0; i < PAD_REPORT_SIZE; i++)
+		pad[i] = made[i];
+}
+
 void rb_early_pad(Engine *e)
 {
 	u8 raw[TXB_SIZE + 32];
@@ -2375,6 +2432,7 @@ void rb_early_pad(Engine *e)
 	if (e->early_valid || frame <= EARLY_FROM)
 		return;	/* (a second retrace in one rollback waits for its renewal) */
 	PADRead(e->early_pad);
+	rb_pad_fresh(e->early_pad);
 	pad = e->early_pad + rd8(odb + ODB_INPUT_SOURCE_INDEX) * PAD_REPORT_SIZE;
 	clamp_stick(pad + 2);
 	clamp_stick(pad + 4);

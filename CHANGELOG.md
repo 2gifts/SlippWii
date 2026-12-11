@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.4
+
+- **Inputs no longer land a frame late.** Since 1.8.0, now and then the game replayed the previous
+  frame's controller state instead of the new one, so a press came out one frame late. It happened
+  more the higher the ping (next to never at 45 ms, about 10 times a minute at 85 ms). Fixed: the
+  game always plays the controller's newest answer. Thanks to Smeag, who found the cause too.
+- **Delay Frames starts at 1**, the setting that plays like a tournament console. If you already
+  chose a delay, yours is kept: set it to 1 on the online character select screen.
+- **Lucky Stats uploads are faster.** By 0xburn.
+
 ## 1.8.3
 
 - **Several Slippi accounts on one Wii.** Sign in, sign out, switch and forget from *Slippi

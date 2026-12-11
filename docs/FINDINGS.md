@@ -118,6 +118,41 @@ tester found 1 delay frame in line with their offline results. What the loader's
 top of that online hasn't been measured since. The target is the console's timing, not the lowest
 number: a change that makes online faster than a tournament console misses it too.
 
+**A press played a frame late, now and then (1.8.0 to 1.8.3; fixed).** Melee's `PADRead` only
+takes a controller answer that nothing has read yet: the SI's new-answer flag clears on any read of
+the port's input words. Since 1.8.0 the kernel reads those words too, for the input suggestions it
+sends the opponent (the snap, a log-only read at each poll, the tick), and after a rollback the
+game's renewal reads a second time behind its early pad. When one of those came first, the game's
+read was empty and Slippi played the pad of the frame before. Measured on 1.8.3 with a GameCube
+controller in the port, 1 delay frame, a count of what each of the game's reads got (2026-12-10):
+
+| ping | empty reads a game, of about 3600 |
+|---|---|
+| 44 ms | 0, 0, 0, 1 (and 0 of 8135 with nobody moving) |
+| 60 ms | 1, 43, 5, 12 |
+| 83 ms | 3 to 116 over 24 games, most 15 to 45 |
+| 38 ms, the connection held 200-400 ms every 2 s | 326 to 388 (half of them with no newer answer to lose) |
+| 83 ms, suggestions off | 0, 1, 4, 0 (the renewal's second read) |
+
+The test bot never showed it: it writes its pad after the game's read. The fix is in the engine
+(`rb_pad_fresh`, rollback.c): an empty read of the player's port takes the answer the SI still
+holds, by the SDK's own routine, so the game plays the newest answer whoever read it first. On a
+Wii, 28 games across those four cells: every empty read filled (0 to 388 a game); on about 90,000
+answered reads the pad it makes was the SDK's own every time, some games with a person on the
+controller; no desync; the kernel's slow polls in play at 83 ms 0, 11, 9, 6 a run against the
+release's 1, 2, 23, 7. With a person
+pressing through six games at 83 ms (2026-12-11), 155 empty reads were filled and 61 of those pads
+were not the frame before's (2, 16, 11, 12, 0, 20 a game): inputs 1.8.3 played a frame late, on
+time with the fix. Still owed: a run of the player's own build (the runs above had the engine
+built for size).
+
+A contributor (Smeag) found the same cause and sent a kernel patch: the snap waits until the game
+has read, and the log-only read is skipped while an answer waits. Measured beside the release at
+83 ms it left 3, 1, 15, 3 empty reads a game against 31, 15, 32, 74: those after the tick and after
+the renewal's second read remain, which is why the fix went in the engine. His counter of "late
+frames avoided" (76 to 93 a game here) also counts the spare answer arriving before the kernel
+looks, so it reads several times high.
+
 **Offline, faster.** A fix once brought the visual buffer part back to life offline, which made
 offline half a frame faster than Slippi Nintendont's. It was undone on purpose: offline is the
 reference that online is measured against, so it stays what Slippi Nintendont gives.

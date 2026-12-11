@@ -21,7 +21,7 @@ void so_config_defaults(SoConfig *config)
 	strlcpy(config->stun_hosts, SO_STUN_HOSTS_DEFAULT, sizeof(config->stun_hosts));
 	strlcpy(config->app_version, SO_APP_VERSION_DEFAULT, sizeof(config->app_version));
 	config->client_name_mode = SO_CLIENT_NAME_MODE;
-	config->delay = 2;
+	config->delay = 1;	/* (the delay that equals a tournament console: docs/INPUT_DELAY.md; 2 until 1.8.3) */
 	config->rollback = 1;	/* (the default since 1.4.0; 0 in config.ini: the game waits for late inputs, as 1.3 did) */
 	config->boot_quiet_s = 60;
 	config->selftest_stage_pause_s = 3;

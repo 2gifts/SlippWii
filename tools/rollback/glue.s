@@ -169,7 +169,7 @@ pad_shim:
 	beq	33f
 	lwz	r11, 0x70(r12)			# Engine.early_valid
 	cmpwi	r11, 0
-	beq	33f
+	beq	38f
 	li	r11, 0
 	stw	r11, 0x70(r12)
 	addi	r9, r12, (0x78 - 4)		# Engine.early_pad
@@ -182,6 +182,14 @@ pad_shim:
 33:	lwz	r12, 0x74(r12)			# Engine.orig_input: on to Slippi's code
 	mtctr	r12
 	bctr
+38:	stwu	r1, -0x10(r1)			# the pad just read is the one played: an empty read
+	addi	r3, r1, (0x10 + 0x2C)		# takes the SI's answer (rb_pad_fresh)
+	bl	rb_pad_fresh			# (PADStatus[4])
+	addi	r1, r1, 0x10
+	bl	39f
+39:	mflr	r12
+	addi	r12, r12, (engine - 39b)
+	b	33b
 
 # early_shim: at 0x80019618, fn_800195FC's epilogue, where Slippi's hook branches
 # (leaving this address in r12) when it puts off a VI retrace's input renewal

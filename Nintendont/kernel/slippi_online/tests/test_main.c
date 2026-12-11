@@ -276,7 +276,7 @@ static void test_config(void)
 	so_config_defaults(&c);
 	CHECK_STR(c.mm_host, "mm.slippi.gg");
 	CHECK(so_config_is_real_mm(&c));
-	CHECK_INT(c.delay, 2);
+	CHECK_INT(c.delay, 1);
 	CHECK_INT(c.ping_display, 1);
 	so_config_parse(&c, ini, sizeof(ini) - 1);
 	CHECK_INT(c.ping_display, 0);
