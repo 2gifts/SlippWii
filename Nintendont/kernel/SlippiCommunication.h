@@ -5,7 +5,8 @@
 
 #define KEEPALIVE_MSG_BUF_SIZE 20
 #define REPLAY_MSG_BUF_SIZE MAX_TX_SIZE + 500 // Max transfer size plus some for other data
-#define HANDSHAKE_MSG_BUF_SIZE 128
+// The length prefix, a full console nickname, and the protocol fields can exceed 128 bytes.
+#define HANDSHAKE_MSG_BUF_SIZE 160
 
 typedef struct SlippiCommMsg {
 	u32 size;

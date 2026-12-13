@@ -110,6 +110,24 @@ def slp_file(raw):
             b'U\x08metadata{}}')
 
 
+def read_message(frame):
+    try:
+        return Reader(frame).value()
+    except (IndexError, KeyError, ValueError, struct.error) as exc:
+        # Older Wii builds can overrun the 128-byte handshake buffer with a
+        # long nickname. The token precedes the damaged position field, which
+        # this client does not use. Recover only that specific handshake layout.
+        pos_field = ubj_key('pos') + b'[$U#i\x08'
+        pos_offset = len(frame) - len(pos_field) - 8 - 2
+        if (len(frame) <= 124 or not frame.startswith(b'{' + ubj_key('type') + b'U\x01')
+                or frame[pos_offset:pos_offset + len(pos_field)] != pos_field):
+            raise ValueError('invalid mirror message') from exc
+        try:
+            return Reader(frame[:pos_offset] + b'}}').value()
+        except (IndexError, KeyError, ValueError, struct.error) as recovery_error:
+            raise ValueError('invalid mirror handshake') from recovery_error
+
+
 class Games:
     """Splits the stream into games: each starts with Event Payloads (0x35)
     and ends with Game End (0x39)."""
@@ -233,7 +251,7 @@ def run(args):
                     n = struct.unpack('>I', pending[:4])[0]
                     if len(pending) < 4 + n:
                         break
-                    msg = Reader(pending[4:4 + n]).value()
+                    msg = read_message(pending[4:4 + n])
                     pending = pending[4 + n:]
                     payload = msg.get('payload', {})
                     if msg.get('type') == HANDSHAKE:
@@ -246,7 +264,7 @@ def run(args):
                             print(f'mirror: the stream jumped ({cursor} -> {pos}); a replay may be cut')
                         games.feed(payload['data'])
                         cursor = struct.unpack('>Q', payload['nextPos'])[0]
-        except (OSError, ConnectionError, KeyError, struct.error) as e:
+        except (OSError, KeyError, ValueError, struct.error) as e:
             print(f'{time.strftime("%H:%M:%S")} mirror: disconnected ({e}); retrying')
             try:
                 s.close()

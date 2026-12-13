@@ -436,16 +436,15 @@ static u32 CheckForMultiGameAndRegion(unsigned int CurDICMD, u32 *ISOShift, u32 
  * Returns true if we've successfully passed a user-configured nickname.
  * Otherwise, return false if the nickname is empty.
  */
-static union {
-       WCHAR u16[512];
-       wchar_t u32[256];
-} tmpwchar;
-
 static bool PrepareSlippiNickname(void)
 {
 	// If the first byte isn't NUL, assume that the nickname was actually
 	// configured by slippi-wiiconf (we don't need to do anything else)
-	if (slippi_settings->nickname[0] != 0x00) return true;
+	if (slippi_settings->nickname[0] != 0x00) {
+		slippi_settings->nickname[sizeof(slippi_settings->nickname) - 1] = '\0';
+		DCFlushRange((void*)slippi_settings, sizeof(struct slippi_settings));
+		return true;
+	}
 
 	// Try to get the nickname entry from SYSCONF
 	u16 buf[11];
@@ -460,20 +459,19 @@ static bool PrepareSlippiNickname(void)
 	// If the size of the nickname is out-of-bounds
 	if ((buf[10] > 10) || (buf[10] == 0)) return false;
 
-	// Disgusting UTF16-to-UTF8 conversion?
-	static char utf8string[64];
-	wchar_t *wcptr = tmpwchar.u32;
-	WCHAR *wcs = buf;
-	int i;
-	for (i = 0; i < 64; i++) {
-		if (*wcs == 0) break;
-		*wcptr++ = *wcs++;
-	}
-	*wcptr = 0;
-	wcstombs(utf8string, tmpwchar.u32, 64);
+	// IPL.NIK stores the length in the last word, after up to ten characters.
+	wchar_t nickname[11];
+	unsigned int i;
+	for (i = 0; i < buf[10] && buf[i] != 0; i++)
+		nickname[i] = buf[i];
+	nickname[i] = 0;
 
-	// Write back to slippi_settings
-	memcpy(slippi_settings->nickname, utf8string, strnlen(utf8string, 31));
+	char utf8[sizeof(slippi_settings->nickname)];
+	size_t len = wcstombs(utf8, nickname, sizeof(utf8) - 1);
+	if (len == (size_t)-1 || len == 0)
+		return false;
+	utf8[len] = '\0';
+	memcpy(slippi_settings->nickname, utf8, len + 1);
 	DCFlushRange((void*)slippi_settings, sizeof(struct slippi_settings));
 
 	return true;
