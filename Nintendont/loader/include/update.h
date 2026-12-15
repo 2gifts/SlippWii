@@ -17,7 +17,8 @@ void SlippWii_Update(void);
  * as Check for Updates does. B while the network starts skips it. */
 void SlippWii_AutoUpdate(u32 now);
 
-/* The wired connection up (luckystats.c too): 0, or < 0. Gives up when `cancelled`, if given, says so. */
+/* The network up (luckystats.c too), as Wii Settings has it: 0; -ECANCELED when `cancelled`, if
+ * given, said to stop; -ETIMEDOUT after NET_START_MS; else < 0, IOS's error. */
 int SlippWii_NetworkStart(int (*cancelled)(void));
 
 /* tests (tools/update_wii_test.py): the launch argument "slippwii-update-test=URL;FOLDER", kept by

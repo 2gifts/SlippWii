@@ -183,7 +183,7 @@ static const char *desc_auto_update[] = {
 	"Says nothing if you have the",
 	"latest, and asks before it",
 	"installs one. B skips it.",
-	"Needs the wired LAN adapter.",
+	"Uses Wii Settings > Internet.",
 	NULL
 };
 static const char *const AutoUpdateStrings[NIN_AUTO_UPDATE_LAST] = {
@@ -195,7 +195,7 @@ static const char *desc_update[] = {
 	"on this card. No computer",
 	"needed.",
 	"",
-	"Needs the wired LAN adapter.",
+	"Uses Wii Settings > Internet.",
 	"Your account and your settings",
 	"are kept.",
 	NULL
