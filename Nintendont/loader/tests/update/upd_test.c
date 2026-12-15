@@ -76,6 +76,9 @@ int main(int argc, char **argv)
 		printf("%d\n", upd_version_cmp(argv[2], argv[3]));
 	} else if (argc == 5 && strcmp(argv[1], "due") == 0) {
 		printf("%d\n", upd_check_due(atoi(argv[2]), (uint32_t)strtoul(argv[3], NULL, 10), (uint32_t)strtoul(argv[4], NULL, 10)));
+	} else if (argc == 6 && strcmp(argv[1], "net") == 0) {
+		printf("%d\n", upd_net_usable(atoi(argv[2]), (uint32_t)strtoul(argv[3], NULL, 0),
+			(uint32_t)strtoul(argv[4], NULL, 0), atoi(argv[5])));
 	} else if (argc == 3 && strcmp(argv[1], "allowed") == 0) {
 		printf("%d\n", upd_name_allowed(argv[2]));
 	} else if (argc == 5 && strcmp(argv[1], "manifest") == 0) {

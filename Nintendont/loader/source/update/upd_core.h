@@ -71,6 +71,15 @@ int upd_version_cmp(const char *a, const char *b);
  * look), 4 monthly (30 days); 0, or anything else, never. A clock that went back is due. */
 int upd_check_due(int every, uint32_t now, uint32_t last);
 
+/* Whether the network is worth starting, from IOS's network settings as update.c reads them
+ * (/dev/net/ncd/manage, the kernel's so_net_link): `got` bit 0 when the link's state was read
+ * (`link`: 1 busy, 2 none, 3 wired, 4 Wi-Fi down, 5 Wi-Fi up), bit 1 when a chosen connection was
+ * found (`flags`: its flags, 0x01 wired), `config_read` when the settings themselves were read.
+ * Only a clear answer skips: nothing chosen in Wii Settings, or a wired connection with no link
+ * (no cable, no adapter). Wi-Fi, a busy link, or anything not read: go ahead. */
+enum { UPD_NET_OK = 0, UPD_NET_NONE_SET_UP, UPD_NET_NO_CABLE };
+int upd_net_usable(int got, uint32_t link, uint32_t flags, int config_read);
+
 void upd_sha256(const uint8_t *data, uint32_t len, uint8_t out[32]);
 uint32_t upd_crc32(const uint8_t *data, uint32_t len);
 uint32_t upd_crc32_more(uint32_t crc, const uint8_t *data, uint32_t len);	/* (a file in pieces: start from 0) */

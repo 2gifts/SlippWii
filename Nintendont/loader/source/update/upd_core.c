@@ -218,6 +218,15 @@ int upd_check_due(int every, uint32_t now, uint32_t last)
 	return now - last >= (every == 3 ? 7u : 30u) * 86400;
 }
 
+int upd_net_usable(int got, uint32_t link, uint32_t flags, int config_read)
+{
+	if (config_read && !(got & 2))
+		return UPD_NET_NONE_SET_UP;
+	if ((got & 2) && (flags & 0x01) && (got & 1) && link == 2)
+		return UPD_NET_NO_CABLE;
+	return UPD_NET_OK;
+}
+
 /* What another try may get past: a connection that broke or never came, a server's passing trouble. */
 int upd_worth_retry(int res)
 {
