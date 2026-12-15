@@ -47,8 +47,6 @@
 #endif
 
 #define NET_START_MS 20000
-#define NET_LINK_GRACE_MS 3000	/* a wired connection with no link: how long it may take to show one
-				 * (after an IOS reload the adapter comes back). To be measured on a Wii */
 #define CONNECT_MS 10000
 #define IDLE_MS 20000	/* a connection that says nothing for this long is given up */
 #define LAST_CHECK "slippwii/update_check.txt"	/* Auto Update: when a look last reached GitHub */
@@ -449,72 +447,12 @@ static int skip_pressed(void)
 /* ---- the network ---- */
 
 static int net_up;
-
-/* What IOS's network settings say (upd_net_usable), read only from /dev/net/ncd/manage, as the
- * kernel's so_net_link (slippi_online/so_platform.c) reads them for online's wired-only rule. */
-static int net_settings(void)
-{
-	static const char ncd[] ATTRIBUTE_ALIGN(32) = "/dev/net/ncd/manage";
-	/* the settings: 8 bytes, then three connections of 0x91C, each starting with its flags */
-	enum { GET_CONFIG = 0x03, GET_LINK_STATUS = 0x07, CONFIG_SIZE = 0x1B5C, CONNECTION_SIZE = 0x91C };
-	u8 *config = memalign(32, CONFIG_SIZE), *status = memalign(32, 32), *result = memalign(32, 32);
-	ioctlv *v = memalign(32, 2 * sizeof(ioctlv));
-	u32 link = 0, flags = 0;
-	int fd = -1, got = 0, config_read = 0, i;
-	if (!config || !status || !result || !v)
-		goto out;
-	fd = IOS_Open(ncd, 0);
-	if (fd < 0)
-		goto out;
-	memset(status, 0, 32);
-	memset(result, 0, 32);
-	/* (one vector out: with a second, as the settings' call has, IOS answers -4) */
-	v[0].data = status;
-	v[0].len = 32;
-	if (IOS_Ioctlv(fd, GET_LINK_STATUS, 0, 1, v) >= 0) {
-		link = ((u32)status[4] << 24) | ((u32)status[5] << 16) | ((u32)status[6] << 8) | status[7];
-		got |= 1;
-	}
-	memset(config, 0, CONFIG_SIZE);
-	v[0].data = config;
-	v[0].len = CONFIG_SIZE;
-	v[1].data = result;
-	v[1].len = 32;
-	if (IOS_Ioctlv(fd, GET_CONFIG, 0, 2, v) >= 0) {
-		config_read = 1;
-		for (i = 0; i < 3; i++) {
-			if ((config[8 + i * CONNECTION_SIZE] & 0x80) && !(got & 2)) {
-				flags = config[8 + i * CONNECTION_SIZE];
-				got |= 2;
-			}
-		}
-	}
-	IOS_Close(fd);
-out:
-	free(config);
-	free(status);
-	free(result);
-	free(v);
-	return upd_net_usable(got, link, flags, config_read);
-}
-
 int SlippWii_NetworkStart(int (*cancelled)(void))
 {
 	s64 t = gettime();
 	s32 res;
 	if (net_up)
 		return 0;
-	/* Nothing to start: say so at once, not after NET_START_MS */
-	while ((res = net_settings()) == UPD_NET_NO_CABLE && ms_since(t) < NET_LINK_GRACE_MS) {
-		if (cancelled && cancelled())
-			return -ECANCELED;
-		usleep(250 * 1000);
-	}
-	if (res == UPD_NET_NONE_SET_UP)
-		return -ENETUNREACH;
-	if (res == UPD_NET_NO_CABLE)
-		return -ENOLINK;
-	t = gettime();
 	net_init_async(NULL, NULL);
 	while ((res = net_get_status()) == -EBUSY) {
 		if (cancelled && cancelled())
@@ -569,36 +507,16 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 			if (res == -ECANCELED)
 				return;	/* (B: skipped) */
 			screen_clear();
-			if (res == -ENETUNREACH) {
-				say(MAROON, "Auto Update: no internet connection is set up.");
-				say(BLACK, "Skipped. Set one up in Wii Settings > Internet.");
-			} else if (res == -ENOLINK) {
-				say(MAROON, "Auto Update: the LAN adapter has no connection.");
-				say(BLACK, "Skipped this time. Check its cable.");
-			} else {
-				say(MAROON, "Auto Update: no network connection (%d).", res);
-				say(BLACK, "Skipped this time. Check Wii Settings > Internet.");
-			}
+			say(MAROON, "Auto Update: no network connection (%d).", res);
+			say(BLACK, "Skipped this time. Check Wii Settings > Internet.");
 			note();
 			return;
 		}
 		screen_clear();
-		if (res == -ENETUNREACH) {
-			say(MAROON, "No internet connection is set up.");
-			say(BLACK, "");
-			say(BLACK, "Set one up in Wii Settings > Internet (the LAN");
-			say(BLACK, "adapter or Wi-Fi) and try again.");
-		} else if (res == -ENOLINK) {
-			say(MAROON, "The LAN adapter has no connection.");
-			say(BLACK, "");
-			say(BLACK, "Check that it is plugged in and that its cable");
-			say(BLACK, "goes to your router, and try again.");
-		} else {
-			say(MAROON, "No network connection (%d).", res);
-			say(BLACK, "");
-			say(BLACK, "Check the connection in Wii Settings > Internet");
-			say(BLACK, "(the LAN adapter's cable, or Wi-Fi) and try again.");
-		}
+		say(MAROON, "No network connection (%d).", res);
+		say(BLACK, "");
+		say(BLACK, "Check the connection in Wii Settings > Internet");
+		say(BLACK, "(the LAN adapter's cable, or Wi-Fi) and try again.");
 		screen_ask("Back", NULL);
 		return;
 	}

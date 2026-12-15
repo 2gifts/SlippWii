@@ -228,22 +228,6 @@ def tests(exe, work, args):
                                    (4, noon + 29 * day, noon, 0), (4, noon + 30 * day, noon, 1), (4, noon - day, noon, 1)):
         check(f'due: every {every}, now {now}, last {last}', run(exe, 'due', every, now, last) == str(want))
 
-    # ---- Auto Update, Check for Updates: is a network set up (upd_net_usable) ----
-    # got: bit 0 the link read, bit 1 a chosen connection found. 0 go ahead, 1 nothing set up, 2 no cable.
-    for got, link, flags, read, want, what in (
-            (1, 3, 0x00, 1, 1, 'nothing chosen in Wii Settings'),
-            (0, 0, 0x00, 1, 1, 'nothing chosen, link unread'),
-            (3, 2, 0xa7, 1, 2, 'wired, no link'),
-            (3, 3, 0xa7, 1, 0, 'wired, link up'),
-            (3, 1, 0xa7, 1, 0, 'wired, link busy'),
-            (2, 0, 0xa7, 1, 0, 'wired, link unread'),
-            (3, 2, 0xa6, 1, 0, 'Wi-Fi, link none'),
-            (3, 4, 0xa6, 1, 0, 'Wi-Fi down'),
-            (3, 5, 0xa6, 1, 0, 'Wi-Fi up'),
-            (1, 2, 0x00, 0, 0, 'settings unread, link none'),
-            (0, 0, 0x00, 0, 0, 'nothing read')):
-        check(f'net: {what}', run(exe, 'net', got, link, flags, read) == str(want))
-
     # ---- what a release may put on the card ----
     _, layout = release_zip(1)
     for name in layout:

@@ -18,10 +18,8 @@ void SlippWii_Update(void);
  * Boot), else 0. */
 int SlippWii_AutoUpdate(u32 now);
 
-/* The network up (luckystats.c too), as Wii Settings has it: 0; -ENETUNREACH at once when no
- * connection is set up there; -ENOLINK within a few seconds when the wired one has no link (no
- * cable, no adapter); -ECANCELED when `cancelled`, if given, said to stop; -ETIMEDOUT after
- * NET_START_MS; else < 0, IOS's error. */
+/* The network up (luckystats.c too), as Wii Settings has it: 0; -ECANCELED when `cancelled`, if
+ * given, said to stop; -ETIMEDOUT after NET_START_MS; else < 0, IOS's error. */
 int SlippWii_NetworkStart(int (*cancelled)(void));
 
 /* tests (tools/update_wii_test.py): the launch argument "slippwii-update-test=URL;FOLDER", kept by
