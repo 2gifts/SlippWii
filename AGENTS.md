@@ -77,6 +77,7 @@ again.
 | `tools/rollback/` | The rollback savestate engine (PowerPC, runs inside Melee): `rollback.c`. Its PC test in `test/` |
 | `Nintendont/kernel/gecko/g_online_boot.bin` | The codes installed in Melee, built by `tools/build_online_boot.py` and committed |
 | `Nintendont/loader/source/` | The loader: menu, settings, making Slippi's files from the disc, *Check for Updates* |
+| `forwarder/` | The SlippWii Forwarder: installed in Priiloader, it starts `apps/SlippWii/boot.dol` from the card |
 | `tools/sweep/` | The Wii test harness: `run_sweep.py` (Wii against Slippi Dolphin), `lobby.py` (Teams and Party), `net_relay.py` (a simulated connection), `score.py` (the comparison table) |
 | `tools/latency/`, `tools/latency_probe/` | The input latency probe and its analysis |
 | `slippi-ssbm-asm*/` | Slippi's own online code, pinned. Not ours to change |

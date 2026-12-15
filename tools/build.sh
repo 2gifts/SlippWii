@@ -55,6 +55,14 @@ mkdir -p "$APP"
 cp loader/loader.dol "$APP/boot.dol"
 cp "$ROOT/release/apps/SlippWii/meta.xml" "$ROOT/release/apps/SlippWii/icon.png" "$APP/"
 echo "built: $(sha256sum loader/loader.dol | cut -c1-16)  -> $APP/boot.dol"
+# The forwarder: what Priiloader installs in place of SlippWii (forwarder/README.md).
+make -C "$ROOT/forwarder" clean >/dev/null
+make -C "$ROOT/forwarder" >> "$ROOT/build.log" 2>&1 || { grep -n -i "error" "$ROOT/build.log" | tail -20; exit 1; }
+FWD="$ROOT/dist/sd/apps/SlippWii Forwarder"
+mkdir -p "$FWD"
+cp "$ROOT/forwarder/build/forwarder.dol" "$FWD/boot.dol"
+cp "$ROOT/forwarder/meta.xml" "$FWD/"
+echo "built: $(sha256sum "$FWD/boot.dol" | cut -c1-16)  -> $FWD/boot.dol"
 if [ "$1" = "--sd" ] && [ -n "$2" ]; then
 	SD="/$(echo "$2" | tr -d ':' | tr 'A-Z' 'a-z')"
 	mkdir -p "$SD/apps/SlippWii"
