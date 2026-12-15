@@ -3,8 +3,8 @@
  * Asks GitHub what the latest release is and, if it is newer than this one, puts it on the card:
  * the same zip a person would extract there from a PC. The work is in update/upd_core.c and
  * upd_http.c (which tools/test_update.py tests on a PC); this file is the Wii's part: the network
- * (libogc's, through IOS: the connection Wii Settings has, wired or Wi-Fi; only the game needs
- * wired), the card (FatFs) and the screen.
+ * (libogc's, through IOS: the wired LAN adapter as Wii Settings has it), the card (FatFs) and the
+ * screen.
  *
  * Nothing leaves the console but the requests for the two files, to GitHub, and only when the
  * person asks: with Check for Updates, or by turning on Auto Update (Settings), which looks at a
@@ -447,6 +447,7 @@ static int skip_pressed(void)
 /* ---- the network ---- */
 
 static int net_up;
+
 int SlippWii_NetworkStart(int (*cancelled)(void))
 {
 	s64 t = gettime();
@@ -508,15 +509,15 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 				return;	/* (B: skipped) */
 			screen_clear();
 			say(MAROON, "Auto Update: no network connection (%d).", res);
-			say(BLACK, "Skipped this time. Check Wii Settings > Internet.");
+			say(BLACK, "Skipped this time. SlippWii needs the wired LAN adapter.");
 			note();
 			return;
 		}
 		screen_clear();
 		say(MAROON, "No network connection (%d).", res);
 		say(BLACK, "");
-		say(BLACK, "Check the connection in Wii Settings > Internet");
-		say(BLACK, "(the LAN adapter's cable, or Wi-Fi) and try again.");
+		say(BLACK, "SlippWii needs the wired LAN adapter, set up in");
+		say(BLACK, "Wii Settings > Internet. Check its cable and try again.");
 		screen_ask("Back", NULL);
 		return;
 	}
