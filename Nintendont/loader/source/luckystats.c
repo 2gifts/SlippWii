@@ -484,12 +484,14 @@ static int run(int changing)
 	return 1;
 }
 
-void LuckyStats_Run(u32 now, int send)
+int LuckyStats_Run(u32 now, int send)
 {
 	start_time = now;
 	start_ticks = gettime();
+	cancelled = 0;
 	if (send)
 		run(0);
+	return cancelled;
 }
 
 void LuckyStats_AccountChange(void)

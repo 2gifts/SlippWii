@@ -785,17 +785,17 @@ void SlippWii_Update(void)
 	ClearScreen();
 }
 
-void SlippWii_AutoUpdate(u32 now)
+int SlippWii_AutoUpdate(u32 now)
 {
 	int every = (ncfg->Config & NIN_CFG_SW_AUTO_UPDATE_MASK) >> NIN_CFG_BIT_SW_AUTO_UPDATE;
 	Outcome o;
 	start_time = now;
 	start_ticks = gettime();
 	if (every == NIN_AUTO_UPDATE_OFF)
-		return;
+		return 0;
 	pick_devices();
 	if (!upd_check_due(every, now, last_check()))
-		return;
+		return 0;
 	root[0] = 0;
 	unattended = 0;
 	quiet = 1;
@@ -803,6 +803,7 @@ void SlippWii_AutoUpdate(u32 now)
 	quiet = 0;
 	checked(&o);
 	ClearScreen();
+	return o.result == -ECANCELED;
 }
 
 #ifdef UPD_TEST_KEY

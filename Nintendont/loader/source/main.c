@@ -825,9 +825,8 @@ int main(int argc, char **argv)
 		if (!got_nick)
 			memcpy(slippi_settings->nickname, DEFAULT_NICKNAME, 32);
 
-		// Auto Boot (Settings): the last game chosen, unless B (AutoBootWanted)
-		if ((ncfg->Config & NIN_CFG_AUTO_BOOT) && !SlippWiiMenuTest)
-			autoBoot = AutoBootWanted();
+		// Auto Boot (Settings): the last game chosen, unless B (below: AutoBootWanted)
+		autoBoot = (ncfg->Config & NIN_CFG_AUTO_BOOT) && !SlippWiiMenuTest;
 	}
 
 	ReconfigVideo(rmode);
@@ -841,6 +840,22 @@ int main(int argc, char **argv)
 	else
 		ncfg->VideoMode &= ~NIN_VID_PROG;
 
+	// B at a start means the menu: B held from power-on, or pressed, stops whichever of these steps
+	// reads it first (FPAD_Cancel takes a held B once), and the rest are skipped
+	bool toMenu = false;
+
+	// The games saved since the last start, to Lucky Stats (nothing without the player's key for it)
+	if (LuckyStats_Run(PrepareSlippiRTC() + 946684800, argsboot == false && !SlippWiiMenuTest))
+		toMenu = true;
+
+	// Auto Update (Settings): a newer SlippWii, when it is time to look (update.c). Before Auto
+	// Boot's window: an update ends at the Homebrew Channel, so waiting for the window first is lost
+	if (!toMenu && argsboot == false && !SlippWiiMenuTest && !SlippWiiUpdateTest)
+		toMenu = SlippWii_AutoUpdate(PrepareSlippiRTC());
+
+	if (toMenu && !argsboot)
+		autoBoot = false;
+
 	// Auto Boot: a game that is no longer on the card opens the menu, with a word why
 	if (autoBoot && !argsboot && !AutoBootGameThere())
 	{
@@ -849,12 +864,9 @@ int main(int argc, char **argv)
 		sleep(3);
 	}
 
-	// The games saved since the last start, to Lucky Stats (nothing without the player's key for it)
-	LuckyStats_Run(PrepareSlippiRTC() + 946684800, argsboot == false && !SlippWiiMenuTest);
-
-	// Auto Update (Settings): a newer SlippWii, when it is time to look (update.c)
-	if (argsboot == false && !SlippWiiMenuTest && !SlippWiiUpdateTest)
-		SlippWii_AutoUpdate(PrepareSlippiRTC());
+	// Auto Boot: the last game chosen, unless B in its window
+	if (autoBoot && !argsboot)
+		autoBoot = AutoBootWanted();
 
 	// Not autobooting - loop in game selection GUI
 	bool SaveSettings = false;
