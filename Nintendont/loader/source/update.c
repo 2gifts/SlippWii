@@ -7,7 +7,9 @@
  * screen.
  *
  * Nothing leaves the console but the requests for the two files, to GitHub, and only when the
- * person asks. The account, the settings and the logs are never touched (upd_name_allowed).
+ * person asks: with Check for Updates, or by turning on Auto Update (Settings), which looks at a
+ * start as often as it says. The account, the settings and the logs are never touched
+ * (upd_name_allowed).
  */
 #include <gccore.h>
 #include <network.h>
@@ -47,6 +49,7 @@
 #define NET_START_MS 20000
 #define CONNECT_MS 10000
 #define IDLE_MS 20000	/* a connection that says nothing for this long is given up */
+#define LAST_CHECK "slippwii/update_check.txt"	/* Auto Update: when a look last reached GitHub */
 
 extern FATFS *devices[2];
 extern char launch_dir[];	/* main.c: where this app was started from ("sd:/apps/SlippWii/") */
@@ -296,6 +299,7 @@ static struct {
 } lines[MAX_LINES];
 static int line_count;
 static int unattended;	/* tests: nobody is there to press a button */
+static int quiet;	/* Auto Update, at a start: nothing to say unless there is a new version */
 
 static void screen_clear(void)
 {
@@ -417,6 +421,29 @@ static void step(const char *fmt, ...)
 	screen_draw(NULL, NULL);
 }
 
+/* Auto Update: what went wrong, for 3 s (A or B sooner), and on: the start is not held up by it. */
+static void note(void)
+{
+	int frames;
+	for (frames = 0; frames < 180; frames++) {
+		VIDEO_WaitVSync();
+		FPAD_Update();
+		if (Shutdown)
+			LoaderShutdown();
+		if (frames % 30 == 0)
+			screen_draw(NULL, NULL);
+		if (frames > 20 && (FPAD_OK(0) || FPAD_Cancel(0)))
+			break;
+	}
+}
+
+/* Auto Update: B while the network starts skips the look. */
+static int skip_pressed(void)
+{
+	FPAD_Update();
+	return FPAD_Cancel(0);
+}
+
 /* ---- the network ---- */
 
 static int net_up;
@@ -466,13 +493,24 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 	memset(o, 0, sizeof(*o));
 	pick_devices();
 	screen_clear();
-	step("Connecting to the network...");
+	step(quiet ? "Auto Update: connecting to the network... (B: skip)" : "Connecting to the network...");
 	t = gettime();
-	res = SlippWii_NetworkStart(NULL);
+	res = SlippWii_NetworkStart(quiet ? skip_pressed : NULL);
 	o->net_ms = ms_since(t);
 	if (res < 0) {
 		o->result = res;
 		strcpy(o->step, "network");
+		if (net_get_status() == -EBUSY)
+			net_deinit();	/* (skipped while it connected: not left running) */
+		if (quiet) {
+			if (res == -EBUSY)
+				return;	/* (B: skipped) */
+			screen_clear();
+			say(MAROON, "Auto Update: no network connection (%d).", res);
+			say(BLACK, "Skipped this time. SlippWii needs the wired LAN adapter.");
+			note();
+			return;
+		}
 		screen_clear();
 		say(MAROON, "No network connection (%d).", res);
 		say(BLACK, "");
@@ -490,6 +528,13 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 		o->result = res;
 		strcpy(o->step, "check");
 		screen_clear();
+		if (quiet) {
+			say(MAROON, "Auto Update: could not check for updates:");
+			say_error(o->err);
+			say(BLACK, "Skipped this time.");
+			note();
+			return;
+		}
 		if (res == 404) {
 			say(BLACK, "The latest release on GitHub has no update");
 			say(BLACK, "information. To update, get its zip with a computer:");
@@ -506,6 +551,8 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 	strcpy(o->latest, m.version);
 	if (upd_version_cmp(m.version, THIS_VERSION) <= 0) {
 		o->result = 1;
+		if (quiet)
+			return;
 		screen_clear();
 		say(BLACK, "SlippWii %s is the latest version.", THIS_VERSION);
 		if (strcmp(m.version, THIS_VERSION) != 0)
@@ -608,12 +655,70 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 	ExitToLoader(0);
 }
 
+/* Auto Update's record (LAST_CHECK): the clock at this start, and when a look last reached GitHub. */
+static u32 start_time;
+static s64 start_ticks;
+
+static u32 last_check(void)
+{
+	char path[64], text[16];
+	UINT got = 0;
+	FIL f;
+	snprintf(path, sizeof(path), "%s:/%s", data_dev, LAST_CHECK);
+	if (f_open_char(&f, path, FA_READ | FA_OPEN_EXISTING) != FR_OK)
+		return 0;
+	f_read(&f, text, sizeof(text) - 1, &got);
+	f_close(&f);
+	text[got] = 0;
+	return (u32)strtoul(text, NULL, 10);
+}
+
+static void checked(const Outcome *o)
+{
+	char path[64], text[16];
+	UINT wrote;
+	FIL f;
+	if (!start_time || !o->latest[0])
+		return;	/* (no clock, or GitHub was not reached: the next start looks again) */
+	snprintf(path, sizeof(path), "%s:/slippwii", data_dev);
+	f_mkdir_char(path);	/* (there already, most times) */
+	snprintf(path, sizeof(path), "%s:/%s", data_dev, LAST_CHECK);
+	snprintf(text, sizeof(text), "%lu\n", (unsigned long)(start_time + (u32)ticks_to_secs(diff_ticks(start_ticks, gettime()))));
+	if (f_open_char(&f, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
+		return;
+	f_write(&f, text, strlen(text), &wrote);
+	f_close(&f);
+	FlushDevices();
+}
+
 void SlippWii_Update(void)
 {
 	Outcome o;
 	root[0] = 0;
 	unattended = 0;
+	quiet = 0;
 	run(MANIFEST_URL, upd_release_key, 0, 0, &o);
+	checked(&o);
+	ClearScreen();
+}
+
+void SlippWii_AutoUpdate(u32 now)
+{
+	int every = (ncfg->Config & NIN_CFG_SW_AUTO_UPDATE_MASK) >> NIN_CFG_BIT_SW_AUTO_UPDATE;
+	Outcome o;
+	start_time = now;
+	start_ticks = gettime();
+	if (every == NIN_AUTO_UPDATE_OFF)
+		return;
+	pick_devices();
+	if (!upd_check_due(every, now, last_check()))
+		return;
+	root[0] = 0;
+	unattended = 0;
+	quiet = 1;
+	run(MANIFEST_URL, upd_release_key, 0, 0, &o);
+	quiet = 0;
+	checked(&o);
 	ClearScreen();
 }
 

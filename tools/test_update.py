@@ -220,6 +220,14 @@ def tests(exe, work, args):
                        ('2.0.0', '1.99.99', 1), ('1.4.0', '1.4.1', -1), ('1.5.0-beta.1', '1.4.0', 1)):
         check(f'version {a} against {b}', run(exe, 'version', a, b) == str(want))
 
+    # ---- Auto Update: when a start looks (upd_check_due) ----
+    day, noon = 86400, 9000 * 86400 + 12 * 3600
+    for every, now, last, want in ((0, noon, 0, 0), (5, noon, 0, 0), (1, noon, noon, 1), (2, noon, 0, 1), (3, noon, 0, 1),
+                                   (2, noon + 3600, noon, 0), (2, noon + 12 * 3600, noon, 1), (2, noon + 11 * 3600, noon, 0),
+                                   (2, noon - 3600, noon, 1), (3, noon + 6 * day, noon, 0), (3, noon + 7 * day, noon, 1),
+                                   (4, noon + 29 * day, noon, 0), (4, noon + 30 * day, noon, 1), (4, noon - day, noon, 1)):
+        check(f'due: every {every}, now {now}, last {last}', run(exe, 'due', every, now, last) == str(want))
+
     # ---- what a release may put on the card ----
     _, layout = release_zip(1)
     for name in layout:

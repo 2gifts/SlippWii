@@ -11,6 +11,12 @@
  * the Homebrew Channel instead (the app in memory is the old one). */
 void SlippWii_Update(void);
 
+/* "Auto Update" (Settings), at a start, `now` being the Wii's clock (local time, seconds): when
+ * it is due (upd_check_due), the same look as Check for Updates. It says nothing when this is the
+ * latest version, a few seconds' note when the look failed, and asks before it installs anything,
+ * as Check for Updates does. B while the network starts skips it. */
+void SlippWii_AutoUpdate(u32 now);
+
 /* The wired connection up (luckystats.c too): 0, or < 0. Gives up when `cancelled`, if given, says so. */
 int SlippWii_NetworkStart(int (*cancelled)(void));
 

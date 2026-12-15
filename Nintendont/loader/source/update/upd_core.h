@@ -65,6 +65,12 @@ int upd_manifest_read(const uint8_t *text, uint32_t len, const uint8_t *pubkey, 
  * a beta is older than its release). */
 int upd_version_cmp(const char *a, const char *b);
 
+/* "Auto Update" (update.c): whether a start at `now` looks for a newer version, when the last look
+ * that reached GitHub was at `last` (0: never). Both are the Wii's clock, local time, in seconds.
+ * `every`: 1 each start, 2 daily (the first start of each day), 3 weekly (7 days since the last
+ * look), 4 monthly (30 days); 0, or anything else, never. A clock that went back is due. */
+int upd_check_due(int every, uint32_t now, uint32_t last);
+
 void upd_sha256(const uint8_t *data, uint32_t len, uint8_t out[32]);
 uint32_t upd_crc32(const uint8_t *data, uint32_t len);
 uint32_t upd_crc32_more(uint32_t crc, const uint8_t *data, uint32_t len);	/* (a file in pieces: start from 0) */
