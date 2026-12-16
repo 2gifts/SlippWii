@@ -32,6 +32,10 @@ typedef struct _GCNCard_ctx {
 	u32 BlockOffLow;        // Low address of last modification.
 	u32 BlockOffHigh;       // High address of last modification.
 	u32 CARDWriteCount;     // Write count. (TODO: Is this used anywhere?)
+
+	// SlippWii: the system area's save in progress (GCNCard_SaveStep).
+	bool saving_system;	// The system area is being written.
+	u32 SystemSaveOff;	// Its next offset to write.
 } GCNCard_ctx;
 #ifdef GCNCARD_ENABLE_SLOT_B
 static GCNCard_ctx memCard[2] __attribute__((aligned(32)));
@@ -296,71 +300,109 @@ bool GCNCard_CheckChanges(void)
 /**
 * Save the memory card(s).
 */
-void GCNCard_Save(void)
+/* SlippWii: how much of a card one GCNCard_SaveStep writes, one card block. The kernel's
+ * main loop serves the disc between steps: a save in one go (up to the whole card) held
+ * up the disc reads that stream Melee's music, which stalled at the scene change after
+ * each save. */
+#define GCNCARD_SAVE_STEP 0x2000
+
+/* Write [off, off + len) of a card to its file. Returns true if written. */
+static bool GCNCard_WriteRange(GCNCard_ctx *ctx, u32 off, u32 len)
+{
+	FIL fd;
+	UINT wrote = 0;
+	so_fs_lock();	// Slippi Online: FatFS is shared with the kernel's report and log writer
+	int ret = f_open_main_drive(&fd, ctx->filename, FA_WRITE|FA_OPEN_EXISTING);
+	if (ret == FR_OK)
+	{
+		sync_before_read(&ctx->base[off], len);
+		if (f_lseek(&fd, off) == FR_OK)
+			f_write(&fd, &ctx->base[off], len, &wrote);
+		f_close(&fd);
+	}
+	else
+	{
+		dbgprintf("\r\nEXI: Unable to open memory card file %s: %u\r\n", ctx->filename, ret);
+	}
+	so_fs_unlock();
+	return wrote == len;
+}
+
+/**
+ * Save one step (at most GCNCARD_SAVE_STEP bytes) of the memory cards' unsaved changes.
+ * The general area goes first, then the system area (the directory and block map), so
+ * that a save cut short leaves the old directory over complete data.
+ * @return True if changes remain to be saved; false if everything is saved.
+ */
+bool GCNCard_SaveStep(void)
 {
 	if (TRIGame)
 	{
 		// Triforce doesn't use the standard EXI CARD interface.
-		return;
+		return false;
 	}
 
 	int slot;
 	for (slot = 0; slot < ARRAY_SIZE(memCard); slot++)
 	{
 		if (!GCNCard_IsEnabled(slot))
-		{
-			// Card isn't initialized.
 			continue;
+		GCNCard_ctx *const ctx = &memCard[slot];
+
+		if (ctx->BlockOffLow < ctx->BlockOffHigh)
+		{
+			// The general area. A write by the game meanwhile moves the range's
+			// ends (GCNCard_Write), so nothing it changes is missed.
+			u32 off = ctx->BlockOffLow;
+			u32 len = ctx->BlockOffHigh - off;
+			if (len > GCNCARD_SAVE_STEP)
+				len = GCNCARD_SAVE_STEP;
+			if (!GCNCard_WriteRange(ctx, off, len))
+				return false;	// (tried again at the next change)
+			ctx->BlockOffLow = off + len;
+			if (ctx->BlockOffLow >= ctx->BlockOffHigh)
+			{
+				ctx->BlockOffLow = 0xFFFFFFFF;
+				ctx->BlockOffHigh = 0x00000000;
+			}
+			return true;
 		}
 
-		// Does this card have any unsaved changes?
-		GCNCard_ctx *const ctx = &memCard[slot];
-		if (ctx->changed_system ||
-		    ctx->BlockOffLow < ctx->BlockOffHigh)
+		if (ctx->changed_system)
 		{
-//#ifdef DEBUG_EXI
-			//dbgprintf("EXI: Saving memory card in Slot %c...", (slot+'A'));
-//#endif
-			FIL fd;
-			so_fs_lock();	// Slippi Online: FatFS is shared with the kernel's report and log writer
-			int ret = f_open_main_drive(&fd, ctx->filename, FA_WRITE|FA_OPEN_EXISTING);
-			if (ret == FR_OK)
-			{
-				UINT wrote;
-				sync_before_read(ctx->base, ctx->size);
-
-				// Save the system area, if necessary.
-				if (ctx->changed_system)
-				{
-					f_lseek(&fd, 0);
-					f_write(&fd, ctx->base, 0xA000, &wrote);
-				}
-
-				// Save the general area, if necessary.
-				if (ctx->BlockOffLow < ctx->BlockOffHigh)
-				{
-					f_lseek(&fd, ctx->BlockOffLow);
-					f_write(&fd, &ctx->base[ctx->BlockOffLow],
-						(ctx->BlockOffHigh - ctx->BlockOffLow), &wrote);
-				}
-
-				f_close(&fd);
-//#ifdef DEBUG_EXI
-				//dbgprintf("Done!\r\n");
-//#endif
-			}
-			else
-			{
-				dbgprintf("\r\nEXI: Unable to open Slot %c memory card file: %u\r\n", (slot+'A'), ret);
-			}
-			so_fs_unlock();
-
-			// Reset the low/high offsets to indicate that everything has been saved.
-			ctx->BlockOffLow = 0xFFFFFFFF;
-			ctx->BlockOffHigh = 0x00000000;
+			// (again from the start if the game changed it during its save)
 			ctx->changed_system = false;
+			ctx->saving_system = true;
+			ctx->SystemSaveOff = 0;
+		}
+		if (ctx->saving_system)
+		{
+			u32 off = ctx->SystemSaveOff;
+			u32 len = 0xA000 - off;
+			if (len > GCNCARD_SAVE_STEP)
+				len = GCNCARD_SAVE_STEP;
+			if (!GCNCard_WriteRange(ctx, off, len))
+			{
+				ctx->saving_system = false;
+				ctx->changed_system = true;
+				return false;
+			}
+			ctx->SystemSaveOff = off + len;
+			if (ctx->SystemSaveOff >= 0xA000)
+				ctx->saving_system = false;
+			return true;
 		}
 	}
+	return false;
+}
+
+/**
+ * Save all of the memory cards' unsaved changes now (at exit).
+ */
+void GCNCard_Save(void)
+{
+	while (GCNCard_SaveStep())
+		;
 }
 
 /** Functions used by EXIDeviceMemoryCard(). **/
