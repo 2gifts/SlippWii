@@ -41,6 +41,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "font_zip.h"
 #include "dip.h"
 #include "unzip/unzip.h"
+#include "update.h"
 
 // Background image.
 #include "background_png.h"
@@ -263,6 +264,7 @@ void ExitToLoader(int ret)
 	UpdateScreen(); // Triple render to ensure it gets seen
 	GRRLIB_Render();
 	gprintf("Exiting Nintendont...\r\n");
+	SlippWii_NetworkSettle(0);	// a network start skipped with B, done before the System Menu (update.h)
 	sleep(3);
 	GRRLIB_FreeTexture(background);
 	GRRLIB_FreeTexture(screen_buffer);

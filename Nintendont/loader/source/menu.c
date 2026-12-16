@@ -163,6 +163,33 @@ static const char *desc_memcard_multi[] = {
 	"games.",
 	NULL
 };
+static const char *desc_auto_boot[] = {
+	"On: SlippWii starts the last",
+	"game you chose straight away,",
+	"without this menu.",
+	"",
+	"Hold B as it starts to come",
+	"here instead (it stays on).",
+	"If the game is not on the",
+	"card, the menu opens.",
+	NULL
+};
+static const char *desc_auto_update[] = {
+	"Looks on GitHub for a newer",
+	"SlippWii as it starts: each",
+	"start, or the first start of",
+	"a day, a week or a month.",
+	"",
+	"Says nothing if you have the",
+	"latest, and asks before it",
+	"installs one. B skips it",
+	"while it connects.",
+	"Needs the wired LAN adapter.",
+	NULL
+};
+static const char *const AutoUpdateStrings[NIN_AUTO_UPDATE_LAST] = {
+	"Off", "Each Start", "Daily", "Weekly", "Monthly",
+};
 static const char *desc_update[] = {
 	"Press A: looks on GitHub for a",
 	"newer SlippWii and installs it",
@@ -1065,7 +1092,10 @@ static const char *const *GetSettingsDescription(const MenuCtx *ctx)
 			return desc_memcard_blocks;
 		//case NIN_SETTINGS_MEMCARDMULTI: 
 		//	return desc_memcard_multi;
-		case NIN_CFG_AUTO_BOOT:
+		case NIN_CFG_BIT_AUTO_BOOT:
+			return desc_auto_boot;
+		case NIN_SETTINGS_AUTO_UPDATE:
+			return desc_auto_update;
 		default: 
 			return NULL;
 		}
@@ -1288,6 +1318,15 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 					ncfg->Config ^= (1 << ctx->settings.posX);
 			}
 			else switch (ctx->settings.posX) {
+			case NIN_SETTINGS_AUTO_UPDATE:
+			{
+				// Off, Each Start, Daily, Weekly, Monthly, and Off again
+				u32 every = ((ncfg->Config & NIN_CFG_SW_AUTO_UPDATE_MASK) >> NIN_CFG_BIT_SW_AUTO_UPDATE) + 1;
+				if (every >= NIN_AUTO_UPDATE_LAST)
+					every = NIN_AUTO_UPDATE_OFF;
+				ncfg->Config = (ncfg->Config & ~NIN_CFG_SW_AUTO_UPDATE_MASK) | (every << NIN_CFG_BIT_SW_AUTO_UPDATE);
+				break;
+			}
 			case NIN_SETTINGS_LANGUAGE:
 				ncfg->Language++;
 				if (ncfg->Language > NIN_LAN_DUTCH)
@@ -1464,6 +1503,13 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 				OptionStrings[ListLoopIndex],
 				(ncfg->Config & (1 << ListLoopIndex)) ? "On " : "Off" );
 		}
+
+		// Auto Update (update.c): how often a start looks for a newer SlippWii
+		u32 every = (ncfg->Config & NIN_CFG_SW_AUTO_UPDATE_MASK) >> NIN_CFG_BIT_SW_AUTO_UPDATE;
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+				"%-18s:%-10s", OptionStrings[ListLoopIndex],
+				AutoUpdateStrings[every < NIN_AUTO_UPDATE_LAST ? every : NIN_AUTO_UPDATE_OFF]);
+		ListLoopIndex++;
 
 		// Language setting.
 		u32 LanIndex = ncfg->Language;

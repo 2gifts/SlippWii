@@ -182,8 +182,26 @@ the Wii already has for online play.
   account, the settings or the logs). Then each file is written under a temporary name and read
   back; only when all are there do the new ones replace the old, the app itself last; and they are
   read back once more. A card that fails before the replacing leaves the old version untouched.
-- **What leaves the console:** the two requests, to GitHub, when the button is pressed. No account
-  data, no identifier.
+- **What leaves the console:** the two requests, to GitHub, when the button is pressed or Auto
+  Update looks. No account data, no identifier.
+
+**Auto Update** (*Nintendont Settings*: Off, Each Start, Daily, Weekly, Monthly) runs the same code
+as the loader starts, after Lucky Stats and before Auto Boot (an install ends at the Homebrew
+Channel, so nothing is waited for before it). It says nothing when the Wii is up to date, shows a
+3 s note when the look fails, and asks before an install. The time of each look is kept in
+`slippwii/update_check.txt`; `upd_check_due` (`update/upd_core.c`) decides whether one is due:
+Daily is a new UTC day, Weekly 7 days, Monthly 30, and a clock that went backwards counts as due. A
+look that failed counts too, so with no network Daily costs one 20 s wait a day, not one at every
+start. A look skipped with B doesn't count.
+
+**B at a start means the menu.** Lucky Stats' uploads, Auto Update while it connects and Auto
+Boot's window (15 frames, nothing on screen) each read B; the first to see it stops, the rest are
+skipped, and the menu opens. A network start skipped this way is not stopped: libogc's
+`net_deinit()` can only stop it between two IOS requests, one of which can take seconds, and a
+start stopped partway leaves IOS's network unusable for the kernel's own start (FINDINGS.md,
+*The loader*). It finishes in the background, *Check for Updates* joins it if it is still running,
+and `SlippWii_NetworkSettle` waits for it (at most 20 s) before the game, with "Finishing the
+network start..." on screen, and before the System Menu.
 
 The part that is the same on a Wii and a PC (`loader/source/update/`) is tested on a PC against a
 web server that plays GitHub and a folder that plays the card (`tools/test_update.py`), and on a

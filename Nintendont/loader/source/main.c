@@ -505,6 +505,47 @@ static u32 PrepareSlippiRTC(void)
 }
 
 
+/* Auto Boot (Settings): B held as SlippWii starts opens the menu instead, for this start only (the
+ * setting stays on). The game starts at once otherwise: 15 frames (a quarter of a second) are only
+ * for B to be read more than once, a Wii Remote's too. (Upstream Nintendont showed "B: Cancel
+ * Autoboot" for a million controller reads, as long as a Wii takes to do them, and turned the
+ * setting off.) */
+static bool AutoBootWanted(void)
+{
+	extern u32 Shutdown;	// menu.c
+	int frames;
+	for (frames = 0; frames < 15; frames++)
+	{
+		VIDEO_WaitVSync();
+		FPAD_Update();
+		if (Shutdown)
+			LoaderShutdown();
+		if (FPAD_Cancel(0))
+			return false;
+	}
+	return true;
+}
+
+/* Auto Boot: whether the game it would start is still on the card. (A disc in the drive is found
+ * out later, as when it is chosen in the menu.) */
+static bool AutoBootGameThere(void)
+{
+	char path[300];
+	FIL f;
+	if (ncfg->GamePath[0] == 0)
+		return false;
+	if (memcmp(ncfg->GamePath, "di", 3) == 0)
+		return true;
+	if (IsSupportedFileExt(ncfg->GamePath))
+		snprintf(path, sizeof(path), "%s:%s", GetRootDevice(), ncfg->GamePath);
+	else	// (an extracted game: its folder)
+		snprintf(path, sizeof(path), "%s:%ssys/bi2.bin", GetRootDevice(), ncfg->GamePath);
+	if (f_open_char(&f, path, FA_READ|FA_OPEN_EXISTING) != FR_OK)
+		return false;
+	f_close(&f);
+	return true;
+}
+
 static char dev_es[] ATTRIBUTE_ALIGN(32) = "/dev/es";
 
 extern vu32 FoundVersion;
@@ -523,6 +564,7 @@ int main(int argc, char **argv)
 
 	memset((void*)ncfg, 0, sizeof(NIN_CFG));
 	bool argsboot = false;
+	bool autoBoot = false;	// the game without the menu: a launcher's arguments, or Auto Boot
 	if(argc > 1 && strncmp(argv[1], "slippwii-menu-test=", 19) == 0)
 	{
 		// tests (menu.h, SlippWiiMenuTest): no settings in the arguments, so the loader's own are read
@@ -560,6 +602,7 @@ int main(int argc, char **argv)
 			{
 				gprintf(ARGSBOOT_STR);
 				argsboot = true;
+				autoBoot = true;
 			}
 		}
 	}
@@ -777,27 +820,8 @@ int main(int argc, char **argv)
 		if (!got_nick)
 			memcpy(slippi_settings->nickname, DEFAULT_NICKNAME, 32);
 
-		// Prevent autobooting if B is pressed
-		int i = 0;
-		while((ncfg->Config & NIN_CFG_AUTO_BOOT) && i < 1000000)
-		{
-			if (i == 0)
-			{
-				PrintBuildInfo();
-				PrintFormat(DEFAULT_SIZE, BLACK, 320 - 90, 
-					MENU_POS_Y + 20*10, "B: Cancel Autoboot");
-				GRRLIB_Render();
-				ClearScreen();
-			}
-
-			FPAD_Update();
-			if (FPAD_Cancel(0))
-			{
-				ncfg->Config &= ~NIN_CFG_AUTO_BOOT;
-				break;
-			}
-			i++;
-		}
+		// Auto Boot (Settings): the last game chosen, unless B (below: AutoBootWanted)
+		autoBoot = (ncfg->Config & NIN_CFG_AUTO_BOOT) && !SlippWiiMenuTest;
 	}
 
 	ReconfigVideo(rmode);
@@ -811,12 +835,37 @@ int main(int argc, char **argv)
 	else
 		ncfg->VideoMode &= ~NIN_VID_PROG;
 
+	// B at a start means the menu: B held from power-on, or pressed, stops whichever of these steps
+	// reads it first (FPAD_Cancel takes a held B once), and the rest are skipped
+	bool toMenu = false;
+
 	// The games saved since the last start, to Lucky Stats (nothing without the player's key for it)
-	LuckyStats_Run(PrepareSlippiRTC() + 946684800, argsboot == false && !SlippWiiMenuTest);
+	if (LuckyStats_Run(PrepareSlippiRTC() + 946684800, argsboot == false && !SlippWiiMenuTest))
+		toMenu = true;
+
+	// Auto Update (Settings): a newer SlippWii, when it is time to look (update.c). Before Auto
+	// Boot's window: an update ends at the Homebrew Channel, so waiting for the window first is lost
+	if (!toMenu && argsboot == false && !SlippWiiMenuTest && !SlippWiiUpdateTest)
+		toMenu = SlippWii_AutoUpdate(PrepareSlippiRTC());
+
+	if (toMenu && !argsboot)
+		autoBoot = false;
+
+	// Auto Boot: a game that is no longer on the card opens the menu, with a word why
+	if (autoBoot && !argsboot && !AutoBootGameThere())
+	{
+		autoBoot = false;
+		ShowMessageScreen("Auto Boot: the last game is not on the card. Choose one.");
+		sleep(3);
+	}
+
+	// Auto Boot: the last game chosen, unless B in its window
+	if (autoBoot && !argsboot)
+		autoBoot = AutoBootWanted();
 
 	// Not autobooting - loop in game selection GUI
 	bool SaveSettings = false;
-	if(!(ncfg->Config & NIN_CFG_AUTO_BOOT))
+	if(!autoBoot)
 	{
 		SaveSettings = Menu_DeviceSelection();
 	}
@@ -1031,6 +1080,9 @@ int main(int argc, char **argv)
 		__SYS_UnlockSram(1); // 1 -> write changes
 		while(!__SYS_SyncSram());
 	}
+
+	// A network start skipped with B (Lucky Stats, Auto Update) done before the game (update.h)
+	SlippWii_NetworkSettle(argsboot == false);
 
 	//sync changes
 	CloseDevices();

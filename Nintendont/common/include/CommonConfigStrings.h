@@ -17,6 +17,7 @@ const char* OptionStrings[] =
 	"Drive Access LED",
 	"Auto Boot",
 	
+	"Auto Update",
 	"Language",
 	"Video",
 	"Videomode",

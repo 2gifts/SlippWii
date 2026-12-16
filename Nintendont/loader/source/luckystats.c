@@ -427,8 +427,8 @@ static int run(int changing)
 	if (res == LS_OK)
 		res = ls_run(&config, (devices[DEV_SD] ? 1 : 0) | (devices[DEV_USB] ? 2 : 0), home, &sent, &later);
 	memset(&config, 0, sizeof(config));
-	if (net_get_status() == -EBUSY)
-		net_deinit();	/* (skipped while it connected: not left running) */
+	if (!cancelled && net_get_status() == -EBUSY)
+		net_deinit();	/* (timed out while it connected: not left running. Skipped: on in the background, update.h) */
 
 	snprintf(said, sizeof(said), "%d new game%s sent to Lucky Stats.", sent, sent == 1 ? "" : "s");
 	switch (res) {
@@ -484,12 +484,14 @@ static int run(int changing)
 	return 1;
 }
 
-void LuckyStats_Run(u32 now, int send)
+int LuckyStats_Run(u32 now, int send)
 {
 	start_time = now;
 	start_ticks = gettime();
+	cancelled = 0;
 	if (send)
 		run(0);
+	return cancelled;
 }
 
 void LuckyStats_AccountChange(void)
