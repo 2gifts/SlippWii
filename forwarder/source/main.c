@@ -60,8 +60,8 @@ static void video_init(void)
 		VIDEO_WaitVSync();
 }
 
-/* SlippWii isn't there, or is cut short: say so, then go to the Wii Menu (not back into Priiloader's autoboot,
- * which would start this again). */
+/* SlippWii isn't there, or is cut short: say so, then go to the Wii Menu (not back into
+ * Priiloader's autoboot, which would start this again). */
 static void fail(void)
 {
 	console_init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight, rmode->fbWidth * VI_DISPLAY_PIX_SZ);

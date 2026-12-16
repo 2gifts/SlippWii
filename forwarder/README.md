@@ -8,7 +8,8 @@ SlippWii.
 
 Priiloader's *Load/Install File* copies the chosen .dol into the Wii's internal storage
 (`/title/00000001/00000002/data/main.bin`), and *Autoboot: Installed File* starts that copy at
-every boot (`InstallLoadDOL()` and `AutoBootDol()` in Priiloader's `src/priiloader/source/main.cpp`).
+every boot (`InstallLoadDOL()` and `AutoBootDol()` in Priiloader's
+`src/priiloader/source/main.cpp`).
 SlippWii's *Check for Updates* writes the new release to the card, so an installed SlippWii would
 keep starting the old version and offer the same update every time.
 
@@ -33,14 +34,16 @@ The IOS isn't reloaded: libogc 2.13's startup doesn't, and `meta.xml` has `<no_i
 `<ahb_access/>`, which Priiloader stores with the installed file. So SlippWii starts as it does from
 the Homebrew Channel.
 
-If SlippWii isn't found, or its .dol is cut short, it says so for 10 seconds and goes to the Wii Menu. It sets Priiloader's
-"Pune" magic word first, so Priiloader doesn't autoboot the forwarder again.
+If SlippWii isn't found, or its .dol is cut short, it says so for 10 seconds and goes to the Wii
+Menu. It sets Priiloader's "Pune" magic word first, so Priiloader doesn't autoboot the forwarder
+again.
 
 The forwarders that came before this one work the same way: jmlee337's
 [Nintendont Forwarder for Priiloader](https://github.com/jmlee337/Nintendont-Forwarder-for-Priiloader),
-and Slippi Nintendont's (`Nintendont/ci/slippi-nintendont-forwarder/`). They look only in Nintendont's
-folders, pass no `argv`, and ship the booter as a binary. This forwarder builds its booter from
-source, after Dimok and Segher Boessenkool's GPLv2 app booter (WiiFlow's `resources/app_booter`).
+and Slippi Nintendont's (`Nintendont/ci/slippi-nintendont-forwarder/`). They look only in
+Nintendont's folders, pass no `argv`, and ship the booter as a binary. This forwarder builds its
+booter from source, after Dimok and Segher Boessenkool's GPLv2 app booter (WiiFlow's
+`resources/app_booter`).
 
 ## Install (on the Wii)
 
