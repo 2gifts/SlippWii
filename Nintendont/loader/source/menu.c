@@ -182,7 +182,8 @@ static const char *desc_auto_update[] = {
 	"",
 	"Says nothing if you have the",
 	"latest, and asks before it",
-	"installs one. B skips it.",
+	"installs one. B skips it",
+	"while it connects.",
 	"Needs the wired LAN adapter.",
 	NULL
 };

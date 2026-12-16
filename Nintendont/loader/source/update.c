@@ -696,12 +696,14 @@ static u32 last_check(void)
 	return (u32)strtoul(text, NULL, 10);
 }
 
-static void checked(const Outcome *o)
+/* The time of a look, for Auto Update's Daily, Weekly and Monthly. `tried`: a look that failed
+ * counts too (Auto Update: with no network, Daily means one 20 s wait a day, not one a start). */
+static void checked(const Outcome *o, int tried)
 {
 	char path[64], text[16];
 	UINT wrote;
 	FIL f;
-	if (!start_time || !o->latest[0])
+	if (!start_time || (!o->latest[0] && !tried))
 		return;	/* (no clock, or GitHub was not reached: the next start looks again) */
 	snprintf(path, sizeof(path), "%s:/slippwii", data_dev);
 	f_mkdir_char(path);	/* (there already, most times) */
@@ -721,7 +723,7 @@ void SlippWii_Update(void)
 	unattended = 0;
 	quiet = 0;
 	run(MANIFEST_URL, upd_release_key, 0, 0, &o);
-	checked(&o);
+	checked(&o, 0);
 	ClearScreen();
 }
 
@@ -741,7 +743,7 @@ int SlippWii_AutoUpdate(u32 now)
 	quiet = 1;
 	run(MANIFEST_URL, upd_release_key, 0, 0, &o);
 	quiet = 0;
-	checked(&o);
+	checked(&o, o.result != -ECANCELED);	/* (skipped with B: the next start looks again) */
 	ClearScreen();
 	return o.result == -ECANCELED;
 }

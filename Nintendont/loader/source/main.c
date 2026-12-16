@@ -505,22 +505,17 @@ static u32 PrepareSlippiRTC(void)
 }
 
 
-/* Auto Boot (Settings): the time to cancel it. B held as SlippWii starts, or pressed in these 2 s,
- * opens the menu instead: for this start only, the setting stays on. (Upstream Nintendont counted
- * a million controller reads here, as long as a Wii takes to do them, and turned the setting off.) */
+/* Auto Boot (Settings): B held as SlippWii starts opens the menu instead, for this start only (the
+ * setting stays on). The game starts at once otherwise: 15 frames (a quarter of a second) are only
+ * for B to be read more than once, a Wii Remote's too. (Upstream Nintendont showed "B: Cancel
+ * Autoboot" for a million controller reads, as long as a Wii takes to do them, and turned the
+ * setting off.) */
 static bool AutoBootWanted(void)
 {
 	extern u32 Shutdown;	// menu.c
 	int frames;
-	for (frames = 0; frames < 120; frames++)
+	for (frames = 0; frames < 15; frames++)
 	{
-		if (frames % 30 == 0)
-		{
-			PrintBuildInfo();
-			PrintFormat(DEFAULT_SIZE, BLACK, 320 - 90, MENU_POS_Y + 20*10, "B: Cancel Autoboot");
-			GRRLIB_Render();
-			ClearScreen();
-		}
 		VIDEO_WaitVSync();
 		FPAD_Update();
 		if (Shutdown)
