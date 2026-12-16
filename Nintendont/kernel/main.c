@@ -532,8 +532,9 @@ int _main( int argc, char *argv[] )
 		{
 			if(TimerDiffSeconds(Now) > 2) /* after 3 second earliest */
 			{
-				GCNCard_Save();
-				SaveCard = false;
+				// One step a pass: the disc is served between steps (GCNCard.c)
+				if (!GCNCard_SaveStep())
+					SaveCard = false;
 			}
 		}
 		else if(UseUSB && TimerDiffSeconds(USBReadTimer) > 149) /* Read random sector every 2 mins 30 secs */

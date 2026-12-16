@@ -43,6 +43,12 @@ bool GCNCard_CheckChanges(void);
  */
 void GCNCard_Save(void);
 
+/**
+ * Save one step of the memory cards' unsaved changes.
+ * @return True if changes remain to be saved.
+ */
+bool GCNCard_SaveStep(void);
+
 /** Functions used by EXIDeviceMemoryCard(). **/
 
 void GCNCard_ClearWriteCount(int slot);

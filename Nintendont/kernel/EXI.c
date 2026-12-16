@@ -830,6 +830,15 @@ void EXIUpdateRegistersNEW( void )
 				{
 					case EXI_DEV_MEMCARD_A:
 
+						if (!slippi_use_port_a && GCNCard_IsEnabled(0)) {
+							// SlippWii: an emulated memory card in slot A (Slippi in
+							// slot B). Its block reads and writes come by DMA: give
+							// them to the card, as Nintendont does. Slippi's code
+							// below only acknowledges them, with no data.
+							EXIDeviceMemoryCard(0, ptr, len, mode);
+							break;
+						}
+
 						if (slippi_use_port_a && mode == 1) {
 							// Write data received by DMA to SlippiMemory
 							// Sync is necessary because data was written from PPC
@@ -917,6 +926,17 @@ void EXIUpdateRegistersNEW( void )
 							write32( EXI_CMD_0, 0 ); //exit EXIDMA / EXIImm
 							sync_after_write( (void*)EXI_BASE, 0x20 );
 							so_exi_after_ack();	// the game runs on meanwhile
+							break;
+						}
+
+						if (GCNCard_IsEnabled(0)) {
+							// SlippWii: with an emulated card in slot A, the memory
+							// card library is at work on channel 0, and the interrupt
+							// below would reach it as the end of its own transfer (the
+							// hang described above). Acknowledge with no interrupt,
+							// as for the online commands.
+							write32( EXI_CMD_0, 0 ); //exit EXIDMA / EXIImm
+							sync_after_write( (void*)EXI_BASE, 0x20 );
 							break;
 						}
 
