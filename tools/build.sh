@@ -1,8 +1,22 @@
 #!/bin/sh
 # Build SlippWii (Slippi Nintendont with Slippi Online) from Git Bash.
 # make cannot handle a space in the path ("Melee Decomp"), so such a checkout is
-# built through the drive letter W: (subst). Usage: sh tools/build.sh [--sd E:]
+# built through the drive letter W: (subst). Usage: sh tools/build.sh [--sd E: [--forwarder]]
+# --sd copies SlippWii to that card; --forwarder copies the SlippWii Forwarder there too.
 set -e
+SD_DRIVE=
+FORWARDER=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--sd) [ -n "$2" ] || { echo "--sd needs a drive, e.g. --sd E:" >&2; exit 1; }; SD_DRIVE="$2"; shift 2 ;;
+	--forwarder) FORWARDER=1; shift ;;
+	*) echo "unknown argument: $1 (usage: sh tools/build.sh [--sd E: [--forwarder]])" >&2; exit 1 ;;
+	esac
+done
+if [ -n "$FORWARDER" ] && [ -z "$SD_DRIVE" ]; then
+	echo "--forwarder copies to the card: give --sd too" >&2
+	exit 1
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 case "$ROOT" in
 *" "*)
@@ -55,10 +69,22 @@ mkdir -p "$APP"
 cp loader/loader.dol "$APP/boot.dol"
 cp "$ROOT/release/apps/SlippWii/meta.xml" "$ROOT/release/apps/SlippWii/icon.png" "$APP/"
 echo "built: $(sha256sum loader/loader.dol | cut -c1-16)  -> $APP/boot.dol"
-if [ "$1" = "--sd" ] && [ -n "$2" ]; then
-	SD="/$(echo "$2" | tr -d ':' | tr 'A-Z' 'a-z')"
+# The forwarder: what Priiloader installs in place of SlippWii (forwarder/README.md).
+make -C "$ROOT/forwarder" clean >/dev/null
+make -C "$ROOT/forwarder" >> "$ROOT/build.log" 2>&1 || { grep -n -i "error" "$ROOT/build.log" | tail -20; exit 1; }
+FWD="$ROOT/dist/sd/apps/SlippWii Forwarder"
+mkdir -p "$FWD"
+cp "$ROOT/forwarder/build/forwarder.dol" "$FWD/boot.dol"
+cp "$ROOT/forwarder/meta.xml" "$FWD/"
+echo "built: $(sha256sum "$FWD/boot.dol" | cut -c1-16)  -> $FWD/boot.dol"
+if [ -n "$SD_DRIVE" ]; then
+	SD="/$(echo "$SD_DRIVE" | tr -d ':' | tr 'A-Z' 'a-z')"
 	mkdir -p "$SD/apps/SlippWii"
 	cp "$APP"/* "$SD/apps/SlippWii/"
-	powershell -Command "Write-VolumeCache $(echo "$2" | tr -d ':')"
-	echo "copied to $2"
+	if [ -n "$FORWARDER" ]; then
+		mkdir -p "$SD/apps/SlippWii Forwarder"
+		cp "$FWD"/* "$SD/apps/SlippWii Forwarder/"
+	fi
+	powershell -Command "Write-VolumeCache $(echo "$SD_DRIVE" | tr -d ':')"
+	echo "copied to $SD_DRIVE${FORWARDER:+ (with the forwarder)}"
 fi

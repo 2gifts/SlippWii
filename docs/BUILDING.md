@@ -43,6 +43,7 @@ includes have been generated.
 | `tools/slippi_files.py` | Slippi's pinned files; `netplay.gct`, and a PC-side patcher for development |
 | `tools/slippi_version.py` | Which Slippi the checkout builds for: 3.6.4, or the version after it ([NEXT_SLIPPI.md](NEXT_SLIPPI.md)) |
 | `Nintendont/loader/source/hsd_links.c`, `tools/hsd_links.py` | The next Slippi's two game files whose pictures and models are links into the disc: resolved on the Wii, and the same in Python |
+| `forwarder/` | The SlippWii Forwarder: what Priiloader installs to start SlippWii from the card ([its README](../forwarder/README.md)); `build.sh` builds it into `dist/sd/apps/SlippWii Forwarder/` |
 | `tools/make_release.py` | The release zip (the SD card's files, with the manifest of what the Wii must make) |
 | `tools/make_beta.py` | A beta's zip, as rollback's betas were: an app alone (`apps/SlippWii-Rollback`), beside an installed SlippWii |
 | `tools/menu_shot.py` | A picture of the loader's Slippi Settings page from a capture card, with nobody at the console |
