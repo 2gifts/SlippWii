@@ -60,7 +60,7 @@ static void video_init(void)
 		VIDEO_WaitVSync();
 }
 
-/* SlippWii isn't there: say so, then go to the Wii Menu (not back into Priiloader's autoboot,
+/* SlippWii isn't there, or is cut short: say so, then go to the Wii Menu (not back into Priiloader's autoboot,
  * which would start this again). */
 static void fail(void)
 {
@@ -71,7 +71,7 @@ static void fail(void)
 	VIDEO_WaitVSync();
 	printf("\n\n\n    SlippWii Forwarder\n\n"
 	       "    SlippWii was not found in apps/SlippWii/boot.dol\n"
-	       "    on the SD card or a USB drive.\n\n"
+	       "    on the SD card or a USB drive, or the file is damaged.\n\n"
 	       "    Going to the Wii Menu in 10 seconds.\n");
 	sleep(10);
 	*(vu32 *)PRIILOADER_MAGIC_ADDR = PRIILOADER_MAGIC_PUNE;
@@ -100,8 +100,22 @@ static u32 load(const char *dev, const DISC_INTERFACE *io, char *path, size_t pa
 		fclose(f);
 	}
 	fatUnmount(dev);
+	/* (fatUnmount doesn't: in libogc 2.13 it only frees libdvm's wrapper of io) */
 	io->shutdown();
 	return got;
+}
+
+/* The .dol's sections all lie within the size bytes read, so the booter copies nothing from
+ * past its end (a truncated file). */
+static bool dol_fits(u32 size)
+{
+	const u32 *pos = (const u32 *)DOL_ADDR, *len = pos + 36;
+	int i;
+
+	for (i = 0; i < 18; i++)
+		if (len[i] && (pos[i] > size || len[i] > size - pos[i]))
+			return false;
+	return true;
 }
 
 /* argv[0] = path, in libogc's form: the booter puts the struct at SlippWii's entry point + 8,
@@ -130,9 +144,9 @@ int main(void)
 	video_init();
 
 	size = load("sd", &__io_wiisd, path, sizeof(path));
-	if (!size)
+	if (!size || !dol_fits(size))
 		size = load("usb", &__io_usbstorage, path, sizeof(path));
-	if (!size) {
+	if (!size || !dol_fits(size)) {
 		fail();
 		return 0;
 	}
