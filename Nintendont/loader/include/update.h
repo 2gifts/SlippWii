@@ -22,6 +22,10 @@ int SlippWii_AutoUpdate(u32 now);
  * given, said to stop; -ETIMEDOUT after NET_START_MS; else < 0, IOS's error. */
 int SlippWii_NetworkStart(int (*cancelled)(void));
 
+/* Before the game: a network start skipped with B, which carries on in the background, finished
+ * (update.c). `show`: the wait on screen. */
+void SlippWii_NetworkSettle(int show);
+
 /* tests (tools/update_wii_test.py): the launch argument "slippwii-update-test=URL;FOLDER", kept by
  * main.c. Only a test build acts on it (source/update_test.inc): there SlippWii_UpdateTest runs the
  * update by itself and returns 1. In every other build it returns 0 and does nothing. */

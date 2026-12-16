@@ -1086,6 +1086,9 @@ int main(int argc, char **argv)
 		while(!__SYS_SyncSram());
 	}
 
+	// A network start skipped with B (Lucky Stats, Auto Update) done before the game (update.h)
+	SlippWii_NetworkSettle(argsboot == false);
+
 	//sync changes
 	CloseDevices();
 

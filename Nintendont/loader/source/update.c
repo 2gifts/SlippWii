@@ -468,6 +468,27 @@ int SlippWii_NetworkStart(int (*cancelled)(void))
 	return 0;
 }
 
+/* A start skipped with B is not stopped there: net_deinit can only stop libogc's start between two
+ * of its IOS requests, and one (the sockets' start, the wait for an address) can take seconds, with
+ * the screen still saying B skips. It carries on by itself instead, and SlippWii_NetworkStart picks
+ * it up again if it is wanted. The game is not started over it: main.c waits for it here first.
+ * It is waited for, not stopped: one stopped part way leaves IOS's network half started, and the
+ * kernel's own start (kernel/net.c NCDInit: once, no retry) then got no socket for online
+ * ("Failed to create mm client"). Stopped only after NET_START_MS, as SlippWii_NetworkStart does.
+ * `show`: the wait on screen. */
+void SlippWii_NetworkSettle(int show)
+{
+	s64 t = gettime();
+	if (net_up || net_get_status() != -EBUSY)
+		return;
+	if (show)
+		ShowMessageScreen("Finishing the network start...");
+	while (net_get_status() == -EBUSY && ms_since(t) < NET_START_MS)
+		usleep(50 * 1000);
+	if (net_get_status() == -EBUSY)
+		net_deinit();
+}
+
 /* ---- the update ---- */
 
 static uint8_t *kept_zip;	/* tests: the zip that was installed */
@@ -502,8 +523,8 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 	if (res < 0) {
 		o->result = res;
 		strcpy(o->step, "network");
-		if (net_get_status() == -EBUSY)
-			net_deinit();	/* (skipped while it connected: not left running) */
+		if (res != -ECANCELED && net_get_status() == -EBUSY)
+			net_deinit();	/* (timed out while it connected: not left running) */
 		if (quiet) {
 			if (res == -ECANCELED)
 				return;	/* (B: skipped) */
