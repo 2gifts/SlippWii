@@ -28,4 +28,10 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
 bool GenerateMemCard(const char *MemCard, u32 BI2region);
 
+/**
+ * Put back a memory card that a save cut short left as NAME.bak (see MemCard.c).
+ * @param MemCard Memory card filename (NAME.raw).
+ */
+void RestoreMemCard(const char *MemCard);
+
 #endif
