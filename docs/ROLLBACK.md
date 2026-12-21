@@ -357,7 +357,7 @@ opponent (2026-11-15).
   too, so the kernel adds the codes that are on to that codeset as it loads it (`so_files.c`,
   `so_gct_append`; the codeset is 57 KB of the 64 KB its buffer holds, and all of these are under
   1 KB). The Screen setting's code goes with them: it is Dolphin's "Widescreen 16:9" byte for byte.
-  A boot without the online codeset (no account, Slippi on port A) gets them after its other codes
+  A boot without the online codeset (no account) gets them after its other codes
   (`Patch.c`, `SlippWiiOptionalCodes`).
 - **Where they are kept.** Bits 16-24 of the loader's settings (`CommonConfig.h`, `NIN_CFG_SW_*`;
   Quick Chat's two bits are among them),

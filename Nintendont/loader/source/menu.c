@@ -200,13 +200,6 @@ static const char *desc_slippi_replays_led[] = {
     "and working properly.",
 	NULL
 };
-static const char *desc_slippi_port_a[] = {
-	"When enabled, emulate Slippi",
-	"on Port A instead of Port B.",
-	"    (DEBUGGING FEATURE)",
-	NULL
-};
-
 static const char *desc_sw_diag_log[] = {
 	"Write SlippWii's log to the SD",
 	"card, in /slippwii/logs/, to",
@@ -1082,8 +1075,6 @@ static const char *const *GetSettingsDescription(const MenuCtx *ctx)
 			return desc_slippi_replays;
 		case NIN_SLIPPI_REPLAYS_LED:
 			return desc_slippi_replays_led;
-		case NIN_SLIPPI_PORT_A: 
-			return desc_slippi_port_a;
 		case NIN_SLIPPI_CUSTOM_CODES:
 			return desc_cheats;
 		default: 
@@ -1383,9 +1374,6 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 				if (ncfg->ReplaysLED > 1)
 					ncfg->ReplaysLED = 0;
 				break;
-			case NIN_SLIPPI_PORT_A:
-				ncfg->Config ^= (NIN_CFG_SLIPPI_PORT_A);
-				break;
 			case NIN_SLIPPI_CUSTOM_CODES:
 				ncfg->Config ^= (NIN_CFG_CHEATS);
 				break;
@@ -1566,11 +1554,6 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 			PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 					"%-18s:%-4s", "Slippi Replays LED", ncfg->ReplaysLED == 0 ? "Yes" : "No");
 		}
-		ListLoopIndex++;
-
-		// Slippi Port A
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
-				"%-18s:%-4s", "Slippi on Port A", (ncfg->Config & (NIN_CFG_SLIPPI_PORT_A)) ? "Yes" : "No ");
 		ListLoopIndex++;
 
 		// Custom Cheats
