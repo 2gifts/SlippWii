@@ -28,17 +28,4 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
 bool GenerateMemCard(const char *MemCard, u32 BI2region);
 
-/**
- * Put back a memory card that a save cut short left as NAME.bak (see MemCardRestore.c).
- * @param MemCard Memory card filename (NAME.raw).
- * @return 1 if all is well; 0 on a drive error: don't make a blank card then.
- */
-int RestoreMemCard(const char *MemCard);
-
-/**
- * Tell the player if the drive has no room to save the memory card, and wait for A.
- * @param MemCard Memory card filename (NAME.raw).
- */
-void CheckMemCardSpace(const char *MemCard);
-
 #endif
