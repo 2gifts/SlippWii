@@ -1,0 +1,47 @@
+/* SlippWii: putting back a memory card that a save cut short. Apart from MemCard.c so the PC
+ * test (tools/test_loader_memcard.py) builds it without the loader's screen and card format. */
+#include <string.h>
+#include "global.h"
+#include "ff_utf8.h"
+
+/* A path as FatFS takes it. */
+static void MemCardPath(const char *path, WCHAR *out, size_t count)
+{
+	size_t i;
+	for (i = 0; i + 1 < count && path[i]; i++)
+		out[i] = (unsigned char)path[i];
+	out[i] = 0;
+}
+
+/**
+ * SlippWii: put back a memory card that a save cut short left as NAME.bak.
+ * The kernel saves the card as NAME.tmp, then renames the old card to NAME.bak and
+ * NAME.tmp to the card (kernel/GCNCard.c, GCNCard_SaveStep). Cut off between the two
+ * renames, the card is NAME.bak: put it back rather than make a blank card over the
+ * player's save. A NAME.tmp left over is a save that did not finish, and goes.
+ * @param MemCard Memory card filename (NAME.raw).
+ */
+void RestoreMemCard(const char *MemCard)
+{
+	char other[64];
+	WCHAR w_card[64], w_other[64];
+	size_t n = MemCard ? strlen(MemCard) : 0;
+	if (n < 4 || n >= sizeof(other))
+		return;
+	memcpy(other, MemCard, n + 1);
+
+	memcpy(&other[n - 3], "tmp", 3);
+	MemCardPath(other, w_other, 64);
+	f_unlink(w_other);
+
+	FIL f;
+	if (f_open_char(&f, MemCard, FA_READ|FA_OPEN_EXISTING) == FR_OK)
+	{
+		f_close(&f);
+		return;
+	}
+	memcpy(&other[n - 3], "bak", 3);
+	MemCardPath(other, w_other, 64);
+	MemCardPath(MemCard, w_card, 64);
+	f_rename(w_other, w_card);	// (no NAME.bak either: GenerateMemCard makes a card)
+}

@@ -39,6 +39,7 @@ includes have been generated.
 | `Nintendont/loader/source/slippwii.c`, `vcdiff.c` | Before Melee starts: the account check, and Slippi's menu patches applied to the disc (first start) |
 | `Nintendont/loader/source/disc_check.c`, `common/include/DiscHandoff.h`, `kernel/slippi_online/so_disc.c` | The disc image checked as vanilla Slippi checks it: its MD5 (Slippi Dolphin's list of images known to desync, Ranked's `isoHash`) and SHA-1 (the Slippi Launcher's verdict), read once at the first online boot with the file (B skips it; Game Info's *Verify MD5* reads the same) and kept bound to the file (`slippwii/disc-check.txt`); each boot hands the kernel what it knows, `so_ranked_prereq` says whether Ranked can search, and `so_disc_search_refusal` refuses an image known to desync in Unranked, Ranked and Party, as Dolphin |
 | `Nintendont/loader/source/accounts.c` | The Slippi accounts saved on the card: the header's *Account* line, *Slippi Account* (sign in, sign out, forget), and who plays when nobody is signed in |
+| `Nintendont/loader/source/MemCardRestore.c`, `tools/test_loader_memcard.py` | With *Memcard Emulation* on: putting back the memory card a power cut mid-save left as `GALE.bak` (the kernel saves through `GALE.tmp`, `kernel/GCNCard.c`), and its test on a PC |
 | `tools/test_loader_accounts.py`, `tools/test_copy_account.py` | The accounts on a PC (fake SD and USB folders, scripted buttons), and the account-copy script (needs PowerShell) |
 | `release/` | What goes on the SD card besides the app: the Homebrew Channel icon and `meta.xml`, the account-copy script |
 | `tools/slippi_files.py` | Slippi's pinned files; `netplay.gct`, and a PC-side patcher for development |
@@ -70,6 +71,7 @@ python tools/test_update.py [--live]                            # the updater's 
 python tools/test_luckystats.py                                 # the Lucky Stats uploads (Linux, macOS)
 python tools/test_loader_slippwii.py --iso Melee.iso --zip dist/SlippWii-vX.zip   # the loader's file making, on a PC
 python tools/test_loader_accounts.py                            # the accounts: sign in, out, forget, the codes with them
+python tools/test_loader_memcard.py                             # the memory card a cut save left behind (Memcard Emulation)
 python tools/test_copy_account.py                               # the account-copy script (PowerShell; pwsh on macOS/Linux)
 python tools/test_hsd_links.py --iso Melee.iso                  # the next Slippi's linked files, C and Python
 python tools/test_disc_check.py [--iso Melee.iso]               # Ranked's disc digest, its cache and the kernel's block
