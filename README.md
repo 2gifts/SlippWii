@@ -171,7 +171,9 @@ need them.
 On the *Nintendont Settings* page, **Memcard Emulation** (off by default) gives Melee a memory card
 on the SD card, `saves/GALE.raw`, so it keeps its options (deflicker, sound, rumble, rules) and its
 records when you restart. Nintendont uses the same file for Melee, so a save you already have there
-carries over. A new card is 59 blocks. Melee saves in the menus, never during a match.
+carries over. A new card is 59 blocks. The file is written a few seconds after Melee saves, but not
+during a VS or online match, so go back to the menus and wait a moment before you switch the Wii
+off.
 
 SlippWii has its own app folder, settings file and data folder, so **Slippi Nintendont stays
 installed and works as before**. Use it for offline play and console mirroring as usual.
@@ -186,7 +188,7 @@ On the SD card:
 | `slippwii/netplay.gct`, `slippwii/files/`, `slippwii/patches/` | Slippi's online code, menu files and patches |
 | `slippwii/logs/` | Problem reports and logs (see *Reporting problems*) |
 | `slippwii_nincfg.bin` | SlippWii's settings (Slippi Nintendont uses `slippi_nincfg.bin`) |
-| `saves/GALE.raw`, `saves/GALE.bak` | With *Memcard Emulation* on: Melee's memory card, the same file Nintendont uses, and the save before the last |
+| `saves/GALE.raw` | With *Memcard Emulation* on: Melee's memory card, the same file Nintendont uses |
 
 If your games are on a USB drive, SlippWii copies what it needs to `slippwii/` on that drive by itself.
 
@@ -220,8 +222,6 @@ SlippWii checks everything before Melee starts and explains any problem on the T
   the size of `saves/GALE.raw`. A memory card of 1019 blocks or more (16 MB or more, made by
   Nintendont) leaves no room for rollback. Turn *Memcard Emulation* off, or move that file off the
   card and SlippWii makes a new card of 59 blocks.
-- **"The SD card is full: Melee can't save":** with *Memcard Emulation* on, saving needs as much free
-  space as `saves/GALE.raw` takes. Free some space (replays in the `Slippi` folder take the most).
 
 Still stuck? Ask in #help on the [SlippWii Discord](https://discord.gg/ytSjxmknHx).
 

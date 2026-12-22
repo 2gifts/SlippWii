@@ -75,9 +75,6 @@ PatchTimers.o: CFLAGS += -Os
 # (and Patch.o, for room in the code region: it patches the game at its start, nothing in play;
 # input suggestions for Slippi 3.7.0 left it 1.8 KB short at -O3, 2026-11-17)
 Patch.o: CFLAGS += -Os
-# (and the emulated memory card: at -O3 its save steps put the region 588 bytes over, 2026-12-22;
-# its time goes to the card's memcpy and the SD card, not to this code)
-GCNCard.o: CFLAGS += -Os
 
 # When make is invoked with `make SLIPPI_DEBUG=1`: compile SlippiDebug.o and
 # let GCC define SLIPPI_PROFILE as a macro. Use this for some profiling code.

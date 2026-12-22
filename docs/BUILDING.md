@@ -38,7 +38,6 @@ includes have been generated.
 | `tools/rollback/` | The savestate engine for rollback on the Wii ([ROLLBACK.md](ROLLBACK.md)) |
 | `Nintendont/loader/source/slippwii.c`, `vcdiff.c` | Before Melee starts: the account check, and Slippi's menu patches applied to the disc (first start) |
 | `Nintendont/loader/source/accounts.c` | The Slippi accounts saved on the card: the header's *Account* line, *Slippi Account* (sign in, sign out, forget), and who plays when nobody is signed in |
-| `Nintendont/loader/source/MemCardRestore.c`, `tools/test_loader_memcard.py` | With *Memcard Emulation* on: putting back the memory card a power cut mid-save left as `GALE.bak` (the kernel saves through `GALE.tmp`, `kernel/GCNCard.c`), and its test on a PC |
 | `tools/test_loader_accounts.py`, `tools/test_copy_account.py` | The accounts on a PC (fake SD and USB folders, scripted buttons), and the account-copy script (needs PowerShell) |
 | `release/` | What goes on the SD card besides the app: the Homebrew Channel icon and `meta.xml`, the account-copy script |
 | `tools/slippi_files.py` | Slippi's pinned files; `netplay.gct`, and a PC-side patcher for development |
@@ -69,7 +68,6 @@ python tools/test_update.py [--live]                            # the updater's 
 python tools/test_luckystats.py                                 # the Lucky Stats uploads (Linux, macOS)
 python tools/test_loader_slippwii.py --iso Melee.iso --zip dist/SlippWii-vX.zip   # the loader's file making, on a PC
 python tools/test_loader_accounts.py                            # the accounts: sign in, out, forget, the codes with them
-python tools/test_loader_memcard.py                             # the memory card a cut save left behind (Memcard Emulation)
 python tools/test_copy_account.py                               # the account-copy script (PowerShell; pwsh on macOS/Linux)
 python tools/test_hsd_links.py --iso Melee.iso                  # the next Slippi's linked files, C and Python
 python tools/online_selftest.py pc --next-mm                    # matchmaking as after 3.6.4 (WebSocket, TLS, STUN)

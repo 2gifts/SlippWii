@@ -1009,11 +1009,6 @@ int main(int argc, char **argv)
 		char MemCard[32];
 		snprintf(MemCard, sizeof(MemCard), "%s/%s.raw", BasePath, MemCardName);
 		gprintf("Using %s as Memory Card.\r\n", MemCard);
-		if (!RestoreMemCard(MemCard))
-		{
-			ClearScreen();
-			ShowMessageScreenAndExit("Failed to restore Memory Card File!", 1);
-		}
 		FIL f;
 		if (f_open_char(&f, MemCard, FA_READ|FA_OPEN_EXISTING) != FR_OK)
 		{
@@ -1029,7 +1024,6 @@ int main(int argc, char **argv)
 			// Memory card file found.
 			f_close(&f);
 		}
-		CheckMemCardSpace(MemCard);
 	}
 	else
 	{
