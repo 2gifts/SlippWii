@@ -3,8 +3,9 @@
 **Status: released in 1.4.0**, after three betas. The Wii predicts and rolls back the way Slippi
 Dolphin does, running Slippi's own rollback code unchanged, with a savestate engine in the boot
 codes. Releases up to 1.3.1 played lockstep: the Wii waited for late inputs while its opponent's
-Slippi Dolphin rolled back. `rollback=0` in `config.ini` still does that, and so does a game next to
-a virtual memory card of 1019 blocks or more, which leaves the engine no memory (`ISO.c`). The
+Slippi Dolphin rolled back. `rollback=0` in `config.ini` still does that, and so does a game with
+Memcard Emulation on and a memory card of 1019 blocks or more (`saves/GALE.raw`, such as one
+Nintendont made), which leaves the engine no memory (`ISO.c`). The
 research that led here, with the first measurements, is in [research/ROLLBACK.md](research/ROLLBACK.md).
 
 ## What Slippi needs from the console
