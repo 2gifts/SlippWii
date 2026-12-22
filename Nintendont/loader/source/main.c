@@ -1081,6 +1081,7 @@ int main(int argc, char **argv)
 			// Memory card file found.
 			f_close(&f);
 		}
+		CheckMemCardSpace(MemCard);
 	}
 	else
 	{

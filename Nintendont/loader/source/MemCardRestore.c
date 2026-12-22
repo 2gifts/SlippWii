@@ -4,8 +4,10 @@
 #include "global.h"
 #include "ff_utf8.h"
 
+void MemCardPath(const char *path, WCHAR *out, size_t count);	/* (MemCard.c uses it too) */
+
 /* A path as FatFS takes it. */
-static void MemCardPath(const char *path, WCHAR *out, size_t count)
+void MemCardPath(const char *path, WCHAR *out, size_t count)
 {
 	size_t i;
 	for (i = 0; i + 1 < count && path[i]; i++)
@@ -19,29 +21,34 @@ static void MemCardPath(const char *path, WCHAR *out, size_t count)
  * NAME.tmp to the card (kernel/GCNCard.c, GCNCard_SaveStep). Cut off between the two
  * renames, the card is NAME.bak: put it back rather than make a blank card over the
  * player's save. A NAME.tmp left over is a save that did not finish, and goes.
+ * A cut there always leaves NAME.tmp as well. NAME.bak with no NAME.tmp is a player who
+ * took NAME.raw away to start a new card: that stays as it is.
  * @param MemCard Memory card filename (NAME.raw).
  */
 void RestoreMemCard(const char *MemCard)
 {
 	char other[64];
-	WCHAR w_card[64], w_other[64];
+	WCHAR w_card[64], w_tmp[64], w_bak[64];
+	FIL f;
 	size_t n = MemCard ? strlen(MemCard) : 0;
 	if (n < 4 || n >= sizeof(other))
 		return;
 	memcpy(other, MemCard, n + 1);
 
 	memcpy(&other[n - 3], "tmp", 3);
-	MemCardPath(other, w_other, 64);
-	f_unlink(w_other);
+	MemCardPath(other, w_tmp, 64);
+	if (f_open_char(&f, other, FA_READ|FA_OPEN_EXISTING) != FR_OK)
+		return;		// no save was cut short
+	f_close(&f);
 
-	FIL f;
 	if (f_open_char(&f, MemCard, FA_READ|FA_OPEN_EXISTING) == FR_OK)
-	{
 		f_close(&f);
-		return;
+	else
+	{
+		memcpy(&other[n - 3], "bak", 3);
+		MemCardPath(other, w_bak, 64);
+		MemCardPath(MemCard, w_card, 64);
+		f_rename(w_bak, w_card);	// (no NAME.bak either: GenerateMemCard makes a card)
 	}
-	memcpy(&other[n - 3], "bak", 3);
-	MemCardPath(other, w_other, 64);
-	MemCardPath(MemCard, w_card, 64);
-	f_rename(w_other, w_card);	// (no NAME.bak either: GenerateMemCard makes a card)
+	f_unlink(w_tmp);	// last: cut off before this, the next start does it all again
 }

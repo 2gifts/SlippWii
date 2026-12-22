@@ -78,11 +78,12 @@ def main():
              {'GALE.raw': OLD, 'GALE.bak': OLD, 'GALE.tmp': NEW}, {'GALE.raw': OLD, 'GALE.bak': OLD})
         case('cut between the two renames: GALE.bak is put back, the unfinished GALE.tmp goes',
              {'GALE.bak': OLD, 'GALE.tmp': NEW}, {'GALE.raw': OLD})
-        case('only GALE.bak: put back', {'GALE.bak': OLD}, {'GALE.raw': OLD})
+        case('GALE.raw taken away by the player: GALE.bak does not come back in its place',
+             {'GALE.bak': OLD}, {'GALE.bak': OLD})
         case('no card at all: nothing made (GenerateMemCard makes a blank card)', {}, {})
         case('only a GALE.tmp: removed, no card made', {'GALE.tmp': HALF}, {})
         # Another game's card, and Nintendont's shared cards, are left alone.
-        case("another card's files are not touched", {'GALE.bak': OLD, 'GALJ.tmp': HALF, 'ninmem.raw': NEW},
+        case("another card's files are not touched", {'GALE.bak': OLD, 'GALE.tmp': HALF, 'GALJ.tmp': HALF, 'ninmem.raw': NEW},
              {'GALE.raw': OLD, 'GALJ.tmp': HALF, 'ninmem.raw': NEW})
 
     print('all passed' if not failures else f'{failures} failed')

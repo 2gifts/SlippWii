@@ -307,8 +307,11 @@ bool GCNCard_CheckChanges(void)
  * NAME.tmp beside it, and only a complete copy takes the card's place: the old card becomes
  * NAME.bak, then NAME.tmp becomes the card. A save cut short (a power cut, a crash) leaves the last
  * complete card: NAME.raw, or NAME.bak if the cut came between the two renames, which the loader
- * puts back (RestoreMemCard, loader/source/MemCard.c). Nintendont wrote over the card in place, so
- * a cut could leave it half old and half new.
+ * puts back (RestoreMemCard, loader/source/MemCardRestore.c). Nintendont wrote over the card in
+ * place, so a cut could leave it half old and half new.
+ *
+ * On a full drive NAME.bak makes room for NAME.tmp: the card itself is still there. NAME.bak is
+ * never deleted while NAME.raw is missing: it is the only complete card then.
  *
  * One step writes one card block: the kernel's main loop serves the disc between steps (a save in
  * one go held up the disc reads that stream Melee's music, which stalled at the scene change after
@@ -332,6 +335,23 @@ static void GCNCard_Path(const GCNCard_ctx *ctx, const char *ext, WCHAR *out)
 	for (i = 0; i + 1 < GCNCARD_PATH_MAX && path[i]; i++)
 		out[i] = (u8)path[i];
 	out[i] = 0;
+}
+
+/* If NAME.raw is missing (a save's second rename failed), make NAME.bak the card again.
+ * FR_OK if NAME.raw is there now, or if there is no card at all to lose. (FatFS lock held.) */
+static FRESULT GCNCard_PutBack(const GCNCard_ctx *ctx)
+{
+	WCHAR raw[GCNCARD_PATH_MAX], bak[GCNCARD_PATH_MAX];
+	GCNCard_Path(ctx, NULL, raw);
+	GCNCard_Path(ctx, "bak", bak);
+	FRESULT res = f_stat(raw, NULL);
+	if (res == FR_NO_FILE)
+	{
+		res = f_rename(bak, raw);
+		if (res == FR_NO_FILE)
+			res = FR_OK;
+	}
+	return res;
 }
 
 /* Give up the save in progress and remove its NAME.tmp; the card is saved again at its next
@@ -372,7 +392,10 @@ bool GCNCard_SaveStep(void)
 		GCNCard_Path(ctx, "tmp", tmp);	// (getMainDrivePath's buffer is shared too)
 		if (!ctx->saving)
 		{
-			int ret = f_open(&ctx->save_fd, tmp, FA_WRITE|FA_CREATE_ALWAYS);
+			// (NAME.tmp stays if the card can't be put back: it tells the loader to do it)
+			int ret = GCNCard_PutBack(ctx);
+			if (ret == FR_OK)
+				ret = f_open(&ctx->save_fd, tmp, FA_WRITE|FA_CREATE_ALWAYS);
 			if (ret != FR_OK)
 			{
 				so_fs_unlock();
@@ -400,8 +423,21 @@ bool GCNCard_SaveStep(void)
 			len = GCNCARD_SAVE_STEP;
 		UINT wrote = 0;
 		sync_before_read(&ctx->base[ctx->save_off], len);
-		if (f_write(&ctx->save_fd, &ctx->base[ctx->save_off], len, &wrote) != FR_OK || wrote != len)
+		FRESULT res = f_write(&ctx->save_fd, &ctx->base[ctx->save_off], len, &wrote);
+		if (res != FR_OK || wrote != len)
 		{
+			if (res == FR_OK)
+			{
+				// The drive is full: NAME.bak makes room, and the save starts again.
+				WCHAR bak[GCNCARD_PATH_MAX];
+				GCNCard_Path(ctx, "bak", bak);
+				if (f_unlink(bak) == FR_OK)
+				{
+					ctx->dirty = true;
+					so_fs_unlock();
+					return true;
+				}
+			}
 			GCNCard_AbortSave(ctx);
 			so_fs_unlock();
 			dbgprintf("EXI: Unable to write memory card %s\r\n", ctx->filename);
@@ -419,12 +455,14 @@ bool GCNCard_SaveStep(void)
 		GCNCard_Path(ctx, NULL, raw);
 		GCNCard_Path(ctx, "bak", bak);
 		ctx->saving = false;
-		FRESULT res = f_close(&ctx->save_fd);
+		res = f_close(&ctx->save_fd);
 		if (res == FR_OK)
 		{
 			f_unlink(bak);
 			f_rename(raw, bak);	// (no NAME.raw to rename is fine)
 			res = f_rename(tmp, raw);
+			if (res != FR_OK)
+				GCNCard_PutBack(ctx);	// (if this fails too, the next save or the loader does it)
 		}
 		so_fs_unlock();
 		if (res != FR_OK)

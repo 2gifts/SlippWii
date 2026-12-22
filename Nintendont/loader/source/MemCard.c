@@ -16,11 +16,16 @@ You should have received a copy of the GNU General Public License
 along with this program; if not, write to the Free Software
 Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
+#include <string.h>
 #include "global.h"
 #include "exi.h"
+#include "FPad.h"
 #include "ff_utf8.h"
 #include "menu.h"
 #include "font.h"
+
+void MemCardPath(const char *path, WCHAR *out, size_t count);	// (MemCardRestore.c)
+extern u32 Shutdown;	// (menu.c)
 
 // Memory card header.
 typedef struct __attribute__ ((packed)) _card_header
@@ -89,17 +94,26 @@ static void showProgress(unsigned int written, unsigned int total)
 
 /**
  * Create a blank memory card image.
+ * SlippWii: it is written as NAME.new and renamed when complete. The kernel shuts the Wii down on
+ * a card of the wrong size, so a full drive or a power cut must not leave a partial NAME.raw.
  * @param MemCard Memory card filename.
  * @param BI2region bi2.bin region code.
  * @return True on success; false on error.
  */
 bool GenerateMemCard(const char *MemCard, u32 BI2region)
 {
-	if (!MemCard || MemCard[0] == 0)
+	char part[64];
+	WCHAR w_part[64], w_card[64];
+	const size_t n = MemCard ? strlen(MemCard) : 0;
+	if (n < 4 || n >= sizeof(part))
 		return false;
+	memcpy(part, MemCard, n + 1);
+	memcpy(&part[n - 3], "new", 3);
+	MemCardPath(part, w_part, 64);
+	MemCardPath(MemCard, w_card, 64);
 
 	FIL f;
-	if (f_open_char(&f, MemCard, FA_WRITE|FA_CREATE_NEW) != FR_OK)
+	if (f_open_char(&f, part, FA_WRITE|FA_CREATE_ALWAYS) != FR_OK)
 		return false;
 
 	// Get memory to format. (8 block window)
@@ -170,29 +184,108 @@ bool GenerateMemCard(const char *MemCard, u32 BI2region)
 
 	const u32 total_size = MEM_CARD_SIZE(ncfg->MemCardBlocks);
 
-	// Reserve space in the memory card file.
+	// Reserve space in the memory card file. (It may fail with room left, in
+	// pieces: the writes below tell whether the card fits.)
 	f_expand(&f, total_size, 1);
 
 	// Write the header (5 blocks) and initial data area
 	// (3 blocks) to the file.
 	UINT wrote;
 	showProgress(0, total_size);
-	f_write(&f, MemcardBase, 0x10000, &wrote);
+	bool ok = f_write(&f, MemcardBase, 0x10000, &wrote) == FR_OK && wrote == 0x10000;
 
 	// Write the remaining blocks.
 	u32 i;
-	for (i = 0x10000; i < total_size; i += 0x10000)
+	for (i = 0x10000; ok && i < total_size; i += 0x10000)
 	{
 		showProgress(i, total_size);
-		f_write(&f, MemcardBase, 0x10000, &wrote);
+		ok = f_write(&f, MemcardBase, 0x10000, &wrote) == FR_OK && wrote == 0x10000;
+	}
+
+	if (f_close(&f) != FR_OK)
+		ok = false;
+	free(MemcardBase);
+	if (ok)
+		ok = f_rename(w_part, w_card) == FR_OK;
+	if (!ok)
+	{
+		f_unlink(w_part);
+		FlushDevices();
+		gprintf("Memory Card File could not be written\r\n");
+		return false;
 	}
 	showProgress(total_size, total_size);
-
-	f_close(&f);
-	free(MemcardBase);
 	gprintf("Memory Card File created!\r\n");
 
 	// Flush the devices to make sure everything is written.
 	FlushDevices();
 	return true;
+}
+
+/* The size of a file, 0 if it is not there. */
+static u64 fileSize(const char *path)
+{
+	FIL f;
+	if (f_open_char(&f, path, FA_READ|FA_OPEN_EXISTING) != FR_OK)
+		return 0;
+	const u64 size = f_size(&f);
+	f_close(&f);
+	return size;
+}
+
+/**
+ * SlippWii: tell the player if the drive has no room to save the memory card, and wait for A.
+ * The kernel saves the whole card beside the old one, and deletes NAME.bak if it needs the room
+ * (kernel/GCNCard.c, GCNCard_SaveStep). With too little even so, no save is kept, and Melee
+ * can't tell.
+ * @param MemCard Memory card filename (NAME.raw).
+ */
+void CheckMemCardSpace(const char *MemCard)
+{
+	char bak[64];
+	WCHAR drive[8];
+	DWORD clusters;
+	FATFS *fs;
+	const size_t n = strlen(MemCard);
+	const char *colon = strchr(MemCard, ':');
+	if (n < 4 || n >= sizeof(bak) || !colon || colon - MemCard > 5)
+		return;
+	memcpy(bak, MemCard, n + 1);
+	memcpy(&bak[n - 3], "bak", 3);
+	MemCardPath(MemCard, drive, colon - MemCard + 2);	// "sd:"
+	if (f_getfree(drive, &clusters, &fs) != FR_OK)
+		return;
+
+#if _MAX_SS != _MIN_SS
+	const u64 cluster = (u64)fs->csize * fs->ssize;
+#else
+	const u64 cluster = (u64)fs->csize * 512;
+#endif
+	const u64 need = fileSize(MemCard);
+	if (clusters * cluster + fileSize(bak) >= need)
+		return;
+
+	int frames = 0;
+	while (1)
+	{
+		VIDEO_WaitVSync();
+		FPAD_Update();
+		if (Shutdown)
+			LoaderShutdown();
+		if (frames++ % 30 == 0)
+		{
+			PrintBuildInfo();
+			PrintButtonActions(NULL, "Continue", NULL, NULL);
+			PrintFormat(DEFAULT_SIZE, MAROON, MENU_POS_X, MENU_POS_Y + 20*6,
+				"The %s is full: Melee can't save.", MemCard[0] == 'u' ? "USB drive" : "SD card");
+			PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*8,
+				"Your records and options from this session will be lost.");
+			PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*9,
+				"The memory card needs %u KB free to save.", (unsigned)(need / 1024));
+			GRRLIB_Render();
+			ClearScreen();
+		}
+		if (frames > 30 && FPAD_OK(0))
+			return;
+	}
 }
