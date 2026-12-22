@@ -40,9 +40,9 @@ def main():
                         '-o', str(exe)], check=True)
         cards = 0
 
-        def run(files, card='GALE.raw'):
+        def run(files, card='GALE.raw', ok=True, **env):
             """A fake SD card with saves/ holding files (name -> bytes); RestoreMemCard on
-            saves/<card>; what saves/ holds after."""
+            saves/<card>, which must return ok; what saves/ holds after."""
             nonlocal cards
             cards += 1
             sd = tmp / f'sd{cards}'
@@ -50,16 +50,18 @@ def main():
             saves.mkdir(parents=True)
             for name, data in files.items():
                 (saves / name).write_bytes(data)
-            res = subprocess.run([str(exe), f'sd:/saves/{card}'], env=dict(os.environ, SW_SD=str(sd)),
+            res = subprocess.run([str(exe), f'sd:/saves/{card}'], env=dict(os.environ, SW_SD=str(sd), **env),
                                  capture_output=True, text=True)
             if res.returncode != 0:
                 raise AssertionError(f'exit {res.returncode}\n{res.stdout}{res.stderr}')
+            if res.stdout.strip() != str(int(ok)):
+                raise AssertionError(f'returned {res.stdout.strip()}, want {int(ok)}')
             return {p.name: p.read_bytes() for p in saves.iterdir()}
 
-        def case(title, files, want, card='GALE.raw'):
+        def case(title, files, want, card='GALE.raw', **how):
             nonlocal failures
             try:
-                got = run(files, card)
+                got = run(files, card, **how)
                 if got != want:
                     raise AssertionError(f'saves/ holds {sorted(got)}, want {sorted(want)}'
                                          + ('' if sorted(got) != sorted(want) else ' (a file with other bytes)'))
@@ -82,6 +84,11 @@ def main():
              {'GALE.bak': OLD}, {'GALE.bak': OLD})
         case('no card at all: nothing made (GenerateMemCard makes a blank card)', {}, {})
         case('only a GALE.tmp: removed, no card made', {'GALE.tmp': HALF}, {})
+        # A drive error: nothing is thrown away, and the loader stops rather than make a blank card.
+        case('GALE.bak can not be put back: both files stay for the next start',
+             {'GALE.bak': OLD, 'GALE.tmp': NEW}, {'GALE.bak': OLD, 'GALE.tmp': NEW}, ok=False, SW_RENAME_FAILS='1')
+        case('GALE.tmp can not be read: both files stay for the next start',
+             {'GALE.bak': OLD, 'GALE.tmp': NEW}, {'GALE.bak': OLD, 'GALE.tmp': NEW}, ok=False, SW_OPEN_FAILS='.tmp')
         # Another game's card, and Nintendont's shared cards, are left alone.
         case("another card's files are not touched", {'GALE.bak': OLD, 'GALE.tmp': HALF, 'GALJ.tmp': HALF, 'ninmem.raw': NEW},
              {'GALE.raw': OLD, 'GALJ.tmp': HALF, 'ninmem.raw': NEW})

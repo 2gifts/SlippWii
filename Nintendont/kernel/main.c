@@ -113,6 +113,26 @@ vu32 sdhc_log_enabled = 0;
 
 // ----------------------------------------------------------------------------
 
+/* SlippWii: is a match running? The memory card isn't saved during one (the main loop).
+ * gameState.inGame alone doesn't tell: Slippi's codes send the game's end from the match's own scene,
+ * so a match left by a reset never ends, and the card would not be saved until the next one did. A
+ * running match sends replay data every frame: with none for 10 seconds, it isn't running (or it is
+ * paused). Called only while a save waits, so the first call after a while starts the 10 seconds. */
+static bool MatchRunning(void)
+{
+	static u64 last_pos;
+	static u32 last_change;
+	const u64 pos = SlippiRestoreReadPos();	// (where the replay data has got to)
+	if (!gameState.inGame)
+		return false;
+	if (pos != last_pos)
+	{
+		last_pos = pos;
+		last_change = read32(HW_TIMER);
+	}
+	return TimerDiffSeconds(last_change) < 10;
+}
+
 // The kernel entrypoint
 int _main( int argc, char *argv[] )
 {
@@ -528,13 +548,13 @@ int _main( int argc, char *argv[] )
 			else
 				udelay(200); //let the driver load data
 		}
-		else if (SaveCard == true && !gameState.inGame) /* DI IRQ indicates we might read async, so dont write at the same time */
+		else if (SaveCard == true && !MatchRunning()) /* DI IRQ indicates we might read async, so dont write at the same time */
 		{
 			// SlippWii: and never during a match. The card is saved in menus, a step a
 			// pass, so the disc (Melee's music) is served between steps. While this loop
 			// writes the SD card it answers none of the game's EXI calls, so a save that
-			// fell 3 s after the scene change into a match could stall it. (gameState.inGame:
-			// from Slippi's recording codes, so VS, online, Targets and Home-Run Contest.)
+			// fell 3 s after the scene change into a match could stall it. (MatchRunning goes
+			// by Slippi's recording codes, so VS, online, Targets and Home-Run Contest.)
 			if(TimerDiffSeconds(Now) > 2) /* after 3 second earliest */
 			{
 				if (!GCNCard_SaveStep())

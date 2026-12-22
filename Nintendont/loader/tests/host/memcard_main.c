@@ -3,7 +3,7 @@
  * SW_NO_MAIN, the stand-ins only (loader_stubs.c). */
 #include "loader_stubs.h"
 
-void RestoreMemCard(const char *MemCard);	/* (MemCard.h: its other function needs bool) */
+int RestoreMemCard(const char *MemCard);	/* (MemCard.h: its other function needs bool) */
 
 int main(int argc, char **argv)
 {
@@ -11,6 +11,6 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: memcard_host CARD\n");
 		return 2;
 	}
-	RestoreMemCard(argv[1]);
+	printf("%d\n", RestoreMemCard(argv[1]));
 	return 0;
 }

@@ -38,6 +38,9 @@ static void real_path(char *out, size_t size, const char *path)
 FRESULT f_open_char(FIL *fp, const char *path, BYTE mode)
 {
 	char p[1024];
+	const char *fail = getenv("SW_OPEN_FAILS");	/* a drive error on the paths that hold this */
+	if (fail && strstr(path, fail))
+		return FR_DISK_ERR;
 	real_path(p, sizeof(p), path);
 	fp->fp = fopen(p, !(mode & FA_WRITE) ? "rb" : (mode & FA_CREATE_ALWAYS) ? "wb" : "r+b");
 	if (!fp->fp)
@@ -139,7 +142,9 @@ FRESULT f_rename(const WCHAR *from, const WCHAR *to)
 	narrow(to, b, sizeof(b));
 	real_path(pa, sizeof(pa), a);
 	real_path(pb, sizeof(pb), b);
-	if (stat(pb, &st) == 0)
+	if (stat(pa, &st) != 0)
+		return FR_NO_FILE;
+	if (stat(pb, &st) == 0 || getenv("SW_RENAME_FAILS"))
 		return FR_DISK_ERR;
 	return rename(pa, pb) == 0 ? FR_OK : FR_DISK_ERR;
 }
