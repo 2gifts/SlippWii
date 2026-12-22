@@ -37,6 +37,7 @@ typedef struct _GCNCard_ctx {
 	// the whole card, so BlockOffLow/High and changed_system are not used.
 	bool dirty;		// Changed since the save in progress (or the last) began.
 	bool saving;		// A save is in progress: save_fd is NAME.tmp, open.
+	bool made_room;		// It deleted NAME.bak for room (once a save, so it always ends).
 	u32 save_off;		// Its next offset to write.
 	FIL save_fd;
 } GCNCard_ctx;
@@ -403,6 +404,7 @@ bool GCNCard_SaveStep(void)
 				return false;	// (tried again at the next change)
 			}
 			ctx->saving = true;
+			ctx->made_room = false;
 			ctx->dirty = true;
 		}
 		if (ctx->dirty)
@@ -426,13 +428,14 @@ bool GCNCard_SaveStep(void)
 		FRESULT res = f_write(&ctx->save_fd, &ctx->base[ctx->save_off], len, &wrote);
 		if (res != FR_OK || wrote != len)
 		{
-			if (res == FR_OK)
+			if (res == FR_OK && !ctx->made_room)
 			{
 				// The drive is full: NAME.bak makes room, and the save starts again.
 				WCHAR bak[GCNCARD_PATH_MAX];
 				GCNCard_Path(ctx, "bak", bak);
 				if (f_unlink(bak) == FR_OK)
 				{
+					ctx->made_room = true;
 					ctx->dirty = true;
 					so_fs_unlock();
 					return true;
