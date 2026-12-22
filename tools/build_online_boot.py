@@ -9,7 +9,8 @@ Nintendont installs in Melee for Slippi Online (kernel/Patch.c).
   2b. The online delay setting on the online CSS: "Delay Frames" and
      "- N +" under Slippi's User and Connect Code, buttons for the hand
      cursor (tools/css_delay/, EXI command 0xDC; Slippi Dolphin has it in its
-     settings window, a console has none).
+     settings window, a console has none). Its Rumble switch alone decides online
+     (tools/ppc/online_rumble.s).
   2c. The Online Play menu's options: no Ranked, and Exit, which goes back to the Homebrew
      Channel (tools/ppc/online_menu.s; leaving: tools/ppc/exit.s, at every retrace, on the
      kernel's word).
@@ -84,6 +85,7 @@ XFB_WAIT_HOOK = 0x803761F8  # HSD_VICopyXFBAsync's bl HSD_VIGetXFBDrawEnable, in
 PING_DISPLAY_HOOK = 0x802F6698  # right after Slippi's in-game set-up (addi r1, r1, 0x18), which makes its HUD
 TEXT_ARGS_HOOK = 0x803A6B98  # Text_InitializeSubtext entry (mflr r0)
 CSS_DELAY_HOOK = 0x80266834  # mnCharSel_802640A0's end: the CSS built, at the start and after the name entry (lwz r0, 0x1EC(r1))
+ONLINE_RUMBLE_HOOK = 0x801677F8  # gm_RumbleEnabledForPlayer entry (mflr r0)
 HEARTBEAT_HOOK = HEARTBEAT_HOOK_ADDRESS  # __VIRetraceHandler entry
 TOY_PROBE_HOOK = 0x803060BC  # Toy_803060BC entry (trophy table lookup)
 ARCHIVE_PROBE_HOOK = 0x80016A54  # lbArchive_InitializeDAT entry
@@ -195,6 +197,7 @@ def main():
     if not args.no_delay_buttons:
         css_delay, _ = pic_code.build(ROOT / 'tools/css_delay/glue.s', [ROOT / 'tools/css_delay/css_delay.c'])
         reporter += c2(CSS_DELAY_HOOK, bytes(css_delay))
+        reporter += c2(ONLINE_RUMBLE_HOOK, assemble(ROOT / 'tools/ppc/online_rumble.s'))
     reporter += c2(ONLINE_MENU_HOOK, assemble(ROOT / 'tools/ppc/online_menu.s', SHOW_RANKED=int(args.show_ranked)))
     reporter += c2(EXIT_HOOK, assemble(ROOT / 'tools/ppc/exit.s', TEST=int(args.test_exit)))
     reporter += poke(DVD_TIMEOUT_HANDLER, 0x4E800020)  # blr
