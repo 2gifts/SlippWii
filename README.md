@@ -191,6 +191,9 @@ makes a new card. The file is written a few seconds after Melee saves, but not d
 match, so go back to the menus and wait a moment before you cut the Wii's power. If you reset the
 game during a match, it is written after your next match, or when you leave the game or turn the Wii
 off with its power button.
+With it on, the online *Rumble* switch and Melee's Options > Rumble are the same setting, one for each
+controller port, kept on the memory card. With it off, the switch is one setting for every port, for
+online play only.
 
 SlippWii has its own app folder, settings file and data folder, so **Slippi Nintendont stays
 installed and works as before**. Use it for offline play and console mirroring as usual.
