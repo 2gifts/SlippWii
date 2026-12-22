@@ -26,7 +26,7 @@
 # Drift Fix + VB" [tauKhan]: its instruction at 0x80376200 sets a flag for a frame
 # that waited, and the game's loop then leaves one frame undrawn) without its
 # trigger. That is on purpose. Online the flag is the rollback engine's
-# (direct_track sets it itself). Offline it keeps SlippWii's timing that of Slippi
+# (direct_track sets it itself). Offline, with offline_poll.s, it keeps SlippWii's timing that of Slippi
 # Nintendont's default, the polling drift fix alone: 33.4 ms from the reading to
 # the retrace on the main menu, against 41.7 for Melee's own (with the flag live
 # it would be 16.7, faster than the console players know; measured 2026-11-12).

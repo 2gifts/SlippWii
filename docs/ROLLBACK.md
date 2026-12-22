@@ -323,11 +323,27 @@ Not done, and why:
 **Offline.** Outside Slippi's online scenes no engine runs, and tauKhan's fix is on its own. Its
 flag is set by an instruction of its own in `HSD_VICopyXFBAsync`'s buffer wait (0x80376200: the
 buffer's number is -1, none free), and `tools/ppc/xfb_wait.s`, in every build since 1.4.0-beta.1,
-does that wait itself and hands back a buffer, never -1. So offline the flag is never set, and the
-fix's other half, the controller read once a refresh at the retrace, is what is left: the timing of
-Slippi Nintendont's default *Lag Reduction: PDF*. That is how offline play should be (the user,
-2026-11-12): a console player's Melee with the polling drift fix and Slippi Nintendont's usual
-codes, nothing faster. In 1.3.1 and before, without `xfb_wait.s`, the flag was live offline.
+does that wait itself and hands back a buffer, never -1. So offline the flag is never set. Offline
+play should be a console player's Melee with the polling drift fix (Slippi Nintendont's default *Lag
+Reduction: PDF*) and Slippi Nintendont's usual codes, nothing faster (the user, 2026-11-12). In 1.3.1
+and before, without `xfb_wait.s`, the flag was live offline.
+
+That was not enough: up to 1.8.4 most offline matches could still be a frame faster than with PDF. The
+fix's other half reads the controller at every retrace, PDF once a game loop, and only PDF's loop
+always settles two refreshes behind. With a read at every retrace, a scene that starts with no frame
+waiting for the screen shows each frame at the next retrace, until a frame takes longer than a refresh;
+then it is two behind for the rest of the scene. The measurements below, on the main menu, missed it: a
+scene keeps the timing it has, so 75 presses in one are one result. `tools/ppc/offline_poll.s` now reads
+the controller once a game loop offline, as PDF does, and leaves online play as it was. In Dolphin
+(`tools/offline_timing`, 2026-12-22; about 79 presses in 11 or 12 matches each; *not measured on a Wii
+yet*), from the controller's reading to the retrace:
+
+| Codes | VS, at 1 refresh / 2 | Training, at 1 / 2 |
+|---|---|---|
+| Slippi Nintendont's PDF | 3% / 97% | 1% / 99% |
+| SlippWii 1.8.4 | 91% / 9% | 65% / 35% (82% / 18% in another run) |
+| With `offline_poll.s` | 3% / 97% | 1% / 99% |
+
 Found on 2026-11-12, when a player asked whether SlippWii used "Polling Drift and Full Visual
 Buffer Fixes - Wii Only" (the same 14 lines as Slippi's `Binary/LagReduction/PD+VB.bin`, and one
 for the crash screen). On the main menu, the bot on the d-pad, from the controller's reading to

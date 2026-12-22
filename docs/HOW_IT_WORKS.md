@@ -104,8 +104,9 @@ What was tried on the way, what was dropped and why, what is not tested, and wha
   console the GPU's write hangs the bus, so that code is dropped. "Polling Drift Fix + VB" [tauKhan]
   stays. Its first half reads the controller once a refresh, at the retrace. Its second half (a
   frame left undrawn after one that waited for a buffer, so the next goes up a refresh sooner) is
-  the rollback engine's to use online, and is left off offline, where SlippWii keeps the timing of
-  Slippi Nintendont's default, the polling drift fix (docs/ROLLBACK.md, "Offline").
+  the rollback engine's to use online, and is left off offline. Offline the controller is read once a
+  game loop instead (`tools/ppc/offline_poll.s`), for the timing of Slippi Nintendont's default, the
+  polling drift fix (docs/ROLLBACK.md, "Offline").
 - **Stage files loaded mid-game** (Pokémon Stadium's transformations) are kept in RAM, as Dolphin
   does. Reading them from the disc during a game stalled Melee long enough to drop inputs.
 - **A way out.** A PC player closes a window. A game under Slippi Nintendont could only be left

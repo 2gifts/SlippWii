@@ -18,6 +18,8 @@ Nintendont installs in Melee for Slippi Online (kernel/Patch.c).
   2e. A text format's "%s" never reads a wild address, as Slippi's ledge grab limit
      message does at the end of a game on the timer: Dolphin gets away with it, a
      console crashes (tools/text_args/).
+  2f. Offline, the controller is read once a game loop, as Slippi Nintendont's polling drift
+     fix does, so a match has a console's delay (tools/ppc/offline_poll.s).
   3. With --heartbeat (diagnostics): every 32 frames, where the game is and
      a few of its globals (tools/ppc/heartbeat.s, EXI command 0xDE); and the
      interrupt flight recorder (tools/ppc/flight.s), a ring in RAM the kernel
@@ -81,6 +83,7 @@ LATENCY_COPY_HOOK = 0x803762A8  # HSD_VICopyXFBAsync, the frame copied (stw r29,
 LATENCY_PAD_HOOK = 0x8034DD94  # PADRead's end (mr r3, r20)
 LATENCY_RETRACE_HOOK = 0x803759E4  # HSD_VIPreRetraceCB entry (mflr r0)
 XFB_WAIT_HOOK = 0x803761F8  # HSD_VICopyXFBAsync's bl HSD_VIGetXFBDrawEnable, in its inlined buffer wait (tools/ppc/xfb_wait.s)
+OFFLINE_POLL_HOOK = 0x801A4DA0  # the game loop, before it looks for pads (stw r0, 0(r28)): where Slippi Nintendont's PDF is
 PING_DISPLAY_HOOK = 0x802F6698  # right after Slippi's in-game set-up (addi r1, r1, 0x18), which makes its HUD
 TEXT_ARGS_HOOK = 0x803A6B98  # Text_InitializeSubtext entry (mflr r0)
 CSS_DELAY_HOOK = 0x80266834  # mnCharSel_802640A0's end: the CSS built, at the start and after the name entry (lwz r0, 0x1EC(r1))
@@ -177,6 +180,9 @@ def main():
     ap.add_argument('--no-xfb-wait', action='store_true',
                     help="tests: HSD's frame buffer wait as the game has it (without tools/ppc/xfb_wait.s), so the "
                          "visual buffer fix of Slippi's codes sets its own flag: offline timing only")
+    ap.add_argument('--no-offline-poll', action='store_true',
+                    help='tests: offline modes read the controller at every retrace, as online play does, as up to '
+                         '1.8.4 (without tools/ppc/offline_poll.s): offline timing only')
     args = ap.parse_args()
     args.next = args.next or slippi_version.next_release()
     args.rollback = not args.no_rollback
@@ -200,6 +206,8 @@ def main():
     reporter += poke(DVD_TIMEOUT_HANDLER, 0x4E800020)  # blr
     if not args.no_xfb_wait:
         reporter += c2(XFB_WAIT_HOOK, assemble(ROOT / 'tools/ppc/xfb_wait.s'))
+    if not args.no_offline_poll:
+        reporter += c2(OFFLINE_POLL_HOOK, assemble(ROOT / 'tools/ppc/offline_poll.s'))
     if not args.no_ping_display:
         ping_display, _ = pic_code.build(ROOT / 'tools/ping_display/glue.s', [ROOT / 'tools/ping_display/ping_display.c'])
         reporter += c2(PING_DISPLAY_HOOK, bytes(ping_display))
