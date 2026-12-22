@@ -152,12 +152,10 @@ void EXIInit(void)
 	// If memory card emulation is enabled, load the card images.
 	if (ConfigGetConfig(NIN_CFG_MEMCARDEMU))
 	{
-		// Load Slot A.
+		// SlippWii: slot A only. Slot B is the Slippi device's: every DMA there goes to it
+		// (EXIDMA below), so a card in it (NAME_B.raw, from Nintendont) could be found by the
+		// game but never read. It would also take its size out of the rollback memory.
 		GCNCard_Load(0);
-
-		// Load Slot B.
-		if (TRIGame == 0)
-			GCNCard_Load(1);
 	}
 }
 

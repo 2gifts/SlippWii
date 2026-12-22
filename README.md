@@ -220,6 +220,8 @@ SlippWii checks everything before Melee starts and explains any problem on the T
   the size of `saves/GALE.raw`. A memory card of 1019 blocks or more (16 MB or more, made by
   Nintendont) leaves no room for rollback. Turn *Memcard Emulation* off, or move that file off the
   card and SlippWii makes a new card of 59 blocks.
+- **"The SD card is full: Melee can't save":** with *Memcard Emulation* on, saving needs as much free
+  space as `saves/GALE.raw` takes. Free some space (replays in the `Slippi` folder take the most).
 
 Still stuck? Ask in #help on the [SlippWii Discord](https://discord.gg/ytSjxmknHx).
 
