@@ -241,10 +241,20 @@ int GCNCard_Load(int slot)
 	ctx->code = MEM_CARD_CODE(FindBlocks);
 
 	// Read the memory card contents into RAM.
-	UINT read;
+	UINT read = 0;
 	f_lseek(&fd, 0);
-	f_read(&fd, ctx->base, ctx->size, &read);
+	ret = f_read(&fd, ctx->base, ctx->size, &read);
 	f_close(&fd);
+	if (ret != FR_OK || read != ctx->size)
+	{
+		// SlippWii: a save writes the whole card (GCNCard_SaveStep), so a card
+		// read in part would replace the good one on the drive. Fatal, as above.
+		dbgprintf("EXI: Slot %c: Failed to read %s: %u\r\n", (slot+'A'), ctx->filename, ret);
+		ctx->size = 0;	// (not enabled)
+		if (slot == 0)
+			Shutdown();
+		return -5;
+	}
 
 	// Reset the low/high offsets to indicate that everything was just loaded.
 	ctx->BlockOffLow = 0xFFFFFFFF;

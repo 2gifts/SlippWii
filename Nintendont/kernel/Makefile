@@ -91,6 +91,9 @@ SlippiFileWriter.o SlippiNetwork.o SlippiNetworkBroadcast.o ES.o: CFLAGS += -Os
 # And the writer of the messages to a mirroring PC (SlippiCommunication.c's, nothing else's): the profile's rank left a
 # player's kernel 424 bytes over; and FST.c, a game kept as a folder of files: a test build 48 bytes over (1.9.0).
 ubj/ubjw.o FST.o: CFLAGS += -Os
+# (and the emulated memory card: at -O3 its save steps put the region 588 bytes over, 2026-12-22;
+# its time goes to the card's memcpy and the SD card, not to this code)
+GCNCard.o: CFLAGS += -Os
 
 # When make is invoked with `make SLIPPI_DEBUG=1`: compile SlippiDebug.o and
 # let GCC define SLIPPI_PROFILE as a macro. Use this for some profiling code.
