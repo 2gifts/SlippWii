@@ -50,6 +50,7 @@ struct recordingState
 	u32 matchID;		// Unique ID for the current game
 	u64 baseCursor;		// Base of the current game in the buffer
 };
+extern struct recordingState gameState;	// (SlippiMemory.c)
 
 void SlippiMemoryInit();
 

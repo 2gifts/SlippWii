@@ -38,6 +38,12 @@ void ConfigInit( void )
 		ConfigSyncBeforeRead();
 	}
 
+	// No "Slippi on Port A" in SlippWii: the Slippi device stays in slot B, where
+	// online play needs it, and slot A is the emulated memory card's. The loader
+	// clears it as well; this catches a config file from an older SlippWii.
+	ncfg->Config &= ~NIN_CFG_SLIPPI_PORT_A;
+	sync_after_write(ncfg, sizeof(NIN_CFG));
+
 	//if( (read32(0) >> 8) == 0x47504F )	// PSO 1&2 disable cheats/debugging
 	//{
 	//	ncfg->Config &= ~(NIN_CFG_CHEATS|NIN_CFG_DEBUGGER|NIN_CFG_DEBUGWAIT);

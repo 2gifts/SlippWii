@@ -528,8 +528,13 @@ int _main( int argc, char *argv[] )
 			else
 				udelay(200); //let the driver load data
 		}
-		else if (SaveCard == true) /* DI IRQ indicates we might read async, so dont write at the same time */
+		else if (SaveCard == true && !gameState.inGame && !so_exi_game_coming()) /* DI IRQ indicates we might read async, so dont write at the same time */
 		{
+			// SlippWii: and never during a match (as Slippi's recording codes tell it: VS, online,
+			// Targets, Home-Run Contest), nor from the moment every player of an online game has
+			// picked: the versus screen and the game load next, and the opponent would wait. While
+			// this loop writes to the SD card it answers none of the game's EXI calls, the Slippi
+			// device's included, and the game waits for each.
 			if(TimerDiffSeconds(Now) > 2) /* after 3 second earliest */
 			{
 				GCNCard_Save();

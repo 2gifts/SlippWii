@@ -78,13 +78,13 @@ static const char *desc_cheats[] = {
 	"codes (UCF/PAL toggle).",
 	NULL,
 };
-static const char *desc_mcemu[] = {
-	"Emulates a memory card in",
-	"Slot A using a .raw file.",
-	"",
-	"Disable this option if you",
-	"want to use a real memory",
-	"card on an original Wii.",
+static const char *const desc_mcemu[] = {
+	"Emulates a 59-block memory",
+	"card in Slot A, saved as",
+	"saves/GALE.raw, so Melee",
+	"keeps its options and",
+	"records. A real memory card",
+	"is never used.",
 	NULL
 };
 static const char *const desc_force_wide[] = {
@@ -200,13 +200,6 @@ static const char *desc_slippi_replays_led[] = {
     "and working properly.",
 	NULL
 };
-static const char *desc_slippi_port_a[] = {
-	"When enabled, emulate Slippi",
-	"on Port A instead of Port B.",
-	"    (DEBUGGING FEATURE)",
-	NULL
-};
-
 static const char *desc_sw_diag_log[] = {
 	"Write SlippWii's log to the SD",
 	"card, in /slippwii/logs/, to",
@@ -1049,8 +1042,8 @@ static const char *const *GetSettingsDescription(const MenuCtx *ctx)
 		switch (ctx->settings.posX) {
 		case NIN_CFG_BIT_CHEATS: 
 			return desc_cheats;
-		//case NIN_CFG_BIT_MEMCARDEMU: 
-		//	return desc_mcemu;
+		case NIN_CFG_BIT_MEMCARDEMU:
+			return desc_mcemu;
 		//case NIN_CFG_BIT_FORCE_WIDE: 
 		//	return desc_force_wide;
 		case NIN_CFG_BIT_FORCE_PROG: 
@@ -1061,8 +1054,8 @@ static const char *const *GetSettingsDescription(const MenuCtx *ctx)
 		//	return desc_remlimit;
 		case NIN_SETTINGS_LANGUAGE: 
 			return desc_language;
-		case NIN_SETTINGS_MEMCARDBLOCKS: 
-			return desc_memcard_blocks;
+		//case NIN_SETTINGS_MEMCARDBLOCKS:
+		//	return desc_memcard_blocks;
 		//case NIN_SETTINGS_MEMCARDMULTI: 
 		//	return desc_memcard_multi;
 		case NIN_CFG_AUTO_BOOT:
@@ -1082,8 +1075,6 @@ static const char *const *GetSettingsDescription(const MenuCtx *ctx)
 			return desc_slippi_replays;
 		case NIN_SLIPPI_REPLAYS_LED:
 			return desc_slippi_replays_led;
-		case NIN_SLIPPI_PORT_A: 
-			return desc_slippi_port_a;
 		case NIN_SLIPPI_CUSTOM_CODES:
 			return desc_cheats;
 		default: 
@@ -1116,9 +1107,7 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 			// Wrap around to the beginning if we're at the end
 			if (ctx->settings.posX > NIN_SETTINGS_LAST - 1)
 				ctx->settings.posX = 0;
-			if (ctx->settings.posX == NIN_CFG_BIT_MEMCARDEMU)
-				ctx->settings.posX = NIN_CFG_BIT_MEMCARDEMU + 1;
-			else if (ctx->settings.posX == NIN_CFG_BIT_REMLIMIT)
+			if (ctx->settings.posX == NIN_CFG_BIT_REMLIMIT)
 				ctx->settings.posX = NIN_CFG_BIT_REMLIMIT + 1;
 			// Some items are hidden if certain values aren't set.
 			if (((ncfg->VideoMode & NIN_VID_FORCE) == 0) &&
@@ -1126,16 +1115,10 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 			{
 				ctx->settings.posX++;
 			}
-			if ((!(ncfg->Config & NIN_CFG_MEMCARDEMU)) &&
-			    (ctx->settings.posX == NIN_SETTINGS_MEMCARDBLOCKS))
-			{
-				ctx->settings.posX++;
-			}
-			if ((!(ncfg->Config & NIN_CFG_MEMCARDEMU)) &&
-			    (ctx->settings.posX == NIN_SETTINGS_MEMCARDMULTI))
-			{
-				ctx->settings.posX++;
-			}
+			// Memcard Blocks and Memcard Multi are never shown: the card is
+			// always one 59-block card per game (Memcard Emulation sets it).
+			if (ctx->settings.posX == NIN_SETTINGS_MEMCARDBLOCKS)
+				ctx->settings.posX += 2;
 			break;
 		case PAGE_SLIPPI_SETTINGS: ;
 			const MeleeCodeConfig *codeConfig = GetMeleeCodeConfig();
@@ -1168,16 +1151,12 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 			if (ctx->settings.posX < 0)
 				ctx->settings.posX = NIN_SETTINGS_LAST - 1;
 
-			if (ctx->settings.posX == NIN_CFG_BIT_MEMCARDEMU)
-				ctx->settings.posX = NIN_CFG_BIT_MEMCARDEMU - 1;
-			else if (ctx->settings.posX == NIN_CFG_BIT_REMLIMIT)
+			if (ctx->settings.posX == NIN_CFG_BIT_REMLIMIT)
 				ctx->settings.posX = NIN_CFG_BIT_REMLIMIT - 1;
 
 			// Some items are hidden if certain values aren't set.
-			if ((!(ncfg->Config & NIN_CFG_MEMCARDEMU)) && (ctx->settings.posX == NIN_SETTINGS_MEMCARDMULTI))
-				ctx->settings.posX--;
-			if ((!(ncfg->Config & NIN_CFG_MEMCARDEMU)) && (ctx->settings.posX == NIN_SETTINGS_MEMCARDBLOCKS))
-				ctx->settings.posX--;
+			if (ctx->settings.posX == NIN_SETTINGS_MEMCARDMULTI)
+				ctx->settings.posX -= 2;
 			if (((ncfg->VideoMode & NIN_VID_FORCE) == 0) && (ctx->settings.posX == NIN_SETTINGS_VIDEOMODE))
 				ctx->settings.posX--;
 			break;
@@ -1279,9 +1258,14 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 			ctx->saveSettings = true;
 			if (ctx->settings.posX < NIN_CFG_BIT_LAST)
 			{
-				// NOTE: Disable memcard emulation and unlock read speed
 				if (ctx->settings.posX == NIN_CFG_BIT_MEMCARDEMU)
-					ncfg->Config &= ~NIN_CFG_BIT_MEMCARDEMU;
+				{
+					// Always the smallest card (59 blocks, 512 KiB): it comes out
+					// of the kernel's disc cache, next to the rollback engine's
+					// memory (kernel/ISO.c), and Melee's save needs far less.
+					ncfg->Config ^= NIN_CFG_MEMCARDEMU;
+					ncfg->MemCardBlocks = 0;
+				}
 				else if (ctx->settings.posX == NIN_CFG_BIT_REMLIMIT)
 					ncfg->Config &= ~NIN_CFG_BIT_REMLIMIT;
 				else
@@ -1355,12 +1339,6 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 				break;
 			}
 
-			// Blank out the memory card options if MCEMU is disabled.
-			if (!(ncfg->Config & NIN_CFG_MEMCARDEMU))
-			{
-				PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(NIN_SETTINGS_MEMCARDBLOCKS), "%29s", "");
-				PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(NIN_SETTINGS_MEMCARDMULTI), "%29s", "");
-			}
 			ctx->redraw = true;
 		}
 		else if (ctx->pages.selected == PAGE_SLIPPI_SETTINGS)
@@ -1395,9 +1373,6 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 				ncfg->ReplaysLED++;
 				if (ncfg->ReplaysLED > 1)
 					ncfg->ReplaysLED = 0;
-				break;
-			case NIN_SLIPPI_PORT_A:
-				ncfg->Config ^= (NIN_CFG_SLIPPI_PORT_A);
 				break;
 			case NIN_SLIPPI_CUSTOM_CODES:
 				ncfg->Config ^= (NIN_CFG_CHEATS);
@@ -1455,8 +1430,8 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 		{
 			u32 item_color = BLACK;
 
-			// NOTE: Gray out memcard emulation for now
-			if (ListLoopIndex == NIN_CFG_BIT_MEMCARDEMU || ListLoopIndex == NIN_CFG_BIT_REMLIMIT)
+			// NOTE: Gray out unlock read speed (it cannot be turned on)
+			if (ListLoopIndex == NIN_CFG_BIT_REMLIMIT)
 				item_color = GRAY;
 
 			PrintFormat(MENU_SIZE, item_color, MENU_POS_X + SETTINGS_X_START,
@@ -1521,18 +1496,7 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 		}
 		ListLoopIndex++;
 
-		// Memory card emulation.
-		if ((ncfg->Config & NIN_CFG_MEMCARDEMU) == NIN_CFG_MEMCARDEMU)
-		{
-			u32 MemCardBlocksVal = ncfg->MemCardBlocks;
-			if (MemCardBlocksVal > MEM_CARD_MAX) {
-				MemCardBlocksVal = 0;
-			}
-			PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
-					"%-18s:%-4d%s", OptionStrings[ListLoopIndex], MEM_CARD_BLOCKS(MemCardBlocksVal), MemCardBlocksVal > 2 ? "Unstable" : "");
-			PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex+1),
-					"%-18s:%-4s", OptionStrings[ListLoopIndex+1], (ncfg->Config & (NIN_CFG_MC_MULTI)) ? "On " : "Off");
-		}
+		// Memcard Blocks and Memcard Multi: never shown (their rows stay empty).
 		ListLoopIndex+=2;
 
 		// Patch PAL50.
@@ -1590,11 +1554,6 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 			PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
 					"%-18s:%-4s", "Slippi Replays LED", ncfg->ReplaysLED == 0 ? "Yes" : "No");
 		}
-		ListLoopIndex++;
-
-		// Slippi Port A
-		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SlippiY(ListLoopIndex),
-				"%-18s:%-4s", "Slippi on Port A", (ncfg->Config & (NIN_CFG_SLIPPI_PORT_A)) ? "Yes" : "No ");
 		ListLoopIndex++;
 
 		// Custom Cheats

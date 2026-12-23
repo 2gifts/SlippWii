@@ -76,7 +76,8 @@ with and help improve the project.
 on the Wii, and keeps them on the card. Later starts skip this. Nothing from Melee is shipped with
 SlippWii.
 
-To uninstall, delete `apps/SlippWii`, `slippwii/` and `slippwii_nincfg.bin`.
+To uninstall, delete `apps/SlippWii`, `slippwii/` and `slippwii_nincfg.bin`. Keep `saves/GALE.raw`
+if you use Nintendont: it is Melee's memory card there too.
 
 ### Updating
 
@@ -167,6 +168,17 @@ On the *Slippi Settings* page:
 The game options here change only what your own console shows and plays. Your opponent does not
 need them.
 
+On the *Nintendont Settings* page, **Memcard Emulation** (off by default) gives Melee a memory card,
+the file `saves/GALE.raw` on the drive your game is on (SD card or USB), so it keeps its options
+(deflicker, sound, rumble, rules) and its records when you restart. Nintendont uses the same file for
+Melee, so a save you already have there carries over. A new card is 59 blocks. The file is written a
+few seconds after Melee saves, but not during a VS or online match, so go back to the menus and wait a
+moment before you cut the Wii's power. If you reset the game during a match, it is written after your
+next match, or when you leave the game or turn the Wii off with its power button.
+With it on, the online *Rumble* switch and Melee's Options > Rumble are the same setting, one for each
+controller port, kept on the memory card. With it off, the switch is one setting for every port, for
+online play only.
+
 SlippWii has its own app folder, settings file and data folder, so **Slippi Nintendont stays
 installed and works as before**. Use it for offline play and console mirroring as usual.
 
@@ -180,6 +192,7 @@ On the SD card:
 | `slippwii/netplay.gct`, `slippwii/files/`, `slippwii/patches/` | Slippi's online code, menu files and patches |
 | `slippwii/logs/` | Problem reports and logs (see *Reporting problems*) |
 | `slippwii_nincfg.bin` | SlippWii's settings (Slippi Nintendont uses `slippi_nincfg.bin`) |
+| `saves/GALE.raw` | With *Memcard Emulation* on: Melee's memory card, the same file Nintendont uses. On the USB drive if your game is there |
 
 If your games are on a USB drive, SlippWii copies what it needs to `slippwii/` on that drive by itself.
 
@@ -209,9 +222,10 @@ SlippWii checks everything before Melee starts and explains any problem on the T
 - **Stutters during games:** play opponents in your region. *Show Ping* shows your ping in a game,
   and from about 90 ms the Wii has little room left. If it stutters at a low ping, send us your
   logs (see *Reporting problems*).
-- **The game stops and starts whenever your opponent lags:** check the *Memcard Blocks* setting.
-  A very large memory card (1019 blocks or more) leaves no room for rollback. The default (251)
-  is fine.
+- **The game stops and starts whenever your opponent lags:** with *Memcard Emulation* on, check
+  the size of `saves/GALE.raw`. A memory card of 1019 blocks or more (8 MB or more, made by
+  Nintendont) leaves no room for rollback. Turn *Memcard Emulation* off, or move that file off the
+  drive and SlippWii makes a new card of 59 blocks.
 
 Still stuck? Ask in #help on the [SlippWii Discord](https://discord.gg/ytSjxmknHx).
 

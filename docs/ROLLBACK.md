@@ -3,8 +3,9 @@
 **Status: released in 1.4.0**, after three betas. The Wii predicts and rolls back the way Slippi
 Dolphin does, running Slippi's own rollback code unchanged, with a savestate engine in the boot
 codes. Releases up to 1.3.1 played lockstep: the Wii waited for late inputs while its opponent's
-Slippi Dolphin rolled back. `rollback=0` in `config.ini` still does that, and so does a game next to
-a virtual memory card of 1019 blocks or more, which leaves the engine no memory (`ISO.c`). The
+Slippi Dolphin rolled back. `rollback=0` in `config.ini` still does that, and so does a game with
+Memcard Emulation on and a memory card of 1019 blocks or more (`saves/GALE.raw`, such as one
+Nintendont made), which leaves the engine no memory (`ISO.c`). The
 research that led here, with the first measurements, is in [research/ROLLBACK.md](research/ROLLBACK.md).
 
 ## What Slippi needs from the console
@@ -357,7 +358,7 @@ opponent (2026-11-15).
   too, so the kernel adds the codes that are on to that codeset as it loads it (`so_files.c`,
   `so_gct_append`; the codeset is 57 KB of the 64 KB its buffer holds, and all of these are under
   1 KB). The Screen setting's code goes with them: it is Dolphin's "Widescreen 16:9" byte for byte.
-  A boot without the online codeset (no account, Slippi on port A) gets them after its other codes
+  A boot without the online codeset (no account) gets them after its other codes
   (`Patch.c`, `SlippWiiOptionalCodes`).
 - **Where they are kept.** Bits 16-24 of the loader's settings (`CommonConfig.h`, `NIN_CFG_SW_*`;
   Quick Chat's two bits are among them),

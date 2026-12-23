@@ -14,8 +14,11 @@
 # Rumble off: css_delay_load also points PADControlMotor's first instruction
 # (0x8034DEBC, mflr r0) at `motor`, which turns PAD_MOTOR_RUMBLE into
 # PAD_MOTOR_STOP in Slippi's online scenes while the switch is off. (Melee's
-# own Options > Rumble can't do it online: it is per in-game port, and Slippi
-# redirects the local player's rumble to the controller's port.)
+# own Options > Rumble can't do it online: a match reads it by in-game port,
+# and Slippi redirects the local player's rumble to the controller's port. So
+# tools/ppc/online_rumble.s has it say yes online, and `motor` goes by the
+# switch alone: a console has one player online. With a memory card the switch
+# shows and sets that option for the port in control.)
 #
 # Position independent (built by tools/pic_code.py): the entry code, the
 # data (struct Ui), `think`, `motor`, `flush_code`, the C, then `tail`: the
@@ -129,17 +132,12 @@ motor:
 	mtctr	r5
 	bctr
 
-# flush_code(address, bytes): makes written instructions visible
+# flush_code(address): makes a written instruction visible
 	.globl	flush_code
 flush_code:
-	add	r4, r3, r4
-	rlwinm	r3, r3, 0, 0, 26
-5:	dcbst	0, r3
+	dcbst	0, r3
 	sync
 	icbi	0, r3
-	addi	r3, r3, 32
-	cmplw	r3, r4
-	blt	5b
 	sync
 	isync
 	blr

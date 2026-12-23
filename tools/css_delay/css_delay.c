@@ -7,14 +7,21 @@
  * work while searching or connected, as Slippi Dolphin's settings windows do:
  * Slippi's code reads the delay at the start of each game, so a change is for
  * the next game. Rumble off silences the controller in online play
- * (`motor` in glue.s, installed here at PADControlMotor).
+ * (`motor` in glue.s, installed here at PADControlMotor). With a memory card
+ * (Memcard Emulation), the rumble switch is Options > Rumble's setting for the
+ * port in control, which Melee saves on the card, and not the kernel's. Online
+ * the switch alone decides: tools/ppc/online_rumble.s.
  *
  * Built position independent (tools/pic_code.py checks): no globals, no
  * constant data; floats, colours and strings come from struct Ui. Addresses
  * are Melee NTSC 1.02 and Slippi's online code (slippi-ssbm-asm):
  *   0x80479D30 scene controller (major << 24 ... minor)
  *   0x804D6640 Slippi: the online mode (r13 - 0x5060; 2 = Direct)
- *   0x804D6CF0 the port in control of the CSS
+ *   0x804D6CF0 the port in control of the CSS (set before the CSS is built)
+ *   0x80433320 the memory card's state: 0 if Melee loaded it and saves to it
+ *   0x8045C380 Options > Rumble, a byte per port: 1 on, 0 off
+ *   0x8001CE00 lbCardGame_UpdatePowerTime: asks Melee to save the card, as its
+ *              own options menus do
  *   0x804A0BC0 CSS cursors (pointer per hand; x at +0x0C, y at +0x10)
  *   0x804D6CF5 the hands made (1 in a one-player CSS: cursors[0] for any port)
  *   0x804C20BC HSD_PadCopyStatus[4], 0x44 each; trigger at +0x08
@@ -74,10 +81,12 @@ typedef struct {
 #define CMD_SET_RUMBLE 0xDB
 #define CMD_PING_DISPLAY 0xEF
 #define PING_ANSWER_SIZE 8
+#define CARD_STATE 0x80433320u
+#define RUMBLE_SETTINGS 0x8045C380u
 #define PAD_CONTROL_MOTOR 0x8034DEBCu	/* its first instruction: mflr r0 */
 #define MFLR_R0 0x7C0802A6u
 
-void flush_code(u32 address, u32 bytes);	/* glue.s */
+void flush_code(u32 address);	/* glue.s */
 
 /* SisLib text (Slippi's names) and the rest */
 #define Text_CreateStruct ((void *(*)(int, int))0x803A6754)
@@ -88,6 +97,7 @@ void flush_code(u32 address, u32 bytes);	/* glue.s */
 #define GObj_Create ((void *(*)(int, int, int))0x803901F0)
 #define GObj_AddProc ((void *(*)(void *, void *, int))0x8038FD54)
 #define FN_EXITransferBuffer ((void (*)(void *, int, int))0x800055F0)
+#define lbCardGame_UpdatePowerTime ((void (*)(void))0x8001CE00)
 #define SFX_Menu_CommonSound ((void (*)(int))0x80024030)
 
 static u32 rd32(u32 a) { return *(volatile u32 *)a; }
@@ -104,6 +114,22 @@ static int online_css(void)
 	return rd8(0x80479D30) == 8 && rd8(0x80479D33) == 0;
 }
 
+#ifndef CSS_DELAY_FAKE
+/* Sends the kernel [cmd, arg]: its answer's first byte (`unknown` if it gave
+ * none). One function for the three settings: the boot codes' room is tight. */
+static int ask_kernel(int cmd, int arg, int unknown, int answer_size)
+{
+	u8 raw[64];
+	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
+	buf[0] = (u8)cmd;
+	buf[1] = (u8)arg;
+	FN_EXITransferBuffer(buf, 2, 1);
+	buf[0] = (u8)unknown;
+	FN_EXITransferBuffer(buf, answer_size, 0);
+	return buf[0];
+}
+#endif
+
 /* 0xDC [step]: the delay after the step (0: as it is) */
 static int step_delay(Ui *u, int step)
 {
@@ -112,33 +138,29 @@ static int step_delay(Ui *u, int step)
 	int d = u->delay + step;
 	return d < 1 ? 1 : d > 9 ? 9 : d;
 #else
-	u8 raw[64];
-	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
-	buf[0] = CMD_SET_DELAY;
-	buf[1] = (u8)step;
-	FN_EXITransferBuffer(buf, 2, 1);
-	buf[0] = 0;
-	FN_EXITransferBuffer(buf, 1, 0);
+	int d = ask_kernel(CMD_SET_DELAY, step, 0, 1);
 	(void)u;
-	return buf[0] >= 1 && buf[0] <= 9 ? buf[0] : 0;
+	return d >= 1 && d <= 9 ? d : 0;
 #endif
 }
 
-/* 0xDB [on]: the rumble switch after it (0xFF: as it is); on if unknown */
+/* The rumble switch after it (0xFF: as it is): on the memory card if there is
+ * one, else the kernel's (0xDB [on]; on if unknown) */
 static int set_rumble(Ui *u, int on)
 {
 #ifdef CSS_DELAY_FAKE
 	return on == 0xFF ? u->rumble : on;
 #else
-	u8 raw[64];
-	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
-	buf[0] = CMD_SET_RUMBLE;
-	buf[1] = (u8)on;
-	FN_EXITransferBuffer(buf, 2, 1);
-	buf[0] = 1;
-	FN_EXITransferBuffer(buf, 1, 0);
 	(void)u;
-	return buf[0] == 0 ? 0 : 1;
+	if (rd32(CARD_STATE) == 0) {
+		volatile u8 *setting = (volatile u8 *)(RUMBLE_SETTINGS + rd8(0x804D6CF0));
+		if (on != 0xFF) {
+			*setting = (u8)on;
+			lbCardGame_UpdatePowerTime();
+		}
+		return *setting != 0;
+	}
+	return ask_kernel(CMD_SET_RUMBLE, on, 1, 1) != 0;
 #endif
 }
 
@@ -148,15 +170,8 @@ static int set_ping(Ui *u, int on)
 #ifdef CSS_DELAY_FAKE
 	return on == 0xFF ? u->ping : on;
 #else
-	u8 raw[64];
-	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
-	buf[0] = CMD_PING_DISPLAY;
-	buf[1] = (u8)on;
-	FN_EXITransferBuffer(buf, 2, 1);
-	buf[0] = 1;
-	FN_EXITransferBuffer(buf, PING_ANSWER_SIZE, 0);
 	(void)u;
-	return buf[0] == 0 ? 0 : 1;
+	return ask_kernel(CMD_PING_DISPLAY, on, 1, PING_ANSWER_SIZE) != 0;
 #endif
 }
 
@@ -189,7 +204,7 @@ static void install_motor(u32 motor)
 	if (now != MFLR_R0 || offset + 0x02000000u >= 0x04000000u)
 		return;	/* not Melee 1.02's, or out of a branch's reach: leave it */
 	*(volatile u32 *)at = branch;
-	flush_code(at, 4);
+	flush_code(at);
 }
 
 /* The rows' y: the delay label, then (+ rumble_gap) the switches' labels, Rumble
