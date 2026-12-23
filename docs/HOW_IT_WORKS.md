@@ -37,7 +37,8 @@ savestates from outside the game; a Wii has no outside, so they are made by a sm
 Melee, on the Wii's CPU, which tracks the game's writes with the MMU and copies only what changed.
 See [ROLLBACK.md](ROLLBACK.md).
 
-Without the engine's memory (next to a virtual memory card of 1019 blocks or more) or with
+Without the engine's memory (with Memcard Emulation on and a memory card of 1019 blocks or more,
+`saves/GALE.raw`, such as one Nintendont made) or with
 `rollback=0` in `config.ini`, the Wii doesn't predict: when the opponent's input for a frame hasn't
 arrived, the kernel tells the online code to *skip* the frame (Slippi's own "wait" answer) and the
 game holds until it does (*lockstep*; releases up to 1.3.1 played this way). The opponent's Slippi

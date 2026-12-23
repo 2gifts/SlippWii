@@ -135,8 +135,7 @@ enum ninslippisettings
 	NIN_SLIPPI_UPDATE,		// "Check for Updates" (loader/source/update.c): an action, not a setting
 	NIN_SLIPPI_ACCOUNT,		// "Slippi Account" (loader/source/accounts.c): an action, not a setting
 	NIN_SLIPPI_REPLAYS,		// (no "Slippi Networking" row since 1.6.1: SlippWii has it on, always)
-	NIN_SLIPPI_REPLAYS_LED,
-	NIN_SLIPPI_PORT_A,
+	NIN_SLIPPI_REPLAYS_LED,	// (no "Slippi on Port A" row: see NIN_CFG_SLIPPI_PORT_A in loader/source/main.c)
 	NIN_SLIPPI_CUSTOM_CODES,
 	NIN_SLIPPI_DIAG_LOG,		// SlippWii's switches (NIN_CFG_SW_*)
 	NIN_SLIPPI_LCANCEL_FLASH,
