@@ -62,6 +62,8 @@ enum ninconfigbitpos
 						// bit is the "off", so a settings file from before has it on, as it was
 	NIN_CFG_BIT_SW_CHAT_DIRECT = (23),	// quick chat in Direct only (Dolphin's "Direct Only"); NO_CHAT wins
 	NIN_CFG_BIT_SW_FRIENDLY	= (24),		// Slippi Dolphin's "Show Friendly Player Indicators"
+	NIN_CFG_BIT_SW_AUTO_UPDATE = (25),	// "Auto Update" (the loader's, update.c): three bits, 25 to 27,
+						// NIN_AUTO_UPDATE_*. The kernel never reads them
 
 	// Internal kernel settings.
 	NIN_CFG_BIT_MC_SLOTB	= (31),	// Slot B image is loaded
@@ -96,6 +98,7 @@ enum ninconfig
 	NIN_CFG_SW_NO_CHAT	= (1<<NIN_CFG_BIT_SW_NO_CHAT),
 	NIN_CFG_SW_CHAT_DIRECT	= (1<<NIN_CFG_BIT_SW_CHAT_DIRECT),
 	NIN_CFG_SW_FRIENDLY	= (1<<NIN_CFG_BIT_SW_FRIENDLY),
+	NIN_CFG_SW_AUTO_UPDATE_MASK = (7<<NIN_CFG_BIT_SW_AUTO_UPDATE),
 
 	NIN_CFG_MC_SLOTB	= (1<<NIN_CFG_BIT_MC_SLOTB),
 };
@@ -103,7 +106,8 @@ enum ninconfig
 enum ninextrasettings
 {
 	//NIN_SETTINGS_MAX_PADS	= NIN_CFG_BIT_LAST,
-	NIN_SETTINGS_LANGUAGE  = NIN_CFG_BIT_LAST,
+	NIN_SETTINGS_AUTO_UPDATE = NIN_CFG_BIT_LAST,	// under "Auto Boot", the row above it
+	NIN_SETTINGS_LANGUAGE,
 	NIN_SETTINGS_VIDEO,
 	NIN_SETTINGS_VIDEOMODE,
 	NIN_SETTINGS_MEMCARDBLOCKS,
@@ -113,6 +117,17 @@ enum ninextrasettings
 	NIN_SETTINGS_VIDEO_WIDTH,
 	NIN_SETTINGS_SCREEN_POSITION,
 	NIN_SETTINGS_LAST,
+};
+
+// "Auto Update": how often a start looks for a newer SlippWii (NIN_CFG_SW_AUTO_UPDATE_MASK)
+enum ninautoupdate
+{
+	NIN_AUTO_UPDATE_OFF = 0,
+	NIN_AUTO_UPDATE_EACH_START,
+	NIN_AUTO_UPDATE_DAILY,
+	NIN_AUTO_UPDATE_WEEKLY,
+	NIN_AUTO_UPDATE_MONTHLY,
+	NIN_AUTO_UPDATE_LAST,
 };
 
 enum ninslippisettings

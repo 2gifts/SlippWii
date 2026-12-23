@@ -313,3 +313,22 @@ at 144 ms of ping.
 **Disc reads as fast as the card allows.** One load in 27 crashed. Reads are paced instead (a 2 ms
 seek, 60 MB/s), and the next game's files are read ahead between games. Together they took the
 PC's wait at a game's start from about 23 frames to under one.
+
+### The loader
+
+**Stopping libogc's network start partway breaks online.** When B skipped Auto Update while the
+network was starting, the loader stopped the start with `net_deinit()` before the game. The next
+online match failed with "Failed to create mm client" (2026-12-16, one Wii). Waiting for the start
+to finish instead fixed it, with the game picked at once and after 10 s in the menu. A start that
+never began is fine (the kernel's `NCDInit` starts the network itself), and so is one that
+finished; a start cut off partway leaves IOS's network in a state the kernel's start, which tries
+each step once, can't use. Which step it was cut off in isn't known. `main` up to 1.8.4 stops the
+start the same way when B skips a Lucky Stats upload, so skipping Lucky Stats and then playing
+online probably failed there too; not tried.
+
+**IOS's link state can't tell a missing adapter.** To make Auto Update give up at once with no
+adapter or no cable, instead of after 20 s, the loader read the link state from
+`/dev/net/ncd/manage` first, as the kernel's `so_net_link` does. With no adapter plugged in, it
+still read link 3 ("wired") with the wired connection chosen (`26 a7 26`), so a missing adapter
+looked like a working one. Dropped; Auto Update waits the 20 s, B skips it, and with Daily, Weekly
+or Monthly a failed look isn't tried again until the next period.

@@ -207,6 +207,17 @@ int upd_version_cmp(const char *a, const char *b)
 	return 0;
 }
 
+int upd_check_due(int every, uint32_t now, uint32_t last)
+{
+	if (every < 1 || every > 4)
+		return 0;
+	if (every == 1 || last == 0 || now < last)
+		return 1;
+	if (every == 2)
+		return now / 86400 != last / 86400;
+	return now - last >= (every == 3 ? 7u : 30u) * 86400;
+}
+
 /* What another try may get past: a connection that broke or never came, a server's passing trouble. */
 int upd_worth_retry(int res)
 {

@@ -11,8 +11,20 @@
  * the Homebrew Channel instead (the app in memory is the old one). */
 void SlippWii_Update(void);
 
-/* The wired connection up (luckystats.c too): 0, or < 0. Gives up when `cancelled`, if given, says so. */
+/* "Auto Update" (Settings), at a start, `now` being the Wii's clock (local time, seconds): when
+ * it is due (upd_check_due), the same look as Check for Updates. It says nothing when this is the
+ * latest version, a few seconds' note when the look failed, and asks before it installs anything,
+ * as Check for Updates does. B while the network starts skips it: then 1 (main.c: the menu, not Auto
+ * Boot), else 0. */
+int SlippWii_AutoUpdate(u32 now);
+
+/* The network up (luckystats.c too), as Wii Settings has it: 0; -ECANCELED when `cancelled`, if
+ * given, said to stop; -ETIMEDOUT after NET_START_MS; else < 0, IOS's error. */
 int SlippWii_NetworkStart(int (*cancelled)(void));
+
+/* Before the game: a network start skipped with B, which carries on in the background, finished
+ * (update.c). `show`: the wait on screen. */
+void SlippWii_NetworkSettle(int show);
 
 /* tests (tools/update_wii_test.py): the launch argument "slippwii-update-test=URL;FOLDER", kept by
  * main.c. Only a test build acts on it (source/update_test.inc): there SlippWii_UpdateTest runs the

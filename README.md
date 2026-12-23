@@ -26,7 +26,7 @@ with and help improve the project.
 | Rumble, ping display | Switches on the online character select screen. The ping shows in the top left corner during a game, as on Slippi Dolphin. |
 | Quick chat, connect code history | Work as on Slippi Dolphin. |
 | Replays | As on Slippi Nintendont: turn on **Slippi Replays** (the *Slippi Settings* page) and each game is saved as a `.slp` file in a `Slippi` folder on your *other* drive: a USB drive if your game is on the SD card, the SD card if your game is on USB. Off by default. |
-| Updates | SlippWii updates itself on the Wii with **Check for Updates**. |
+| Updates | SlippWii updates itself on the Wii with **Check for Updates**, or looks by itself as it starts with **Auto Update**. |
 
 ### How it plays
 
@@ -92,11 +92,18 @@ After the first install, the Wii updates itself:
 It needs the same wired connection online play does. Don't turn the console off while it installs.
 If anything goes wrong, SlippWii says what, and the old version stays on the card.
 
+To have SlippWii look by itself, set **Auto Update** on the *Nintendont Settings* page to **Each
+Start**, **Daily**, **Weekly** or **Monthly**. It then looks as SlippWii starts, before the game or
+the menu. It says nothing if you have the latest version and asks before it installs one. Press
+**B** while it connects to skip it this time. If it can't reach GitHub, it says so for a few
+seconds and carries on; with Daily, Weekly or Monthly it doesn't try again until the next day,
+week or month. Off by default.
+
 You can also update with a computer: extract the newer zip onto the card, as for the first
 install. (A very old SlippWii with no *Check for Updates* row has to be updated this way once.)
 
-SlippWii only installs its own signed releases, and it contacts GitHub only when you press the
-button: nothing about you or your console is sent.
+SlippWii only installs its own signed releases. It contacts GitHub only when you press the button,
+or as it starts if you turn on Auto Update: nothing about you or your console is sent.
 
 ### Lucky Stats (optional)
 
@@ -148,6 +155,13 @@ post your SD card's files online.
 To change settings, press **B** on the game list (**L**/**R** change pages). They are saved when
 you leave the settings or start a game.
 
+On the *Nintendont Settings* page, two settings are SlippWii's:
+
+| Setting | What it does |
+|---|---|
+| **Auto Boot** | SlippWii starts the last game you picked straight away, without the menu. Hold **B** as SlippWii starts to get the menu instead; Auto Boot stays on. If that game is no longer on the card, the menu opens. |
+| **Auto Update** | Looks for a newer SlippWii as it starts: **Off**, **Each Start**, **Daily**, **Weekly** or **Monthly** (see *Updating*). |
+
 On the *Slippi Settings* page:
 
 | Setting | What it does |
@@ -179,6 +193,7 @@ On the SD card:
 | `slippwii/accounts/` | The Slippi accounts saved on the card, each with its Direct and Teams codes (keep them private) |
 | `slippwii/netplay.gct`, `slippwii/files/`, `slippwii/patches/` | Slippi's online code, menu files and patches |
 | `slippwii/logs/` | Problem reports and logs (see *Reporting problems*) |
+| `slippwii/update_check.txt` | When Auto Update last looked |
 | `slippwii_nincfg.bin` | SlippWii's settings (Slippi Nintendont uses `slippi_nincfg.bin`) |
 
 If your games are on a USB drive, SlippWii copies what it needs to `slippwii/` on that drive by itself.

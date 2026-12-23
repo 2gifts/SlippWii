@@ -74,6 +74,8 @@ int main(int argc, char **argv)
 
 	if (argc == 4 && strcmp(argv[1], "version") == 0) {
 		printf("%d\n", upd_version_cmp(argv[2], argv[3]));
+	} else if (argc == 5 && strcmp(argv[1], "due") == 0) {
+		printf("%d\n", upd_check_due(atoi(argv[2]), (uint32_t)strtoul(argv[3], NULL, 10), (uint32_t)strtoul(argv[4], NULL, 10)));
 	} else if (argc == 3 && strcmp(argv[1], "allowed") == 0) {
 		printf("%d\n", upd_name_allowed(argv[2]));
 	} else if (argc == 5 && strcmp(argv[1], "manifest") == 0) {
