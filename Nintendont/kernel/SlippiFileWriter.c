@@ -445,6 +445,8 @@ static u32 SlippiHandlerThread(void *arg)
 			{
 				buffered = batch;
 				memReadPos += reader.lastReadResult.bytesRead;
+				if (replaysLED)	// (a batch takes longer to fill than a flash lasts: the light stays on, as the setting says)
+					flashLED();
 				break;
 			}
 			if (!batch) {
