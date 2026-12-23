@@ -8,7 +8,8 @@ licence: see `LICENSE`.
 
 | File | Status |
 | --- | --- |
-| `callbacks.c`, `host.c`, `list.c`, `packet.c`, `peer.c`, `protocol.c` | upstream, unmodified |
+| `callbacks.c`, `host.c`, `list.c`, `packet.c`, `peer.c` | upstream, unmodified |
+| `protocol.c` | upstream with IOS logging for received disconnect commands and local timeouts |
 | `include/enet/{callbacks,list,protocol,time,types,utility}.h` | upstream, unmodified |
 | `include/enet/enet.h` | upstream, plus one change: it includes `enet/ios.h` when `ENET_IOS` is defined |
 | `include/enet/ios.h`, `ios.c` | new: the IOS platform layer (replaces `unix.c`/`win32.c`) |

@@ -53,6 +53,12 @@ void so_diag_where(void)
 	so_log("where: threads%s, the net one %u ms ago; game %s; network: received %u, sent %u, errors %u/%u, dropped %u",
 		where, (unsigned)so_ticks_to_ms(so_ticks() - so_traces[SO_THREAD_NET].ticks), text, (unsigned)st.received,
 		(unsigned)st.sent, (unsigned)st.send_errors, (unsigned)st.receive_errors, (unsigned)st.send_dropped);
+	u32 now = so_time_ms();
+	so_log("UDP: last send/receive errors %d/%d, consecutive %u/%u, failing for %u/%u ms, dropped %u/%u",
+		(int)st.tx_error, (int)st.rx_error, (unsigned)st.tx_failures, (unsigned)st.rx_failures,
+		(unsigned)(st.tx_failures ? now - st.tx_since_ms : 0),
+		(unsigned)(st.rx_failures ? now - st.rx_since_ms : 0),
+		(unsigned)st.send_dropped, (unsigned)st.receive_dropped);
 }
 #define SILENT_S 3
 #define BOOT_HUNG_S 45

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.5
+
+- **Fewer disconnects when saving replays to USB.** Replays are written in larger pieces, so a slow
+  drive keeps up, and opening a replay file no longer holds up the game's loading, which could
+  disconnect both players before a rematch.
+- **Better recovery from network errors** when you search again.
+
 ## 1.8.4
 
 - **Inputs no longer land a frame late.** Since 1.8.0, now and then the game replayed the previous

@@ -2247,6 +2247,8 @@ static void on_online_inputs(const u8 *p)
 		x.game.left_said = 1;	/* (its own choice: nothing went wrong, nothing to report) */
 	}
 	if (so_np_status() != SO_NP_CONNECTED) {
+		if (frame == 1 && !x.game.left_said)
+			so_log("exi: already disconnected on the first input poll");
 		/* A game of four ends for one console alone when the three others have given it up (one
 		 * who leaves is played on without): kept as a desync is, for the lines before this one. One
 		 * against one too: a connection lost in the middle of a game left nothing on the card but

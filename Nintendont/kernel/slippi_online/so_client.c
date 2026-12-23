@@ -228,8 +228,8 @@ static void stop_all(void)
 
 /* Opens the session's UDP socket, trying new random ports when binding
  * fails (unless local_port fixes it). One port serves the whole session,
- * like Dolphin with a forced netplay port, so the socket never has to close
- * (see so_socket.h). The lock is held. */
+ * like Dolphin with a forced netplay port. A failed socket can be replaced
+ * before discovery (see so_socket.h). The lock is held. */
 static int open_session_socket(void)
 {
 	int attempt, res = -1;
@@ -307,7 +307,7 @@ static void begin_search(void)
 	}
 	SO_TRACE(SO_THREAD_NET);
 	SO_STEP("mm open socket");
-	if (open_session_socket() < 0) {
+	if (!ws && open_session_socket() < 0) {
 		set_error("Failed to create mm client");
 		return;
 	}

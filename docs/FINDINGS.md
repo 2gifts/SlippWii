@@ -13,6 +13,98 @@ please add it here. A negative result with numbers saves the next person the sam
 The only fixed things are what the player gets ([CONTRIBUTING.md](../CONTRIBUTING.md), "What stays
 fixed"). How to get there is open.
 
+## 1.8.5 against 1.8.4: no regression found (2026-12-19)
+
+Both builds carried the same test instruments and differed by the 1.8.5 changes only. Each pair played back to back
+on one Wii with one seed, 1 delay frame, replays saving to USB. The rules were written before the runs.
+
+| Per run | Pairs | 1.8.4 | 1.8.5 | p, 1.8.5 worse |
+|---|---|---|---|---|
+| Stutter from frame 84, a game capped at 5 (38, 60, 70, 83 ms) | 24 | 4.54 | 4.25 | .68 |
+| The same, not capped | 24 | 9.96 | 8.46 | .66 |
+| PC frames run again a minute | 24 | 922 | 893 | .94 |
+| Reading to retrace, the mean (same pings) | 16 | 49.8 ms | 50.7 ms | .27 |
+| Frames shown twice, by the probe | 16 | 4.4 | 3.2 | .74 |
+
+240 games on 1.8.5 and 236 on 1.8.4, 0 desyncs. With replays off (8 pairs, 70 ms): 4.62 against 4.88. 24 pairs catch a
+doubled stutter about 4 times in 5; a smaller rise is not ruled out.
+
+- **One press lost on 1.8.5:** 83 ms, read and never played (the probe and the replay agree), held 22 ms. 22 further runs lost
+  none on either. In all at 83 ms: 1 in 1,585 on 1.8.5, 0 in 2,598 on 1.8.4 (Fisher p .38). Not shown to be 1.8.5's, cause unknown.
+- **Open, a second cause of a loss at frame 61:** on 1.8.4 one SD read hung 11.7 s at the first load with no replay open, and
+  Dolphin disconnected at 7 s. 1.8.5 does not change that path. The sign is the `prefetch:` line: 18,304 ms for 4 MB
+  there, under 2 s in the player's losses that the replay lock explains.
+
+## Replay writer falling behind (1.8.5 candidate)
+
+The replay ring holds 2.5 MiB. Error 3 means the file writer has fallen a ring
+behind. At 500 ms per write the old 4 KiB buffer can drain at most 8 KiB/s.
+The new writer copies whole commands into a 32 KiB batch on the online heap,
+flushes the tail at game end, and keeps the 4 KiB fallback without that heap.
+It never asks the game to wait. Sustained throughput below the data rate can
+still exhaust the ring.
+
+On a Wii with the game on SD and replays on USB, an opener, a full eight-minute
+game and a rematch all saved and matched Dolphin. The middle game saved
+9,952,854 raw bytes through frame 28,800. Its mirror had the same length,
+last frame and an end event. The longest data write took 256 ms and the peak
+unread count at a poll was 32,571 bytes. To repeat, use seed 62, one frame of
+delay, `--net 17,2 --rounds 3 --lras-s 25 --idle-rounds 2 --replays` and allow
+600 s between game events in the harness. An idle bot ignores the quit timer.
+
+In a host simulation feeding that mirror at 20,700 bytes/s and charging 500 ms
+per data write, the old writer overflowed at 207.7 s. The new one wrote the
+identical stream in 304 calls. The fallback also matched at 5 ms per write
+(2,461 calls). A separate wrap test started the command table at every split
+across the end of the ring and checked all 256 payload sizes.
+
+On hardware, adding 500 ms before each replay data write reproduced error 3
+after 114 s on the old writer. On a different Wii with that delay, the new
+writer saved 8,882,840 bytes through frame 14,278 in a four-minute game
+(idle bots allowed to quit normally at 240 s). The mirror agreed on length
+and final frame, with an end event. Peak unread was 60,563 bytes, the longest
+write 787 ms, and all 13,346 checksum comparisons matched. Dolphin had zero
+halts in play. In a separate run with a forced 245 s game clock the Wii saved
+the replay, but Dolphin continued past the Wii's end and timed out. Count
+that run as inconclusive for disconnects.
+
+## Disconnect during loading with USB replays (1.8.5 candidate)
+
+On 1.8.4 a replay open on USB held the same filesystem lock as game reads on SD.
+The path conversion used a shared buffer. A slow open could keep the Wii from
+playing before the other player gave up. Frame 61 is the first eligible loss
+report, so the event can precede the reported frame by several seconds.
+
+To reproduce on a test build, sleep 7,700,000 microseconds once per replay
+inside `openReplay`, just before its first open (inside the old lock). Run the
+Direct sweep with `--replays --net 38,2 --rounds 2 --lras-s 20 --no-profiler`,
+game on SD. Check the actual game lengths and replay completions. Two empty
+replays can compare equal even after a disconnect.
+
+In the crossover on two Wiis (seeds 58 and 59), the original code lost both
+games on the working USB volume. The 96-byte disc commands took 7,829 and
+7,784 ms. The other Wii lost the first game with a 7,775 ms command and
+kept retrying an invalid volume, so that control was stopped. With a private
+FatFs path on the separate replay volume, all four games reached 1,242 frames
+and had zero checksum differences. Both replays on the working volume saved.
+This reproduces the effect of a slow open. It does not establish why a
+particular drive took that long.
+
+On a third Wii with slow SD, the full candidate at one frame of delay and
+`--net 17,2` opened replays in 7,894 and 7,910 ms with the same injection.
+Both games reached 1,241 frames, saved and matched. With no injection, six
+games across the first two Wiis matched at one frame of delay. The working
+volume saved three files. The invalid volume reported one open error per game.
+The three-game 1.8.4 comparison on the working drive had a different opening
+stage. Both builds had zero Dolphin halts and 2,577 PC frames run again.
+The longest Wii wait was 15 frames on the candidate and 13 on the reference.
+This small sample does not establish timing parity.
+
+Separately, forcing the first UDP descriptor's send and receive calls to
+return -39 for 1.2 s before discovery exercised socket replacement. The Wii
+rebound the same port and completed two matching games. This checks recovery
+from a failed descriptor, not recovery from an adapter outage.
+
 ## Where things stand (1.8.1)
 
 The reference Wii against Slippi Dolphin 3.7.0, bots on both sides, through a simulated connection

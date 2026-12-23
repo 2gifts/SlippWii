@@ -233,21 +233,23 @@ void updateMetadata(SlpGameReader *reader, u8 *message, u32 messageLength)
 void setPayloadSizes(SlpGameReader *reader, u32 readPos)
 {
 	// Clear previous payloadSizes
-	memset(reader->payloadSizes, 0, PAYLOAD_SIZES_BUFFER_SIZE);
+	memset(reader->payloadSizes, 0, sizeof(reader->payloadSizes));
 
-	u8 *payload = &SlipMem[readPos + 1];
-	u8 length = payload[0];
+	// A new game's command table can itself straddle the end of the ring.
+	u32 payload = readPos + 1;
+	u8 length = SlipMem[payload % SLIPMEM_SIZE];
 
 	// Indicate the length of the SLP_CMD_RECEIVE_COMMANDS payload
 	reader->payloadSizes[SLP_CMD_RECEIVE_COMMANDS] = length;
 
 	// Each structure is three bytes (u8 command, u16 size)
 	int i = 1;
-	while (i < length)
+	while (i + 2 < length)
 	{
 		// Go through the receive commands payload and set up other commands
-		u8 commandByte = payload[i];
-		u16 commandPayloadSize = payload[i + 1] << 8 | payload[i + 2];
+		u8 commandByte = SlipMem[(payload + i) % SLIPMEM_SIZE];
+		u16 commandPayloadSize = SlipMem[(payload + i + 1) % SLIPMEM_SIZE] << 8 |
+			SlipMem[(payload + i + 2) % SLIPMEM_SIZE];
 		reader->payloadSizes[commandByte] = commandPayloadSize;
 
 		// dbgprintf("Index: 0x%02X, Size: 0x%02X\r\n",

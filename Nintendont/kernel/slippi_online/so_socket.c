@@ -80,6 +80,7 @@ typedef struct {
 static TxCall *tx_calls;
 static u8 *spare_stack;
 static SoMutex tx_next_lock;	/* between the senders */
+static int rx_backoff;	/* protected by tx_next_lock, true only between failed recvfrom calls */
 static volatile int spare_running;
 volatile int so_socket_test_stuck;	/* tests (test_stuck_frame): the next sendto does not return */
 
@@ -105,7 +106,7 @@ static void fill_sockaddr(u8 *out, u32 addr, u16 port)
 	sin->sin_addr.s_addr = addr;
 }
 
-static u8 rx_buffer[SO_DATAGRAM_MAX] __attribute__((aligned(32)));
+static u8 *rx_buffer;	/* so_malloc gives IOS its required 32-byte alignment */
 static u8 rx_from[32] __attribute__((aligned(32)));
 static u32 rx_params[8] __attribute__((aligned(32)));
 static ioctlv rx_vec[3] __attribute__((aligned(32)));
@@ -120,7 +121,7 @@ static s32 ios_recvfrom(s32 s, u32 *addr, u16 *port)
 	rx_vec[0].data = rx_params;
 	rx_vec[0].len = 8;
 	rx_vec[1].data = rx_buffer;
-	rx_vec[1].len = sizeof(rx_buffer);
+	rx_vec[1].len = SO_DATAGRAM_MAX;
 	rx_vec[2].data = rx_from;
 	rx_vec[2].len = 8;
 	n = IOS_Ioctlv(top_fd, IOCTLV_SO_RECVFROM, 1, 2, rx_vec);
@@ -154,9 +155,19 @@ static u32 ReceiveThread(void *unused)
 			continue;	/* the socket was closed or replaced while we waited */
 		if (n < 0) {
 			stats.receive_errors++;
+			if (!stats.rx_failures++)
+				stats.rx_since_ms = so_time_ms();
+			stats.rx_error = n;
+			so_mutex_lock(&tx_next_lock);
+			rx_backoff = 1;
+			so_mutex_unlock(&tx_next_lock);
 			so_sleep_us(5000);
+			so_mutex_lock(&tx_next_lock);
+			rx_backoff = 0;
+			so_mutex_unlock(&tx_next_lock);
 			continue;
 		}
+		stats.rx_failures = 0;
 		if (control_host && addr == control_host && n >= 11 && memcmp(rx_buffer, "SLPWII EXIT", 11) == 0) {
 			control_exit();
 			continue;
@@ -229,6 +240,14 @@ static u32 SenderThread(void *arg)
 		SO_TRACE(SO_THREAD_DONE);
 		call->since_us = 0;
 		took = (u32)(so_time_us() - started);
+		if (slot->socket == sock) {
+			if (res < 0) {
+				if (!stats.tx_failures++)
+					stats.tx_since_ms = so_time_ms();
+				stats.tx_error = res;
+			} else
+				stats.tx_failures = 0;
+		}
 		if (res < 0)
 			stats.send_errors++;
 		else
@@ -272,11 +291,12 @@ int so_socket_init(void)
 	if (initialised)
 		return 0;
 	rx_ring = (RxSlot *)so_malloc(sizeof(RxSlot) * RX_SLOTS);
+	rx_buffer = so_malloc(SO_DATAGRAM_MAX);
 	tx_ring = (TxSlot *)so_malloc(sizeof(TxSlot) * TX_SLOTS);
 	tx_calls = (TxCall *)so_malloc(sizeof(TxCall) * SENDERS);
 	spare_stack = (u8 *)so_malloc(SENDER_STACK);
 	urgent_slot = (TxSlot *)so_malloc(sizeof(TxSlot));
-	if (!rx_ring || !tx_ring || !tx_calls || !spare_stack || !urgent_slot)
+	if (!rx_ring || !rx_buffer || !tx_ring || !tx_calls || !spare_stack || !urgent_slot)
 		return -1;
 	memset(tx_calls, 0, sizeof(TxCall) * SENDERS);
 	if (so_mutex_init(&tx_lock) < 0 || so_mutex_init(&tx_next_lock) < 0 || so_event_init(&rx_open_event) < 0)
@@ -297,12 +317,41 @@ void so_socket_set_wake(SoEvent *wake)
 	wake_event = wake;
 }
 
+/* Only on a new search. A silent peer does not make recvfrom fail. Reuse the
+ * port unless both IOS calls have failed repeatedly for at least a second.
+ * Retire the descriptor only while the receiver is between calls and both
+ * send queues are empty, including the datagrams with a sender. */
+static void retire_failed_socket(void)
+{
+	s32 old = -1;
+	so_mutex_lock(&tx_lock);
+	so_mutex_lock(&tx_next_lock);
+	if (rx_backoff && tx_head == tx_tail && !urgent_full && !spare_running &&
+	    stats.rx_failures >= 2 && stats.tx_failures >= 2) {
+		u32 now = so_time_ms();
+		if (now - stats.rx_since_ms >= 1000 && now - stats.tx_since_ms >= 1000) {
+			old = sock;
+			sock = -1;
+			sock_generation++;
+		}
+	}
+	so_mutex_unlock(&tx_next_lock);
+	so_mutex_unlock(&tx_lock);
+	if (old >= 0) {
+		so_log("socket: reopening after repeated send/receive errors %d/%d",
+			(int)stats.tx_error, (int)stats.rx_error);
+		close(top_fd, old);
+	}
+}
+
 int so_socket_open(u16 port)
 {
 	u8 name[32] __attribute__((aligned(32)));
 	s32 s, res;
 	if (!initialised)
 		return -1;
+	if (sock >= 0 && sock_port == port)
+		retire_failed_socket();
 	if (sock >= 0 && sock_port == port)
 		return 0;	/* already bound there (see so_socket.h) */
 	so_socket_close();
@@ -324,6 +373,7 @@ int so_socket_open(u16 port)
 	}
 	rx_tail = rx_head;
 	sock_port = port;
+	stats.rx_failures = stats.tx_failures = 0;
 	sock_generation++;
 	sock = s;
 	so_event_signal(&rx_open_event);
@@ -374,6 +424,10 @@ static int send_on(s32 s, u32 addr, u16 port, const SoSlice *slices, int count)
 	if (s < 0 || len > SO_DATAGRAM_MAX)
 		return -1;
 	so_mutex_lock(&tx_lock);
+	if (s != sock && s != aux_sock) {
+		so_mutex_unlock(&tx_lock);
+		return -1;
+	}
 	depth = tx_head - tx_tail;
 	if (depth >= TX_SLOTS) {
 		so_mutex_unlock(&tx_lock);
@@ -459,7 +513,7 @@ int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len)
 	if (s < 0 || !urgent_slot || len > SO_DATAGRAM_MAX)
 		return -1;
 	so_mutex_lock(&tx_next_lock);
-	if (urgent_full) {
+	if (s != sock || urgent_full) {
 		so_mutex_unlock(&tx_next_lock);
 		stats.urgent_busy++;
 		return -2;
@@ -606,9 +660,13 @@ int so_resolve(const char *host, u32 *addr)
 	if (so_parse_ipv4(host, addr) == 0)
 		return 0;
 	buf = (u8 *)so_malloc(DNS_REPLY_SIZE + DNS_NAME_SIZE);
-	if (!buf)
+	if (!buf) {
+		so_log("dns: no memory for lookup");
 		return -4;
+	}
 	res = resolve(host, addr, buf, (char *)buf + DNS_REPLY_SIZE);
+	if (res < 0)
+		so_log("dns: lookup returned %d", res);
 	so_free(buf);
 	return res;
 }

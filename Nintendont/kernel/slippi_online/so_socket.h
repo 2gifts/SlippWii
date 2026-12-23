@@ -11,12 +11,13 @@
  *     with its arrival time, then signals the wake event.
  * so_socket_send and so_socket_receive only touch memory.
  *
- * One socket at a time, kept open for the whole session: matchmaking and
+ * One socket at a time, normally kept for the whole session: matchmaking and
  * then netplay run on the same port, one ENet host after the other. Closing
  * a socket while the receive thread is blocked on it is avoided on purpose
  * (IOS's behaviour there is unverified). ENet flushes the datagrams a
  * finished host left unread; ones arriving later (an opponent already
- * connecting) wait for the next host.
+ * connecting) wait for the next host. On a new search a socket persistently
+ * failing in both directions can be replaced between IOS calls.
  * Addresses are IPv4 in network byte order, which on the Wii is the native
  * (big-endian) order.
  */
@@ -87,6 +88,9 @@ int so_socket_experiment_async_send(u32 addr, u16 port, const void *data, u32 le
 typedef struct {
 	u32 sent, send_dropped, send_errors;
 	u32 received, receive_dropped, receive_errors;
+	/* Session UDP only. A successful call ends that direction's error run. */
+	s32 tx_error, rx_error;
+	u32 tx_failures, rx_failures, tx_since_ms, rx_since_ms;
 	u32 send_queue_max;	/* deepest send queue since the last call */
 	u32 send_us_max;	/* longest IOS sendto since the last call */
 	u32 send_us_sum;	/* all IOS sendto time (for the average) */

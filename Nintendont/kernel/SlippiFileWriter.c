@@ -9,10 +9,13 @@
 #include "Config.h"
 #include "usbstorage.h"
 #include "slippi_online/so_platform.h"
+#include "slippi_online/so_alloc.h"
 
-// use common physical sector size so as to write efficiently
-// and not excessively wear out the underlying flash storage
+// Small writes can take longer than the game takes to produce the next block.
+// Batch whole messages on the writer thread. Keep the offline buffer if the
+// online arena isn't available.
 #define READ_BUF_SIZE 4096
+#define WRITE_BATCH_SIZE (32 * 1024)
 
 #define THREAD_CYCLE_TIME_MS 100
 #define THREAD_ERROR_TIME_MS 2000
@@ -129,22 +132,33 @@ char *generateFileName()
 // folder if it has none: a drive there from the start, or the SD card, never gets it
 // otherwise, and then nothing is ever saved.
 //
-// FatFS is reentrant for different drives, so the file's reads and writes need no
-// lock and never hold up the game's disc reads. Opening one does: a path goes through
-// a static buffer (ff_utf8.c) that other threads' opens on the game's drive use too.
+// FatFs permits concurrent file access on separate volumes. Keep the generated
+// ASCII path private to this writer so a slow USB open cannot block SD reads
+// behind the shared ff_utf8 conversion buffer. Mount changes still take the lock.
 static FRESULT openReplay(FIL *file, const char *path)
 {
-	FRESULT res;
-
-	so_fs_lock();
-	res = f_open_secondary_drive(file, path, FA_CREATE_ALWAYS | FA_WRITE | FA_READ);
+	static TCHAR name[64];
+	const char *drive = ConfigGetUseUSB() ? "sd:" : "usb:";
+	unsigned n = 0;
+	while (*drive)
+		name[n++] = *drive++;
+	unsigned folder = n + sizeof("/Slippi") - 1;
+	while (*path) {
+		if (n >= sizeof(name) / sizeof(name[0]) - 1)
+			return FR_INVALID_NAME;
+		name[n++] = *path++;
+	}
+	name[n] = 0;
+	const BYTE mode = FA_CREATE_ALWAYS | FA_WRITE | FA_READ;
+	FRESULT res = f_open(file, name, mode);
 	if (res == FR_NO_PATH)
 	{
-		res = f_mkdir_secondary_drive("/Slippi");
+		name[folder] = 0;
+		res = f_mkdir(name);
+		name[folder] = '/';
 		if (res == FR_OK || res == FR_EXIST)
-			res = f_open_secondary_drive(file, path, FA_CREATE_ALWAYS | FA_WRITE | FA_READ);
+			res = f_open(file, name, mode);
 	}
-	so_fs_unlock();
 	return res;
 }
 
@@ -248,7 +262,12 @@ static u32 SlippiHandlerThread(void *arg)
 	dbgprintf("Slippi Thread ID: %d\r\n", thread_get_id());
 
 	static SlpGameReader reader;
-	static u8 readBuf[READ_BUF_SIZE];
+	static u8 fallback[READ_BUF_SIZE];
+	u8 *readBuf = so_malloc(WRITE_BATCH_SIZE);
+	u32 capacity = readBuf ? WRITE_BATCH_SIZE : sizeof(fallback);
+	if (!readBuf)
+		readBuf = fallback;
+	u32 buffered = 0, highWater = 0, longestWrite = 0;
 	static u64 memReadPos = 0;
 
 	u32 writtenByteCount = 0;
@@ -287,6 +306,7 @@ static u32 SlippiHandlerThread(void *arg)
 				failedToMount = false;
 				currentFileOpen = false;
 				currentFileValid = false;
+				buffered = 0;
 				mounted = false;
 				continue;
 			}
@@ -316,9 +336,12 @@ static u32 SlippiHandlerThread(void *arg)
 		while (1)
 		{
 			// Read from memory and write to file
-			SlpMemError err = SlippiMemoryRead(&reader, readBuf, READ_BUF_SIZE, memReadPos);
+			SlpMemError err = SlippiMemoryRead(&reader, readBuf + buffered, capacity - buffered, memReadPos);
 			if (err)
 			{
+				so_log("replay: pending %u bytes, written %u, longest write %u ms",
+					(unsigned)(SlippiRestoreReadPos() - memReadPos), (unsigned)writtenByteCount, (unsigned)longestWrite);
+				buffered = 0;
 				// all possible errors render the current file incompletable, so let's jump ahead
 				currentFileValid = false;
 				memReadPos = SlippiRestoreReadPos();
@@ -338,7 +361,7 @@ static u32 SlippiHandlerThread(void *arg)
 				break;
 			}
 
-			if (reader.lastReadResult.bytesAvailable < READ_BUF_SIZE && !(currentFileValid && reader.lastReadResult.isGameEnd))
+			if (!currentFileValid && reader.lastReadResult.bytesAvailable < READ_BUF_SIZE && !reader.lastReadResult.isGameEnd)
 			{
 				if (replaysLED)
 					flashLED();
@@ -370,15 +393,24 @@ static u32 SlippiHandlerThread(void *arg)
 
 				gameStartTime = GetCurrentTime();
 				char *fileName = generateFileName();
+				u32 openStart = so_time_ms();
 				FRESULT fileOpenResult = openReplay(&currentFile, fileName);
+				u32 openMs = so_time_ms() - openStart;
+				if (openMs >= 500)
+					so_log("replay: open took %u ms (result %d)", (unsigned)openMs, (int)fileOpenResult);
 				if (fileOpenResult != FR_OK)
 				{
 					so_log("replay: failed to open %s, errno: %d", fileName, fileOpenResult);
+					// A drive without a FAT volume cannot save this game. Don't
+					// retry its directory lookup every 100 ms until the ring fills.
+					if (fileOpenResult == FR_NO_FILESYSTEM)
+						memReadPos += reader.lastReadResult.bytesRead;
 					break;
 				}
 
 				currentFileOpen = true;
 				writtenByteCount = 0;
+				highWater = longestWrite = 0;
 				syncTimer = read32(HW_TIMER);
 
 				FRESULT writeHeaderResult = writeHeader(&currentFile);
@@ -403,25 +435,54 @@ static u32 SlippiHandlerThread(void *arg)
 				break;
 			}
 
-			// Always seek first in case there was a previous failure with partial write
-			FRESULT seekResult = f_lseek(&currentFile, writtenByteCount + 15);
+			// The prefix is already copied out of the ring. Leave room for
+			// the next whole message or flush now if it didn't fit.
+			if (reader.lastReadResult.bytesAvailable > highWater)
+				highWater = (u32)reader.lastReadResult.bytesAvailable;
+			u32 batch = buffered + reader.lastReadResult.bytesRead;
+			if (!reader.lastReadResult.isGameEnd && batch < capacity &&
+			    reader.lastReadResult.bytesRead >= reader.lastReadResult.bytesAvailable)
+			{
+				buffered = batch;
+				memReadPos += reader.lastReadResult.bytesRead;
+				break;
+			}
+			if (!batch) {
+				// A single command larger than the entire buffer cannot fit
+				// on the next pass either. Never spin on zero-length writes.
+				so_log("replay: command exceeds %u bytes, skipping file", (unsigned)capacity);
+				f_close(&currentFile);
+				currentFileOpen = currentFileValid = false;
+				memReadPos = SlippiRestoreReadPos();
+				break;
+			}
+
+			// A partial write may have moved the file pointer. Normal writes
+			// are sequential and don't need to seek.
+			FRESULT seekResult = f_tell(&currentFile) == writtenByteCount + 15 ? FR_OK :
+				f_lseek(&currentFile, writtenByteCount + 15);
 			if (seekResult != FR_OK)
 			{
 				so_log("replay: failed to seek before writing data, errno: %d", seekResult);
 				break;
 			}
 
+			u32 started = so_time_ms();
 			UINT wrote;
-			FRESULT writeResult = f_write(&currentFile, readBuf, reader.lastReadResult.bytesRead, &wrote);
+			FRESULT writeResult = f_write(&currentFile, readBuf, batch, &wrote);
+			u32 elapsed = so_time_ms() - started;
+			if (elapsed > longestWrite)
+				longestWrite = elapsed;
 			if (writeResult != FR_OK)
 			{
 				so_log("replay: failed to write data, errno: %d", writeResult);
 				break;
 			}
-			else if (wrote != reader.lastReadResult.bytesRead)
+			else if (wrote != batch)
 			{
 				// The drive is full: give up on this game's file, or this would try again forever.
 				so_log("replay: drive full after %u bytes", (unsigned)writtenByteCount);
+				buffered = 0;
 				f_close(&currentFile);
 				currentFileOpen = false;
 				currentFileValid = false;
@@ -430,8 +491,8 @@ static u32 SlippiHandlerThread(void *arg)
 			}
 			else
 			{
-				// Only increment mem read position when the write fully succeeds
-				memReadPos += wrote;
+				memReadPos += reader.lastReadResult.bytesRead;
+				buffered = 0;
 				writtenByteCount += wrote;
 				lastFrame = reader.metadata.lastFrame;
 
@@ -457,6 +518,8 @@ static u32 SlippiHandlerThread(void *arg)
 							flashLED();
 					}
 					so_log("replay: saved %u bytes, last frame %d", (unsigned)writtenByteCount, (int)lastFrame);
+					so_log("replay: batch %u, peak unread %u bytes, longest write %u ms",
+						(unsigned)capacity, (unsigned)highWater, (unsigned)longestWrite);
 
 					break;
 				}

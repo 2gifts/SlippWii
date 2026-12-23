@@ -8,6 +8,9 @@
 #include "enet/utility.h"
 #include "enet/time.h"
 #include "enet/enet.h"
+#ifdef ENET_IOS
+#include "../so_platform.h"
+#endif
 
 static size_t commandSizes [ENET_PROTOCOL_COMMAND_COUNT] =
 {
@@ -800,6 +803,9 @@ enet_protocol_handle_disconnect (ENetHost * host, ENetPeer * peer, const ENetPro
     if (peer -> state == ENET_PEER_STATE_DISCONNECTED || peer -> state == ENET_PEER_STATE_ZOMBIE || peer -> state == ENET_PEER_STATE_ACKNOWLEDGING_DISCONNECT)
       return 0;
 
+#ifdef ENET_IOS
+    so_log ("enet: peer %u sent disconnect (state %u)", (unsigned) peer -> incomingPeerID, (unsigned) peer -> state);
+#endif
     enet_peer_reset_queues (peer);
 
     if (peer -> state == ENET_PEER_STATE_CONNECTION_SUCCEEDED || peer -> state == ENET_PEER_STATE_DISCONNECTING || peer -> state == ENET_PEER_STATE_CONNECTING)
@@ -1438,6 +1444,11 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
                (outgoingCommand -> roundTripTimeout >= outgoingCommand -> roundTripTimeoutLimit &&
                  ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMinimum)))
        {
+#ifdef ENET_IOS
+          so_log ("enet: peer %u timed out, unacknowledged for %u ms, last receive %u ms ago",
+                  (unsigned) peer -> incomingPeerID, (unsigned) (host -> serviceTime - peer -> earliestTimeout),
+                  (unsigned) (host -> serviceTime - peer -> lastReceiveTime));
+#endif
           enet_protocol_notify_disconnect (host, peer, event);
 
           return 1;

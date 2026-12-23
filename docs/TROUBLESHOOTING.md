@@ -92,7 +92,14 @@ Patterns:
 |---|---|---|
 | `disc: a read failed` | The card failed a read (1.8.1+ tries again) | A card wearing out or a bad copy |
 | `PANIC (HSD_Panic) lbarchive.c` | A garbage file load: before 1.8.1, a failed read | Version; read failures before it |
-| `di: a command took N ms` | A disc read over 0.5 s; past 10 s Melee gives the drive up | Slow card, or the card busy writing |
+| `di: a command took N ms` | A disc command over 0.5 s, including time waiting for the filesystem lock | Through 1.8.4, check for replay creation immediately after the stall. Also check card writes. |
+| `replay: open took N ms` | Slow replay creation | Check for a completed save. Result 13 means no valid FAT volume. |
+| `replay: read error 3` | New replay data overtook the file writer. This game's file is incomplete. | Check the preceding pending bytes and longest write, and whether later games save. Try a faster replay drive. |
+| `replay: batch N, peak unread ...` | Write capacity, maximum unread bytes observed at a poll and slowest data write | Online normally uses 32 KiB. A 4 KiB batch indicates offline recording or a fallback when the online buffer was unavailable. |
+| `already disconnected on the first input poll` | Connection gone at game start | Look before the load. Frame 61 is the earliest loss report. |
+| `enet: peer N sent disconnect` | Received a disconnect command | Look for loss of the last connection. A duplicate can close normally. |
+| `enet: peer N timed out` | Local ENet timeout | Check the UDP errors and their duration. |
+| `socket: reopening after repeated send/receive errors` | Retiring a failed socket during search | Check whether the new bind and search succeed. |
 | `the card's writes ... the longest N ms` (header) | The slowest write this boot | A slow card |
 | `CRASH: exception E at ADDR` | A PowerPC exception | Look ADDR up |
 | `checksum differs at frame F` | A desync | Both sides' replays; `hard` > 0 ends the game |
