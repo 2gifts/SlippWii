@@ -6,8 +6,9 @@
   starts to get the menu instead. By Braxton Hall.
 - **Auto Update.** SlippWii can look for a new version as it starts (each start, daily, weekly or
   monthly) and asks before it installs one. Off by default. By Braxton Hall.
-- **Offline timing matches a tournament console.** Some offline games ran a frame fast; those will
-  now feel one frame later. Online is unchanged. By Braxton Hall.
+- **Offline timing matches a tournament console.** Offline games used to run a frame fast. This has
+  been patched, so offline games should run at 1:1 input delay with vanilla offline gameplay. Online
+  is unchanged, and still runs at 1:1 input delay at 1F delay. By Braxton Hall.
 - **Start SlippWii at power-on with Priiloader**, using the new forwarder, a separate download
   ([how to install it](forwarder/README.md)). By Braxton Hall.
 - **The replay light stays on** while a replay is saved, as before 1.8.5.
