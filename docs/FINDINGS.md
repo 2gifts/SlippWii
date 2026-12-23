@@ -13,6 +13,54 @@ please add it here. A negative result with numbers saves the next person the sam
 The only fixed things are what the player gets ([CONTRIBUTING.md](../CONTRIBUTING.md), "What stays
 fixed"). How to get there is open.
 
+## Offline read once a loop, as PDF does (PR #27), against 1.8.5 (2026-12-23)
+
+What it is: `tools/ppc/offline_poll.s`, 104 bytes in the boot codes. Outside online mode the controller is read once a game
+loop, as Slippi Nintendont's polling drift fix does; online the retrace's read is put back in the menus and a match is left
+alone. Rules written before each job. Reference and candidate back to back on the same Wii, 1 delay frame.
+
+| Measure | Pairs or games | 1.8.5 | 1.8.5 + #27 | p (worse) |
+|---|---|---|---|---|
+| Offline, read to retrace | 34 / 35 games | 16.7 ms in 19, 33.4 in 15 | 33.3 ms in 35 (Slippi Nintendont's codes: 33.3 in 35) | |
+| Online read to picture, 40, 60, 70, 83 ms (J1222-001 to -004) | 16 | 50.84 ms | 49.55 ms, no level 1.8.5 lacks, 0 presses lost | .89 |
+| Stutter from frame 84, capped at 5 a game, the same pings (J1222-005 to -008, J1223-001) | 24 | 3.21 a run | 3.33 | .43 |
+| PC rollbacks 2+ deep a minute, the same runs | 24 | 1.16 | 1.79 | .055 |
+| The same at 83 ms, new seeds (J1223-002) | 12 | 5.50 | 9.49 | .20 |
+| Game 1 of a boot at 83 ms, capped at 20, new seeds (J1223-003) | 31 | 6.39 | 3.94 | .96 |
+| Slow polls, the same games | 31 | 5.16 | 2.55 | .99 |
+
+- **Desyncs:** 0, by the Wii's own check of every game (244 games of 1.8.5, 239 with #27).
+- **Two leads that were chance.** After 20 pairs the PC's deep rollbacks read p .047 at 83 ms; over all 53 pairs at 83 ms they are
+  worse in 26 and better in 24 (p .10). After 18 pairs game 1's stutter read 8.3 against 16.2; on 31 new pairs it went the
+  other way. Game 1 of a boot at 83 ms ranges from 0 to 49 in both builds: a few runs there decide nothing.
+- **One run without a game:** 20261223-014636-L2 (#27, Wii 2). One disc command took 8144 ms at the first load, Slippi Dolphin
+  left at 7 s. 1.8.4 did the same in 20261219-021233-L3 (the open SD read hang). Once in 84 online runs of #27, 0 in 85 of 1.8.5: not enough to tell apart.
+- **Offline, then online, then offline in one boot** (Wii 2; 20261223-001659-L2, -004630-L2 with #27, -003124-L2 without): offline
+  33.3 ms on all 59 presses before and after online play with it; 11 of 28 a frame fast without.
+- **Not measured:** offline on a CRT by the capture card (these are the console's own clock), a 480p boot, Teams or Party.
+- **Room:** the bot build with delay buttons and no profiler has 4 bytes free on 1.8.5, so it doesn't fit with #27; the player's build does.
+
+## Auto Boot, Auto Update and the Priiloader forwarder on a Wii (PRs #22 and #24, with #27, 2026-12-23)
+
+1.8.5 with the three merged (no conflicts; the kernel and engine are #27's build's). A test-only loader pressed the menus'
+buttons from a script, with the capture card on its screens; every boot used the card's own settings, as from the Homebrew Channel.
+
+- **Seen to work:** Auto Boot with nothing pressed (twice); B held from the start, in Auto Boot's window, and after the update
+  check: the menu, the setting kept; the game missing: the message, then the menu; both settings' rows; Auto Boot turned off and
+  still off at the next start; an update declined; 1.8.5 installed from GitHub by Auto Update and by Check for Updates (27 files
+  read back each time); the server unreachable: a note, then Melee.
+- **Online after it (J1223-005, 10 runs, a game each):** the update check finished, or B at 0.1, 1.5 or 3 s into the network
+  start with the game picked at once, or picked 10 s later. All 10 connected and played, 0 desyncs. In 6 the start was still
+  going when the game was picked, and the loader waited 50 to 3350 ms for it.
+- **The control did not fail:** `net_deinit` part way in place of the wait (2 runs) connected too. So the failure of 2026-12-16
+  ("Failed to create mm client") was not reproduced, and these runs don't show that they would catch it.
+- **GitHub unreachable costs about 35 s:** three tries at the check, which B doesn't skip (only the network start reads it).
+- **The forwarder,** sent to the Homebrew Channel: it started the card's `apps/SlippWii/boot.dol` with its folder right.
+- **Priiloader, by hand:** the forwarder installed and set to autoboot started SlippWii at power-on.
+- **The replay light** (1.8.5's larger writes let it go out between them): off 4 times in a game before the fix, 0 after, by the
+  kernel's log; not looked at by eye.
+- **Not tested here:** the forwarder with SlippWii missing, USB, B during a Lucky Stats upload.
+
 ## 1.8.5 against 1.8.4: no regression found (2026-12-19)
 
 Both builds carried the same test instruments and differed by the 1.8.5 changes only. Each pair played back to back

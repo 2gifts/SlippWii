@@ -47,8 +47,8 @@ booter from source, after Dimok and Segher Boessenkool's GPLv2 app booter (WiiFl
 
 ## Install (on the Wii)
 
-1. Put `apps/SlippWii Forwarder/` (from `dist/sd/`) on the SD card, next to `apps/SlippWii/`
-   (`sh tools/build.sh --sd E: --forwarder` copies both).
+1. Extract `SlippWii-Forwarder.zip` from the [release page](https://github.com/2gifts/SlippWii/releases/latest)
+   onto the SD card, next to SlippWii. (Built it yourself? `sh tools/build.sh --sd E: --forwarder` copies both.)
 2. Hold Reset while turning the Wii on to enter Priiloader. Choose *Load/Install File*, pick
    *SlippWii Forwarder*, and install it.
 3. In Priiloader's *Settings*, set *Autoboot* to *Installed File*.
