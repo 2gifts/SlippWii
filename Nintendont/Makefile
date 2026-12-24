@@ -13,7 +13,7 @@ endif
 
 SUBPROJECTS := multidol kernel/asm resetstub \
 	fatfs/libfat-arm.a fatfs/libfat-ppc.a \
-	codehandler kernel kernelboot \
+	codehandler kernel kernelboot booter \
 	loader/source/ppc loader
 .PHONY: all forced clean $(SUBPROJECTS)
 
@@ -81,7 +81,15 @@ kernelboot:
 	@echo " "
 	$(MAKE) -C kernelboot
 
-loader: multidol resetstub fatfs/libfat-ppc.a kernel kernelboot loader/source/ppc
+# The forwarder's booter, which the loader restarts itself with (loader/source/restart.c)
+booter:
+	@echo " "
+	@echo "Building the booter"
+	@echo " "
+	$(MAKE) -C ../forwarder build/booter.bin
+	cp ../forwarder/build/booter.bin loader/data/booter.bin
+
+loader: multidol resetstub fatfs/libfat-ppc.a kernel kernelboot booter loader/source/ppc
 	@echo " "
 	@echo "Building Nintendont loader"
 	@echo " "
@@ -100,4 +108,5 @@ clean:
 	$(MAKE) -C kernel clean
 	$(MAKE) -C kernelboot clean
 	$(MAKE) -C loader/source/ppc clean
+	rm -f loader/data/booter.bin
 	$(MAKE) -C loader clean

@@ -46,6 +46,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "kernelboot_bin.h"
 #include "multidol_ldr_bin.h"
 #include "stub_bin.h"
+#include "restart.h"
 #include "titles.h"
 #include "HID.h"
 #include "TRI.h"
@@ -558,6 +559,7 @@ int main(int argc, char **argv)
 	CheckForGecko();
 	DCInvalidateRange(loader_stub, 0x1800);
 	memcpy(loader_stub, (void*)0x80001800, 0x1800);
+	Restart_SaveLowMem();	// (before RAMInit clears it)
 	RAMInit();
 	//tell devkitPPC r29 that we use UTF-8
 	setlocale(LC_ALL,"C.UTF-8");
@@ -844,7 +846,7 @@ int main(int argc, char **argv)
 		toMenu = true;
 
 	// Auto Update (Settings): a newer SlippWii, when it is time to look (update.c). Before Auto
-	// Boot's window: an update ends at the Homebrew Channel, so waiting for the window first is lost
+	// Boot's window: an update restarts SlippWii, so waiting for the window first is lost
 	if (!toMenu && argsboot == false && !SlippWiiMenuTest && !SlippWiiUpdateTest)
 		toMenu = SlippWii_AutoUpdate(PrepareSlippiRTC());
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **SlippWii restarts by itself after an update**, instead of going back to the Homebrew Channel.
+- **Auto Update installs without asking.** It used to wait for A. Now it shows the new version for 3
+  seconds (**B**: not now), installs it and restarts. *Check for Updates* still asks. Auto Update is
+  still off by default.
+
 ## 1.8.6
 
 - **Auto Boot.** SlippWii can start your last game straight away, without the menu. Hold **B** as it
