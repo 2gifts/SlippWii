@@ -252,20 +252,13 @@ void AfterIOSReload(raw_irq_handler_t handle, u32 rev)
 }
 
 /**
- * Exit Nintendont and return to the loader.
- * @param ret Exit code.
+ * Free the screen, close the drives and stop the kernel, which then waits for an IOS reload.
+ * The screen is black afterwards.
  */
-#define SYSTEM_MENU			0x0000000100000002ULL
-void ExitToLoader(int ret)
+void StopLoader(void)
 {
 	extern vu32 KernelLoaded;
 
-	UpdateScreen();
-	UpdateScreen(); // Triple render to ensure it gets seen
-	GRRLIB_Render();
-	gprintf("Exiting Nintendont...\r\n");
-	SlippWii_NetworkSettle(0);	// a network start skipped with B, done before the System Menu (update.h)
-	sleep(3);
 	GRRLIB_FreeTexture(background);
 	GRRLIB_FreeTexture(screen_buffer);
 	GRRLIB_FreeTTF(myFont);
@@ -280,6 +273,22 @@ void ExitToLoader(int ret)
 	VIDEO_SetBlack(TRUE);
 	VIDEO_Flush();
 	VIDEO_WaitVSync();
+}
+
+/**
+ * Exit Nintendont and return to the loader.
+ * @param ret Exit code.
+ */
+#define SYSTEM_MENU			0x0000000100000002ULL
+void ExitToLoader(int ret)
+{
+	UpdateScreen();
+	UpdateScreen(); // Triple render to ensure it gets seen
+	GRRLIB_Render();
+	gprintf("Exiting Nintendont...\r\n");
+	SlippWii_NetworkSettle(0);	// a network start skipped with B, done before the System Menu (update.h)
+	sleep(3);
+	StopLoader();
 	//This whole exit routine is basically equal to the game exit stub
 	if(*(vu32*)0x80001804 == 0x53545542 && *(vu32*)0x80001808 == 0x48415858) //stubhaxx
 		__lwp_thread_stopmultitasking(stub);

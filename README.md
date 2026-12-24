@@ -86,8 +86,8 @@ After the first install, the Wii updates itself:
    *Slippi Settings* page: press **A**.
 2. If a newer version is out, SlippWii shows what is new. Press **A** to install it. Your account
    and your settings are kept.
-3. Start SlippWii again from the Homebrew Channel. The first start after an update takes a little
-   longer.
+3. Press **A** to restart SlippWii as the new version. (If it goes back to the Homebrew Channel
+   instead, start it again there.) The first start after an update takes a little longer.
 
 It needs the same wired connection online play does. Don't turn the console off while it installs.
 If anything goes wrong, SlippWii says what, and the old version stays on the card.
