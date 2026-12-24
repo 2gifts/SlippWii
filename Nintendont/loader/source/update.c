@@ -47,10 +47,12 @@
 #define THIS_VERSION SLIPPWII_VERSION
 #endif
 
+#define APP "apps/SlippWii/boot.dol"
 #define NET_START_MS 20000
 #define CONNECT_MS 10000
 #define IDLE_MS 20000	/* a connection that says nothing for this long is given up */
 #define LAST_CHECK "slippwii/update_check.txt"	/* Auto Update: when a look last reached GitHub */
+#define LAST_AUTO "slippwii/update_auto.txt"	/* Auto Update: what it last installed (installed_before) */
 
 extern FATFS *devices[2];
 extern char launch_dir[];	/* main.c: where this app was started from ("sd:/apps/SlippWii/") */
@@ -300,7 +302,7 @@ static struct {
 } lines[MAX_LINES];
 static int line_count;
 static int unattended;	/* tests: nobody is there to press a button */
-static int quiet;	/* Auto Update, at a start: nothing to say unless there is a new version */
+static int quiet;	/* Auto Update, at a start: nothing to say unless there is a new version, and no button needed */
 
 static void screen_clear(void)
 {
@@ -422,8 +424,9 @@ static void step(const char *fmt, ...)
 	screen_draw(NULL, NULL);
 }
 
-/* Auto Update: what went wrong, for 3 s (A or B sooner), and on: the start is not held up by it. */
-static void note(void)
+/* The screen for 3 s (A or B sooner), and on: nobody has to press anything. 0 when B was pressed,
+ * else 1. */
+static int note(const char *btn_b)
 {
 	int frames;
 	for (frames = 0; frames < 180; frames++) {
@@ -432,10 +435,13 @@ static void note(void)
 		if (Shutdown)
 			LoaderShutdown();
 		if (frames % 30 == 0)
-			screen_draw(NULL, NULL);
-		if (frames > 20 && (FPAD_OK(0) || FPAD_Cancel(0)))
+			screen_draw(NULL, btn_b);
+		if (frames > 20 && FPAD_Cancel(0))
+			return 0;
+		if (frames > 20 && FPAD_OK(0))
 			break;
 	}
+	return 1;
 }
 
 /* Auto Update: B while the network starts skips the look. */
@@ -490,6 +496,60 @@ void SlippWii_NetworkSettle(int show)
 		net_deinit();
 }
 
+/* ---- Auto Update's notes on the card ---- */
+
+/* A short text file, under data_dev. "" when there is none. */
+static void read_text(const char *rel, char *text, size_t size)
+{
+	char path[64];
+	UINT got = 0;
+	FIL f;
+	text[0] = 0;
+	snprintf(path, sizeof(path), "%s:/%s", data_dev, rel);
+	if (f_open_char(&f, path, FA_READ | FA_OPEN_EXISTING) != FR_OK)
+		return;
+	f_read(&f, text, size - 1, &got);
+	f_close(&f);
+	text[got] = 0;
+}
+
+static void write_text(const char *rel, const char *text)
+{
+	char path[64];
+	UINT wrote;
+	FIL f;
+	snprintf(path, sizeof(path), "%s:/slippwii", data_dev);
+	f_mkdir_char(path);	/* (there already, most times) */
+	snprintf(path, sizeof(path), "%s:/%s", data_dev, rel);
+	if (f_open_char(&f, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
+		return;
+	f_write(&f, text, strlen(text), &wrote);
+	f_close(&f);
+	FlushDevices();
+}
+
+/* "VERSION CRC": a release, and the app on the card. */
+static void app_line(const char *version, char *out, size_t size)
+{
+	uint32_t crc = 0, len = 0;
+	if (card_crc(NULL, APP, &crc, &len) < 0)
+		crc = 0;
+	snprintf(out, size, "%s %08x\n", version, (unsigned)crc);
+}
+
+/* Whether the app on the card is the one Auto Update put there as `version`. If that version is on
+ * offer all the same, the release says a wrong version of itself, and installing it without asking
+ * would go round for ever: install, restart, install. */
+static int installed_before(const char *version)
+{
+	char was[48], is[48];
+	read_text(LAST_AUTO, was, sizeof(was));
+	if (!was[0])
+		return 0;
+	app_line(version, is, sizeof(is));
+	return strcmp(was, is) == 0;
+}
+
 /* ---- the update ---- */
 
 static uint8_t *kept_zip;	/* tests: the zip that was installed */
@@ -513,7 +573,7 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 	uint8_t *zip = NULL;
 	char app[200];
 	s64 t;
-	int res, i, restart;
+	int res, i, ask, restart;
 
 	memset(o, 0, sizeof(*o));
 	pick_devices();
@@ -533,7 +593,7 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 			screen_clear();
 			say(MAROON, "Auto Update: no network connection (%d).", res);
 			say(BLACK, "Skipped this time. SlippWii needs the wired LAN adapter.");
-			note();
+			note(NULL);
 			return;
 		}
 		screen_clear();
@@ -557,7 +617,7 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 			say(MAROON, "Auto Update: could not check for updates:");
 			say_error(o->err);
 			say(BLACK, "Skipped this time.");
-			note();
+			note(NULL);
 			return;
 		}
 		if (res == 404) {
@@ -593,10 +653,11 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 		if (m.notes[i][0])
 			say(BLACK, "%.62s", m.notes[i]);
 	say(BLACK, "");
-	say(BLACK, "A: install it now (%u KB). Your account and your", (unsigned)(m.zip_size / 1024));
-	say(BLACK, "   settings are kept.");
-	say(BLACK, "B: not now");
-	if (!screen_ask("Install", "Not now")) {
+	ask = !quiet || installed_before(m.version);
+	say(BLACK, ask ? "Update now? (%u KB)" : "Installing it in 3 seconds (%u KB). B: not now", (unsigned)(m.zip_size / 1024));
+	say(BLACK, "Your account and your settings are kept. SlippWii");
+	say(BLACK, "restarts by itself when it is done.");
+	if (!(ask ? screen_ask("Update", "Not now") : note("Not now"))) {
 		o->result = 1;
 		return;
 	}
@@ -618,7 +679,10 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 		say_error(o->err);
 		say(BLACK, "");
 		say(BLACK, "Nothing on the card was changed. Try again later.");
-		screen_ask("Back", NULL);
+		if (quiet)
+			note(NULL);
+		else
+			screen_ask("Back", NULL);
 		return;
 	}
 
@@ -653,7 +717,10 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 			say(BLACK, "full or locked, fix that and try again.");
 		}
 		upd_plat_free(zip);
-		screen_ask("Back", NULL);
+		if (quiet && res != UPD_E_SWAP)
+			note(NULL);
+		else
+			screen_ask("Back", NULL);	/* (some files new, some old: to be read, at a start too) */
 		return;
 	}
 	if (stay) {	/* (tests: the zip says which files to take off the card again) */
@@ -663,29 +730,35 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 		upd_plat_free(zip);
 	}
 	o->result = UPD_OK;
+	if (quiet) {
+		char line[48];
+		app_line(m.version, line, sizeof(line));
+		write_text(LAST_AUTO, line);
+	}
 	screen_clear();
 	say(BLACK, "SlippWii %s is installed (%d files).", m.version, o->files);
 	say(BLACK, "");
-	/* The new app, read now so that the screen can say what A does. */
-	card_path("apps/SlippWii/boot.dol", app, sizeof(app));
+	/* The new app, read now: when it can't be, the way on is the Homebrew Channel, and the person is
+	 * told so. */
+	card_path(APP, app, sizeof(app));
 	restart = !stay && Restart_Load(app);
 	if (restart) {
-		say(BLACK, "A: restart SlippWii as the new version.");
-	} else {
-		say(BLACK, "A: back to the Homebrew Channel. Start SlippWii");
-		say(BLACK, "   again there, and it is the new version.");
+		say(BLACK, "Restarting. The first start takes a little longer,");
+		say(BLACK, "as after every update.");
+		note(NULL);
+		Restart_Start();
 	}
+	say(BLACK, "A: back to the Homebrew Channel. Start SlippWii");
+	say(BLACK, "   again there, and it is the new version.");
 	say(BLACK, "");
 	say(BLACK, "The first start takes a little longer, as after");
 	say(BLACK, "every update.");
-	screen_ask(restart ? "Restart" : "Done", NULL);
+	screen_ask("Done", NULL);
 	if (stay)
 		return;
 	screen_clear();
-	say(BLACK, restart ? "Restarting..." : "Going back...");
+	say(BLACK, "Going back...");
 	screen_draw(NULL, NULL);
-	if (restart)
-		Restart_Start();
 	ExitToLoader(0);
 }
 
@@ -695,15 +768,8 @@ static s64 start_ticks;
 
 static u32 last_check(void)
 {
-	char path[64], text[16];
-	UINT got = 0;
-	FIL f;
-	snprintf(path, sizeof(path), "%s:/%s", data_dev, LAST_CHECK);
-	if (f_open_char(&f, path, FA_READ | FA_OPEN_EXISTING) != FR_OK)
-		return 0;
-	f_read(&f, text, sizeof(text) - 1, &got);
-	f_close(&f);
-	text[got] = 0;
+	char text[16];
+	read_text(LAST_CHECK, text, sizeof(text));
 	return (u32)strtoul(text, NULL, 10);
 }
 
@@ -711,20 +777,11 @@ static u32 last_check(void)
  * counts too (Auto Update: with no network, Daily means one 20 s wait a day, not one a start). */
 static void checked(const Outcome *o, int tried)
 {
-	char path[64], text[16];
-	UINT wrote;
-	FIL f;
+	char text[16];
 	if (!start_time || (!o->latest[0] && !tried))
 		return;	/* (no clock, or GitHub was not reached: the next start looks again) */
-	snprintf(path, sizeof(path), "%s:/slippwii", data_dev);
-	f_mkdir_char(path);	/* (there already, most times) */
-	snprintf(path, sizeof(path), "%s:/%s", data_dev, LAST_CHECK);
 	snprintf(text, sizeof(text), "%lu\n", (unsigned long)(start_time + (u32)ticks_to_secs(diff_ticks(start_ticks, gettime()))));
-	if (f_open_char(&f, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
-		return;
-	f_write(&f, text, strlen(text), &wrote);
-	f_close(&f);
-	FlushDevices();
+	write_text(LAST_CHECK, text);
 }
 
 void SlippWii_Update(void)
