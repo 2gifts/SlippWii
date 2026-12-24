@@ -180,10 +180,10 @@ static const char *desc_auto_update[] = {
 	"start, or the first start of",
 	"a day, a week or a month.",
 	"",
-	"Says nothing if you have the",
-	"latest, and asks before it",
-	"installs one. B skips it",
-	"while it connects.",
+	"Installs it and restarts by",
+	"itself. B skips it: while it",
+	"connects, or in the 3 seconds",
+	"before it installs.",
 	"Needs the wired LAN adapter.",
 	NULL
 };

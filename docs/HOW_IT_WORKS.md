@@ -193,7 +193,11 @@ the Wii already has for online play.
 **Auto Update** (*Nintendont Settings*: Off, Each Start, Daily, Weekly, Monthly) runs the same code
 as the loader starts, after Lucky Stats and before Auto Boot (an install restarts SlippWii,
 so nothing is waited for before it). It says nothing when the Wii is up to date, shows a
-3 s note when the look fails, and asks before an install. The time of each look is kept in
+3 s note when the look or the download fails, and installs a newer version without asking, after 3 s
+in which B says not now. It asks only when the app on the card is the one it installed as that same
+version (`slippwii/update_auto.txt`: a release with a wrong version inside would otherwise install
+and restart for ever). A failure while the files are being replaced waits for A, as in *Check for
+Updates*. The time of each look is kept in
 `slippwii/update_check.txt`; `upd_check_due` (`update/upd_core.c`) decides whether one is due:
 Daily is a new UTC day, Weekly 7 days, Monthly 30, and a clock that went backwards counts as due. A
 look that failed counts too, so with no network Daily costs one 20 s wait a day, not one at every

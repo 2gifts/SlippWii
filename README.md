@@ -86,7 +86,7 @@ After the first install, the Wii updates itself:
    *Slippi Settings* page: press **A**.
 2. If a newer version is out, SlippWii shows what is new. Press **A** to install it. Your account
    and your settings are kept.
-3. Press **A** to restart SlippWii as the new version. (If it goes back to the Homebrew Channel
+3. SlippWii restarts by itself as the new version. (If it goes back to the Homebrew Channel
    instead, start it again there.) The first start after an update takes a little longer.
 
 It needs the same wired connection online play does. Don't turn the console off while it installs.
@@ -94,8 +94,9 @@ If anything goes wrong, SlippWii says what, and the old version stays on the car
 
 To have SlippWii look by itself, set **Auto Update** on the *Nintendont Settings* page to **Each
 Start**, **Daily**, **Weekly** or **Monthly**. It then looks as SlippWii starts, before the game or
-the menu. It says nothing if you have the latest version and asks before it installs one. Press
-**B** while it connects to skip it this time. If it can't reach GitHub, it says so for a few
+the menu. It says nothing if you have the latest version. If there is a newer one, it installs it and
+restarts without asking: press **B** in the 3 seconds before it installs, or while it connects, to
+skip it this time. If it can't reach GitHub, it says so for a few
 seconds and carries on; with Daily, Weekly or Monthly it doesn't try again until the next day,
 week or month. Off by default.
 
@@ -194,6 +195,7 @@ On the SD card:
 | `slippwii/netplay.gct`, `slippwii/files/`, `slippwii/patches/` | Slippi's online code, menu files and patches |
 | `slippwii/logs/` | Problem reports and logs (see *Reporting problems*) |
 | `slippwii/update_check.txt` | When Auto Update last looked |
+| `slippwii/update_auto.txt` | What Auto Update last installed |
 | `slippwii_nincfg.bin` | SlippWii's settings (Slippi Nintendont uses `slippi_nincfg.bin`) |
 
 If your games are on a USB drive, SlippWii copies what it needs to `slippwii/` on that drive by itself.
