@@ -167,6 +167,7 @@ int CreateNewFile(const char *Path, unsigned int size);
  */
 void ExitToLoader(int ret) NORETURN;
 void LoaderShutdown() NORETURN;
+void StopLoader(void);	// the part of an exit before the jump: screen, drives, kernel (restart.c too)
 
 void ClearScreen();
 void CloseDevices();

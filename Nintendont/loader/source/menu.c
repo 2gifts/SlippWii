@@ -1410,7 +1410,7 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 			// Slippi page settings
 			switch (ctx->settings.posX) {
 			case NIN_SLIPPI_UPDATE:
-				// (what this visit changed is saved first: an installed update ends at the Homebrew Channel)
+				// (what this visit changed is saved first: an installed update restarts SlippWii)
 				SaveNinCFG();
 				ctx->saveSettings = false;
 				SlippWii_Update();

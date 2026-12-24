@@ -30,6 +30,7 @@
 #include "menu.h"
 #include "ff_utf8.h"
 #include "diskio.h"
+#include "restart.h"
 #include "update.h"
 #include "update/upd_core.h"
 #include "update/upd_key.h"
@@ -504,14 +505,15 @@ typedef struct {
 } Outcome;
 
 /* The whole of it. `key` and `flags` are the release's (upd_key.h, 0) outside tests. Returns when
- * the person is done with it; an installed update ends at the Homebrew Channel instead (the app in
- * memory is the old one), unless `stay`. */
+ * the person is done with it; after an installed update the new version is started instead (the
+ * app in memory is the old one), unless `stay`. */
 static void run(const char *url, const unsigned char *key, int flags, int stay, Outcome *o)
 {
 	UpdManifest m;
 	uint8_t *zip = NULL;
+	char app[200];
 	s64 t;
-	int res, i;
+	int res, i, restart;
 
 	memset(o, 0, sizeof(*o));
 	pick_devices();
@@ -664,17 +666,26 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 	screen_clear();
 	say(BLACK, "SlippWii %s is installed (%d files).", m.version, o->files);
 	say(BLACK, "");
-	say(BLACK, "A: back to the Homebrew Channel. Start SlippWii");
-	say(BLACK, "   again there, and it is the new version.");
+	/* The new app, read now so that the screen can say what A does. */
+	card_path("apps/SlippWii/boot.dol", app, sizeof(app));
+	restart = !stay && Restart_Load(app);
+	if (restart) {
+		say(BLACK, "A: restart SlippWii as the new version.");
+	} else {
+		say(BLACK, "A: back to the Homebrew Channel. Start SlippWii");
+		say(BLACK, "   again there, and it is the new version.");
+	}
 	say(BLACK, "");
 	say(BLACK, "The first start takes a little longer, as after");
 	say(BLACK, "every update.");
-	screen_ask("Done", NULL);
+	screen_ask(restart ? "Restart" : "Done", NULL);
 	if (stay)
 		return;
 	screen_clear();
-	say(BLACK, "Going back...");
+	say(BLACK, restart ? "Restarting..." : "Going back...");
 	screen_draw(NULL, NULL);
+	if (restart)
+		Restart_Start();
 	ExitToLoader(0);
 }
 

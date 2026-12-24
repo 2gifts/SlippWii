@@ -7,8 +7,8 @@
 #ifndef __UPDATE_H__
 #define __UPDATE_H__
 
-/* The screens of it. Returns when the person is done; after an update was installed it goes back to
- * the Homebrew Channel instead (the app in memory is the old one). */
+/* The screens of it. Returns when the person is done; after an update was installed it starts the
+ * new version instead (restart.h), or goes back to the Homebrew Channel if that can't be loaded. */
 void SlippWii_Update(void);
 
 /* "Auto Update" (Settings), at a start, `now` being the Wii's clock (local time, seconds): when
