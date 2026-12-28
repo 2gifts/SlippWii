@@ -22,6 +22,8 @@ installed. Tested against our own test server only.
 
 ## It will say what it is
 
+From 1.9.0 every connection to Slippi says `SlippWii/<version>` in its `User-Agent`. As written for 1.6.0:
+
 Matchmaking has no field for a client's name, so SlippWii sends none today. Two forms are built
 and switched off (a `client` key, or build metadata after the version). Tell us which, or another,
 and it goes out in the next release.
@@ -112,6 +114,8 @@ fifty people play on SlippWii today. From 1.6.0 a console logs the same match-qu
 judgement for every game (when its diagnostic log is on), so numbers from real matches can follow.
 
 ## Ranked
+
+(Built since, and in 1.9.0. As written for 1.6.0:)
 
 Not built: the set flow, result reporting (which needs TLS in the console's kernel), the rank, and
 ending a match by the rule above. We would build and test all of it against a local server, and

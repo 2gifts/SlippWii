@@ -228,7 +228,7 @@ static s32 __bte_send_request(struct ctrl_req_t *req)
 	return err;
 }
 
-static err_t __bte_shutdown_finished(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
+KERNEL_COLD static err_t __bte_shutdown_finished(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
 {
 	err_t err;
 	struct bt_state *state = (struct bt_state*)arg;
@@ -347,7 +347,7 @@ void BTE_Init()
 	hci_connection_complete(acl_conn_complete);
 }
 
-void BTE_Shutdown()
+KERNEL_COLD void BTE_Shutdown()
 {
 	if(btstate.hci_inited==0) return;
 
@@ -420,7 +420,7 @@ void (*BTE_SetDisconnectCallback(void (*callback)(struct bd_addr *bdaddr,u8 reas
 	return l2cap_disconnect_bb(callback);
 }
 
-struct bte_pcb* bte_new()
+KERNEL_COLD struct bte_pcb* bte_new()
 {
 	struct bte_pcb *pcb;
 
@@ -433,7 +433,7 @@ struct bte_pcb* bte_new()
 	return pcb;
 }
 
-s32 bte_registerdeviceasync(struct bte_pcb *pcb,struct bd_addr *bdaddr,s32 (*conn_cfm)(void *arg,struct bte_pcb *pcb,u8 err))
+KERNEL_COLD s32 bte_registerdeviceasync(struct bte_pcb *pcb,struct bd_addr *bdaddr,s32 (*conn_cfm)(void *arg,struct bte_pcb *pcb,u8 err))
 {
 	s32 err = ERR_OK;
 	struct l2cap_pcb *l2capcb = NULL;
@@ -671,7 +671,7 @@ err_t pin_req(void *arg,struct bd_addr *bdaddr)
 	return ERR_OK;
 }
 
-err_t l2cap_disconnected_ind(void *arg, struct l2cap_pcb *pcb, err_t err)
+KERNEL_COLD err_t l2cap_disconnected_ind(void *arg, struct l2cap_pcb *pcb, err_t err)
 {
 	struct bte_pcb *bte = (struct bte_pcb*)arg;
 	
@@ -697,7 +697,7 @@ err_t l2cap_disconnected_ind(void *arg, struct l2cap_pcb *pcb, err_t err)
 	return ERR_OK;
 }
 
-err_t l2cap_disconnect_cfm(void *arg, struct l2cap_pcb *pcb)
+KERNEL_COLD err_t l2cap_disconnect_cfm(void *arg, struct l2cap_pcb *pcb)
 {
 	struct bte_pcb *bte = (struct bte_pcb*)arg;
 
@@ -736,7 +736,7 @@ err_t link_key_not(void *arg,struct bd_addr *bdaddr,u8_t *key)
 	return hci_write_stored_link_key(bdaddr,key);
 }
 
-err_t l2cap_accepted(void *arg,struct l2cap_pcb *l2cappcb,err_t err)
+KERNEL_COLD err_t l2cap_accepted(void *arg,struct l2cap_pcb *l2cappcb,err_t err)
 {
 	struct bte_pcb *btepcb = (struct bte_pcb*)arg;
 
@@ -809,7 +809,7 @@ err_t bte_inquiry_complete(void *arg,struct hci_pcb *pcb,struct hci_inq_res *ire
 	return ERR_OK;
 }
 
-err_t bte_read_stored_link_key_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
+KERNEL_COLD err_t bte_read_stored_link_key_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
 {
 	u8_t i = 0;
 	struct hci_link_key *p;
@@ -841,7 +841,7 @@ err_t bte_read_stored_link_key_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u
 	return __bte_cmdfinish(state,ERR_VAL);
 }
 /* new init with patching */
-err_t bte_hci_initcore_complete2(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
+KERNEL_COLD err_t bte_hci_initcore_complete2(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
 {
 	err_t err = ERR_OK;
 	u8_t dev_cod[] = {0x04, 0x02,0x40};
@@ -889,7 +889,7 @@ err_t bte_hci_initcore_complete2(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf
 	return err;
 }
 
-err_t bte_hci_initcore_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
+KERNEL_COLD err_t bte_hci_initcore_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
 {
 	err_t err = ERR_OK;
 	u8_t dev_cod[] = {0x00, 0x1f,0x00};
@@ -959,7 +959,7 @@ err_t bte_hci_initcore_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,
 	return err;
 }
 
-err_t bte_hci_apply_patch_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
+KERNEL_COLD err_t bte_hci_apply_patch_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
 {
 	err_t err = ERR_OK;
 	struct bt_state *state = (struct bt_state*)arg;
@@ -990,7 +990,7 @@ err_t bte_hci_apply_patch_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t o
 	return err;
 }
 
-err_t bte_hci_patch_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
+KERNEL_COLD err_t bte_hci_patch_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
 {
 	err_t err = ERR_OK;
 	u8_t dev_cod[] = {0x04, 0x02,0x40};
@@ -1068,7 +1068,7 @@ err_t bte_hci_patch_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_
 	return err;
 }
 
-err_t bte_hci_initsub_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
+KERNEL_COLD err_t bte_hci_initsub_complete(void *arg,struct hci_pcb *pcb,u8_t ogf,u8_t ocf,u8_t result)
 {
 	err_t err = ERR_OK;
 	u8_t dev_cod[] = {0x00, 0x04,0x48};

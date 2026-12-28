@@ -22,7 +22,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "Patch.h"
 #include "string.h"
 #include "TRI.h"
-#include "GCAM.h"
 #include "DI.h"
 #include "EXI.h"
 #include "ff_utf8.h"
@@ -81,15 +80,12 @@ extern vu32 AXTimerOffset;
 u32 arcadeMode = 0;
 void TRIInit()
 {
-	GCAMInit();
 	//arcadeMode = ConfigGetConfig(NIN_CFG_ARCADE_MODE);
 	arcadeMode = 0;
 }
 
 void TRIReset()
 {
-	//Reset GCAM status
-	GCAMInit();
 	//F-Zero AX uses Clean CARD after 150 uses
 	if(TRIGame == TRI_AX && TRI_BackupAvailable == 1)
 	{

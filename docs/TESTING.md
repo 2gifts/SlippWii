@@ -161,6 +161,20 @@ python tools/sweep/run_sweep.py --rounds 3 --net 30,5 --rollback 0 --no-mirror -
 If it hangs, the Wii won't come back by itself: it needs its power button. `--usb`, `--cheats` and
 `--diag-log` set those switches for the run.
 
+## The kernel's hardware self-test
+
+`selftest=1` in `config.ini` (a Direct search, then a synthetic lockstep match against the PC's
+fake peer: `tools/online_selftest.py setup` and `run`) is in a diagnostic build only, to keep its
+code and data out of a player's kernel. A release kernel ignores the line and says so in its log
+(`client: selftest=1 ignored`). Build the diagnostic one with:
+
+```sh
+SO_SELFTEST=1 sh tools/build.sh      # make SO_SELFTEST=1 in Nintendont/: the kernel with so_selftest.c
+```
+
+It is never a release, and nothing else changes in it. The PC test programs
+(`tests/pc/build.sh`) always have the self-test.
+
 ## Teams and Party
 
 ```sh

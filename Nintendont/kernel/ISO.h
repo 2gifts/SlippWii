@@ -22,9 +22,16 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 extern bool Datel;
 
 bool ISOInit();
+/* SlippWii (slippi_online/so_disc.c): the image file as opened: 0 when it is not open as a file
+ * (Wii VC's disc); else its size and first cluster (the whole file, whatever its format). */
+int ISOFileIdentity(u32 *size, u32 *cluster);
 void ISOClose();
 bool ISOReadInto(void *Buffer, u32 Length, u32 Offset);
 void ISOSetupCache();
+/* Slippi Online, Ranked: the cache's top lent for Ranked's replays and given back (ISO.c,
+ * slippi_online/so_iso_cache.h); so_fs_lock held, outside play */
+int ISOCacheLend(u32 *base, u32 *size, u32 *start, u32 *whole);
+void ISOCacheReturn(void);
 const u8 *ISORead(u32* Length, u32 Offset);
 void ISOSeek(u32 Offset);
 

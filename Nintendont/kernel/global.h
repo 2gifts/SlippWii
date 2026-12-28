@@ -98,6 +98,10 @@ typedef s32(*ipccallback)(s32 result,void *usrdata);
 
 #define ALIGNED(x) __attribute__((aligned(x)))
 #define NORETURN __attribute__ ((noreturn))
+/* SlippWii: code that never runs in play (setup, pairing, connecting) is built for size: the code
+ * region is full. What runs every main-loop pass or with every controller report stays at -O3
+ * (2026-12-13: -Os on the whole Bluetooth stack was measured worse on the Wiis). */
+#define KERNEL_COLD __attribute__((optimize("Os")))
 
 #define STACK_ALIGN(type, name, cnt, alignment)         \
 	u8 _al__##name[((sizeof(type)*(cnt)) + (alignment) + \

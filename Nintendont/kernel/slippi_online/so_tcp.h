@@ -15,8 +15,9 @@
 /* Connects to addr:port (IPv4, network byte order). Returns 0, or < 0:
  * SO_TCP_CANCELLED, SO_TCP_TIMEOUT, or the system's error. */
 int so_tcp_open(u32 addr, u16 port, u32 timeout_ms, volatile int *cancel);
-/* Sends all of `data`. Returns len, or < 0. */
-int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms);
+/* Sends all of `data`. Returns len, or < 0 (SO_TCP_CANCELLED once `*cancel`
+ * is set while it waits; NULL: never called off). */
+int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms, volatile int *cancel);
 /* Receives up to `size` bytes: > 0 the bytes read, 0 none within the
  * timeout, < 0 the connection is closed or failed (SO_TCP_CLOSED: by the
  * other side). */

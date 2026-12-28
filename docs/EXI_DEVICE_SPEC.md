@@ -832,7 +832,7 @@ These are issued by the `.dat` UI, not by `A/`.
 - `0xE4`: no answer; Rust fetches the match result for `recent_mm_result.id`.
 - `0xE5`: in the size table (0) but **has no `case`**, so it falls to `default:` and is written into the replay or spectator stream (:3569-3575). Nothing is prepared, so a following read returns stale data.
 
-**Console:** `0xE3` → `00 01 00 00000000 00000000 00000000 00` (hidden, fetched, Unranked); ignore `0xE4`/`0xE5`. If anything reads after `0xE5`, answer zeros.
+**Console:** with an account that may play Ranked, `0xE3` is the player's rank, both sides shown: from the users profile once the main menu is up, then each set's `0xE4` lookup (so_ranked_job.h). Without one → `00 01 00 00000000 00000000 00000000 00` (hidden, fetched, Unranked). If anything reads after `0xE5`, answer zeros.
 
 ## 4. Encodings
 

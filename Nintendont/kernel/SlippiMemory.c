@@ -25,6 +25,13 @@ volatile u64 SlipMemCursor = 0x0000000000000000;
 // Global state: the current state of recording
 struct recordingState gameState ALIGNED(32);
 
+// Ranked's replay reader (slippi_online/so_ranked_upload.c): where each game's 0x35 was written,
+// latched as it is (heap memory, NULL until a Ranked set arms it: nothing changes otherwise)
+static SoRrStarts *SlipMemStarts;
+// and Ranked's look at each game's Game Start (slippi_online/so_exi.c: a tiebreak's play opens there);
+// NULL until the online client sets it
+static SlipMemStartHook SlipMemOnStart;
+
 u16 getPayloadSize(SlpGameReader *reader, u8 command);
 void setPayloadSizes(SlpGameReader *reader, u32 readPos);
 void resetMetadata(SlpGameReader *reader);
@@ -67,6 +74,11 @@ void SlippiMemoryWrite(const u8 *buf, u32 len)
 	u8 command = SlipMem[normalizedCursor];
 	if (command == SLP_CMD_RECEIVE_COMMANDS)
 	{
+		// (before the cursor moves past it: a reader never resumes at a start not yet whole)
+		if (SlipMemStarts)
+			so_rr_note_start(SlipMemStarts, SlipMemCursor);
+		if (SlipMemOnStart)
+			SlipMemOnStart(buf, len);
 		gameState.baseCursor = SlipMemCursor;
 		gameState.inGame = true;
 		dbgprintf("Match %08x started at baseCursor=0x%08x\r\n", 
@@ -190,6 +202,41 @@ SlpMemError SlippiMemoryRead(SlpGameReader *reader, u8 *buf, u32 bufLen, u64 rea
 u64 SlippiRestoreReadPos() { return SlipMemCursor; }
 
 
+/* SlippiMemoryView()
+ * The ring as Ranked's replay reader reads it (slippi_online/so_replay_reader.h), and the latch of
+ * game starts armed from now on.
+ *
+ * The cursor is written by the main thread only (SlippiMemoryWrite), as two words. A reader below it
+ * (the drain thread at 0x20) can be preempted by that write between its own two loads, and would then
+ * hold half of each value when the high word changes (at 4 GiB): it reads again until two reads agree.
+ */
+static u64 SlipMemCursorNow(void *unused)
+{
+	u64 a, b;
+	do {
+		a = SlipMemCursor;
+		b = SlipMemCursor;
+	} while (a != b);
+	return a;
+}
+
+void SlippiMemoryOnStart(SlipMemStartHook hook)
+{
+	SlipMemOnStart = hook;
+}
+
+void SlippiMemoryView(SoRing *ring, SoRrStarts *starts, u32 guard)
+{
+	ring->base = SlipMem;
+	ring->size = SLIPMEM_SIZE;
+	ring->guard = guard;
+	ring->cursor = SlipMemCursorNow;
+	ring->ctx = 0;
+	ring->starts = starts;
+	SlipMemStarts = starts;
+}
+
+
 /* resetMetadata()
  * Clear out the current metadata.
  */
@@ -232,12 +279,12 @@ void updateMetadata(SlpGameReader *reader, u8 *message, u32 messageLength)
  */
 void setPayloadSizes(SlpGameReader *reader, u32 readPos)
 {
-	// Clear previous payloadSizes
+	// Clear previous payloadSizes (all of them: the table holds u16s, PAYLOAD_SIZES_BUFFER_SIZE of them)
 	memset(reader->payloadSizes, 0, sizeof(reader->payloadSizes));
 
-	// A new game's command table can itself straddle the end of the ring.
-	u32 payload = readPos + 1;
-	u8 length = SlipMem[payload % SLIPMEM_SIZE];
+	// The 0x35 can straddle the ring's end: every byte is read through the wrap
+	#define payload(k) SlipMem[(readPos + 1 + (u32)(k)) % SLIPMEM_SIZE]
+	u8 length = payload(0);
 
 	// Indicate the length of the SLP_CMD_RECEIVE_COMMANDS payload
 	reader->payloadSizes[SLP_CMD_RECEIVE_COMMANDS] = length;
@@ -247,9 +294,8 @@ void setPayloadSizes(SlpGameReader *reader, u32 readPos)
 	while (i + 2 < length)
 	{
 		// Go through the receive commands payload and set up other commands
-		u8 commandByte = SlipMem[(payload + i) % SLIPMEM_SIZE];
-		u16 commandPayloadSize = SlipMem[(payload + i + 1) % SLIPMEM_SIZE] << 8 |
-			SlipMem[(payload + i + 2) % SLIPMEM_SIZE];
+		u8 commandByte = payload(i);
+		u16 commandPayloadSize = payload(i + 1) << 8 | payload(i + 2);
 		reader->payloadSizes[commandByte] = commandPayloadSize;
 
 		// dbgprintf("Index: 0x%02X, Size: 0x%02X\r\n",
@@ -257,6 +303,7 @@ void setPayloadSizes(SlpGameReader *reader, u32 readPos)
 
 		i += 3;
 	}
+	#undef payload
 }
 
 

@@ -157,6 +157,7 @@ int so_json_parse(SoJson *doc, const char *text, u32 len)
 	}
 	doc->start = p;
 	doc->end = after;
+	doc->dolphin = 0;
 	return 0;
 }
 
@@ -178,36 +179,41 @@ int so_json_type(const SoJson *v)
 /* Values inside a parsed document are known to be valid, so the walkers
  * below only need to find boundaries. */
 
-static int key_equals(const char *quoted, const char *quoted_end, const char *key)
+static int key_equals(const char *quoted, const char *quoted_end, const char *key, int dolphin)
 {
 	char text[64];
 	SoJson k;
 	k.start = quoted;
 	k.end = quoted_end;
+	k.dolphin = dolphin;
 	return so_json_string(&k, text, sizeof(text)) == 0 && strcmp(text, key) == 0;
 }
 
 int so_json_get(const SoJson *object, const char *key, SoJson *out)
 {
 	const char *p, *end = object->end;
+	int found = 0, dolphin = object->dolphin;
 	if (so_json_type(object) != SO_JSON_OBJECT)
 		return -1;
 	p = skip_ws(object->start + 1, end);
 	while (p < end && *p == '"') {
 		const char *key_end = skip_string(p, end), *value;
-		int match = key_equals(p, key_end, key);
+		int match = key_equals(p, key_end, key, dolphin);
 		value = skip_ws(skip_ws(key_end, end) + 1, end);	/* past ':' */
 		p = skip_value(value, end, 0);
 		if (match) {
 			out->start = value;
 			out->end = p;
-			return 0;
+			out->dolphin = dolphin;
+			if (!dolphin)
+				return 0;
+			found = 1;
 		}
 		p = skip_ws(p, end);
 		if (p < end && *p == ',')
 			p = skip_ws(p + 1, end);
 	}
-	return -1;
+	return found - 1;
 }
 
 int so_json_at(const SoJson *array, int index, SoJson *out)
@@ -222,6 +228,7 @@ int so_json_at(const SoJson *array, int index, SoJson *out)
 		if (i == index) {
 			out->start = p;
 			out->end = after;
+			out->dolphin = array->dolphin;
 			return 0;
 		}
 		i++;
@@ -301,7 +308,7 @@ int so_json_string(const SoJson *v, char *out, int size)
 						p += 6;
 					}
 				}
-				if ((len = put_utf8(out, size, len, cp)) < 0)
+				if ((!cp && v->dolphin) || (len = put_utf8(out, size, len, cp)) < 0)
 					goto overflow;
 				continue;
 			}
@@ -342,6 +349,33 @@ int so_json_bool(const SoJson *v, int *out)
 		return -1;
 	*out = *v->start == 't';
 	return 0;
+}
+
+u32 so_json_f32(const SoJson *v)
+{
+	const char *p = v->start;
+	int e10 = 0, frac = 0;
+	double d = 0, ten = 1;
+	float f;
+	if (so_json_type(v) != SO_JSON_NUMBER)
+		return 0;
+	for (p += *p == '-'; p < v->end && (*p | 0x20) != 'e'; p++) {
+		if (*p == '.')
+			frac = 1;
+		else
+			d = d * 10 + (*p - '0'), e10 -= frac;	/* (exact while under 2^53) */
+	}
+	if (p < v->end) {
+		long x = so_parse_long(p + 1, NULL);
+		e10 += x > 99 ? 99 : x < -99 ? -99 : (int)x;
+	}
+	for (frac = e10 < 0 ? -e10 : e10; frac > 0; frac--)	/* (exact to 10^22; past 10^99 0 or inf) */
+		ten *= 10;
+	f = (float)(e10 < 0 ? d / ten : d * ten);
+	if (*v->start == '-')
+		f = -f;
+	memcpy(&e10, &f, 4);
+	return (u32)e10;
 }
 
 void so_json_get_string(const SoJson *object, const char *key, char *out, int size, const char *fallback)

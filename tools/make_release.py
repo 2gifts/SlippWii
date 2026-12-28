@@ -68,7 +68,7 @@ put it where Nintendont finds it, e.g. SD:/games/), and a Slippi account
    Slippi Settings > Slippi Account switches between them.
 3. Put the card in the Wii, start SlippWii from the Homebrew Channel and pick
    Melee. The first start takes a minute: SlippWii makes Slippi's online menus
-   from your disc. Then: Online Play > Direct or Unranked.
+   from your disc. Then: Online Play > Ranked, Unranked or Direct.
 
 Updating? Extract the zip over the old files: your account and settings stay.
 Had the rollback beta? Rollback is in SlippWii itself since 1.4.0: delete the

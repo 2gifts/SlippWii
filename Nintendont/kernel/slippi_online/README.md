@@ -29,7 +29,7 @@ waiting for inputs in Teams and Party), see
 | `so_exi.[ch]` | The online EXI device: Slippi Dolphin's online commands (0xB0-0xC4, 0xD0-0xD8, 0xE1-0xE5), lockstep 0xB0 |
 | `so_text.[ch]` | Game strings, connect codes and premade text (chat, logout dialog), as Dolphin encodes them |
 | `so_files.[ch]` | Replacement game files and the codeset served over 0xD1-0xD4 |
-| `so_selftest.[ch]` | Hardware self-test: a Direct search, then a synthetic lockstep match |
+| `so_selftest.[ch]` | Hardware self-test: a Direct search, then a synthetic lockstep match. In the diagnostic build only (`make SO_SELFTEST=1`) and the PC test programs |
 | `tests/` | Host unit tests and a Windows build of the client (`tests/pc`) |
 
 ## Threads and timing
@@ -58,15 +58,15 @@ shares. A file is synced every 10 s, so a game cut short still leaves a readable
 
 | Path | What |
 | --- | --- |
-| `/slippwii/user.json` | Slippi Launcher's `user.json`, copied as is. Its play key is only ever sent to the matchmaking server, inside a create-ticket, and it is never logged. |
+| `/slippwii/user.json` | Slippi Launcher's `user.json`, copied as is. Its play key is only ever sent to the matchmaking server, inside a join, and it is never logged. |
 | `/slippwii/config.ini` | Optional `key=value` settings. Comment lines start with `#` or `;`. |
 | `/slippwii/slippi-version.txt` | Written by SlippWii: the newest version Slippi's matchmaking server has named (see *Slippi's version*). |
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `delay` | 2 | Online input delay, 1-9 frames (the CSS buttons save `delay.txt`, which wins) |
-| `mm_host`, `mm_port` | `mm.slippi.gg`, 43113 | Matchmaking server (tests use a PC on the LAN) |
-| `mm_url` | (none) | `wss://host[:port]/path`: the WebSocket matchmaking service of Slippi Dolphin after 3.6.4, in the place of `mm_host` (an `mm_host` line after it chooses the old service again). For tests: against Slippi's own server the service is the build's, not a setting, and no released Slippi uses the new one yet (`docs/NEXT_SLIPPI.md`) |
+| `mm_url` | `wss://matchmaking.slippi.gg/v1/queue` | `wss://host[:port]/path` (`ws://` for a test server): Slippi's WebSocket matchmaking service, as Slippi Dolphin queues after 3.6.4. For tests: against Slippi's own server the service is the build's, not a setting. Empty: no service, and a search fails (`client: no matchmaking service` in the log) |
+| `mm_host` | (retired) | Slippi 3.6.4's ENet service, retired 2026-12-12. A line naming Slippi's host still means Slippi's service; naming any other (a stale test config) empties `mm_url`, so the search fails instead of reaching Slippi's. `mm_port` is no longer read |
 | `stun_hosts` | Slippi's four | With `mm_url`: the STUN servers asked where the netplay socket is seen from, `name:port,name:port,...` |
 | `app_version` | `3.6.4` | The Slippi version reported to a test server; one over 3.6.4 also makes the kernel speak that version's netplay and EXI layouts. Against Slippi's own server it is not a setting: see *Slippi's version* below |
 | `local_port` | random 41000-50999 | Fixed UDP port, for a router port-forward |
@@ -104,7 +104,9 @@ then locks its online modes until it is updated. SlippWii does the same:
   `join` of Slippi's development source). `SO_CLIENT_NAME_MODE` in `so_config.h` has two forms
   ready, both off: a `client` key (`"SlippWii/1.5.1"`), or the version with build metadata
   (`"3.6.4+slippwii.1.5.1"`). Which one, if any, is for the Slippi team to say: a guess could stop
-  every SlippWii from queueing, and cannot be tried without their server.
+  every SlippWii from queueing, and cannot be tried without their server. What is sent, in every mode,
+  is the connection's own name: `User-Agent: SlippWii/1.9.0 (slippi: 3.7.0) (o: Wii)` (`SO_USER_AGENT`),
+  on the matchmaking WebSocket's upgrade and on Slippi's API.
 
 The version after 3.6.4 is built too, and chosen by one switch for the whole checkout:
 `SO_SLIPPI_NEXT` in `so_config.h` (`tools/slippi_version.py`). It sets the version reported and the
@@ -185,15 +187,16 @@ interval and for the one that reaches the limit, and two `game quality` lines at
 ## Testing
 
 - Unit tests (any host C compiler): `sh tests/run_tests.sh`.
-- The whole client on Windows, against the 3DS fork's fake matchmaking
-  server and fake Dolphin peer:
-  `sh tests/pc/build.sh`, then `python ../../../tools/online_selftest.py pc`
-  (from the slippi-wii checkout).
+- The whole client on Windows, against the test matchmaking service
+  (`so_pc_lobby_mm.exe`, TLS and STUN stand-ins) and the 3DS fork's fake
+  Dolphin peer: `sh tests/pc/build.sh`, then
+  `python ../../../tools/online_selftest.py pc` (from the slippi-wii checkout).
 - The EXI device on Windows: the same, with `--game`. `so_pc_game.exe` is a
   fake Melee: it sends the online codeset's commands (log in, lock in and
   search Direct, the CSS's 0xB3 every frame, a lockstep game through 0xB0,
   leave) at 59.94 Hz and checks every answer and every opponent pad.
-- On a Wii: `python tools/online_selftest.py setup --sd E:`, then
+- On a Wii, with the diagnostic build (`SO_SELFTEST=1 sh tools/build.sh`: a player's kernel
+  ignores `selftest=1`): `python tools/online_selftest.py setup --sd E:`, then
   `python tools/online_selftest.py run`, then boot the Wii into Melee. The Wii
   plays a synthetic match against the fake peer on the PC; its log arrives on
   UDP 51450.

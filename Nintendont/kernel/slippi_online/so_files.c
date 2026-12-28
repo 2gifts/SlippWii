@@ -16,6 +16,90 @@
 
 static u32 optional_bytes;
 
+/* so_files.h, SO_GS_FIX_*: GameSetup.dat's CompleteGamePrep loop at 0x66B4, as the file has it and as it is
+ * served (r24: &data, r25: stages - 4, r31: i, 0x80bf4084 in the crash's load: CSIcon_ConvertMatToStage) */
+const unsigned char so_gs_fix_old[SO_GS_FIX_SIZE] = {
+	0x39, 0x20, 0x00, 0x00, 0x7C, 0x7E, 0x1B, 0x78,	/* li r9, 0; mr r30, r3 */
+	0x91, 0x21, 0x00, 0x08, 0x91, 0x21, 0x00, 0x0C,	/* stw r9, 8..24(r1): stages[] = {0} */
+	0x91, 0x21, 0x00, 0x10, 0x91, 0x21, 0x00, 0x14,
+	0x91, 0x21, 0x00, 0x18, 0x81, 0x38, 0x00, 0x00,	/* loop: lwz r9, 0(r24) */
+	0x57, 0xEA, 0x10, 0x3A, 0x3B, 0xFF, 0x00, 0x01,	/* slwi r10, r31, 2; addi r31, r31, 1 */
+	0x7D, 0x29, 0x52, 0x14, 0x81, 0x29, 0x00, 0x6C,	/* add r9, r9, r10; lwz r9, 0x6C(r9): the selector */
+	0x81, 0x29, 0x00, 0x20, 0x80, 0x69, 0x00, 0x14,	/* lwz r9, 0x20(r9): its icon; lwz r3, 0x14(r9): material */
+	0x4B, 0xFF, 0xFE, 0xF9, 0x2C, 0x1F, 0x00, 0x05,	/* bl ConvertMatToStage; cmpwi r31, 5 */
+	0x94, 0x79, 0x00, 0x04, 0x40, 0x82, 0xFF, 0xD8,	/* stwu r3, 4(r25); bne loop */
+};
+const unsigned char so_gs_fix_new[SO_GS_FIX_SIZE] = {
+	0x7C, 0x7E, 0x1B, 0x78, 0x81, 0x38, 0x00, 0x00,	/* mr r30, r3; loop: lwz r9, 0(r24) */
+	0x57, 0xEA, 0x10, 0x3A, 0x3B, 0xFF, 0x00, 0x01,	/* slwi r10, r31, 2; addi r31, r31, 1 */
+	0x7D, 0x29, 0x52, 0x14, 0x81, 0x29, 0x00, 0x6C,	/* add r9, r9, r10; lwz r9, 0x6C(r9): the selector */
+	0x38, 0x60, 0x00, 0x00, 0x2C, 0x09, 0x00, 0x00,	/* li r3, 0 (Dolphin's read); cmpwi r9, 0 */
+	0x41, 0x82, 0x00, 0x0C, 0x81, 0x29, 0x00, 0x20,	/* beq call; lwz r9, 0x20(r9) */
+	0x80, 0x69, 0x00, 0x14, 0x4B, 0xFF, 0xFF, 0x05,	/* lwz r3, 0x14(r9); call: bl ConvertMatToStage */
+	0x2C, 0x1F, 0x00, 0x05, 0x94, 0x79, 0x00, 0x04,	/* cmpwi r31, 5; stwu r3, 4(r25) */
+	0x40, 0x82, 0xFF, 0xCC, 0x60, 0x00, 0x00, 0x00,	/* bne loop; nop */
+	0x60, 0x00, 0x00, 0x00, 0x60, 0x00, 0x00, 0x00,
+};
+
+/* so_files.h, SO_GUI_WRAP: each TObj's scale.y to wrap_t (+0x20 to +0x3B: scale.y, scale.z, translate, wrap_s,
+ * wrap_t), and, checked only, its image's offset, both in the data (the file's from 0x20). Scale 1, translate 0,
+ * GX_MIRROR become scale.y -1, translate.y 1, GX_CLAMP: the t of 1 - t, inside the picture, which is what HSD's
+ * matrix (t - 1 for a mirrored t: tobj.c MakeTextureMtx) and the mirror made of it. */
+static const u8 gui_mirror[28] = {0x3F, 0x80, 0, 0, 0x3F, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 2};
+static const u8 gui_clamp[28] = {0xBF, 0x80, 0, 0, 0x3F, 0x80, 0, 0, 0, 0, 0, 0, 0x3F, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0};
+static const u8 gui_image[5][4] = {
+	{0x00, 0x0b, 0x3b, 0x34}, {0x00, 0x0b, 0x72, 0xf0}, {0x00, 0x0b, 0x6c, 0x18}, {0x00, 0x0b, 0x6f, 0xb8},
+	{0x00, 0x0b, 0x7a, 0x8c},
+};
+#define GUI_WRAP(tobj, i) {"GameSetup_gui.dat", SO_GUI_WRAP_SIZE, 0x20 + (tobj) + 0x20, 28, gui_mirror, gui_clamp}, \
+	{"GameSetup_gui.dat", SO_GUI_WRAP_SIZE, 0x20 + (tobj) + 0x4C, 4, gui_image[i], gui_image[i]}
+
+/* The fixes of so_files_fix_loaded: in the file `name`, `len` bytes at `at` that must be `old` become `fix` (a check
+ * alone when the two are the same); the file `n` bytes long, or (n 0) long enough to hold them. Every one of a file
+ * is checked before any is applied. */
+static const struct {
+	const char *name;
+	u32 n, at, len;
+	const u8 *old, *fix;
+} fixes[] = {
+	{"GameSetup.dat", 0, SO_GS_FIX_AT, SO_GS_FIX_SIZE, so_gs_fix_old, so_gs_fix_new},
+	GUI_WRAP(0xb3ad8, 0), GUI_WRAP(0xb3f90, 1), GUI_WRAP(0xb6bbc, 2), GUI_WRAP(0xb6f5c, 3), GUI_WRAP(0xb78f0, 4),
+};
+#define N_FIXES (sizeof(fixes) / sizeof(fixes[0]))
+
+int so_files_fix_loaded(const char *name, unsigned char *buf, unsigned int n)
+{
+	int pass, found = 0;
+	u32 i;
+	for (pass = 0; pass < 2; pass++)	/* (every fix of the file checked, then all applied) */
+		for (i = 0; i < N_FIXES; i++) {
+			if (strcmp(name, fixes[i].name))
+				continue;
+			found = 1;
+			if (pass)
+				memcpy(buf + fixes[i].at, fixes[i].fix, fixes[i].len);
+			else if ((fixes[i].n ? n != fixes[i].n : n < fixes[i].at + fixes[i].len)
+				 || memcmp(buf + fixes[i].at, fixes[i].old, fixes[i].len))
+				return -1;
+		}
+	return found;
+}
+
+/* so_files.h, SO_GCT_CANVAS_FIX: C2 at 0x803A5B24, in place of `lhz r0, 10(r28)` */
+const unsigned char so_gct_canvas_fix[SO_GCT_CANVAS_FIX_SIZE] = {
+	0xC2, 0x3A, 0x5B, 0x24, 0x00, 0x00, 0x00, 0x08,
+	0x28, 0x1C, 0x00, 0x00, 0x40, 0x82, 0x00, 0x34,	/* cmplwi r28, 0; bne load */
+	0x38, 0x00, 0x00, 0x00, 0x2C, 0x1F, 0x00, 0x00,	/* li r0, 0 (Dolphin's read); cmpwi r31, 0 (font 0?) */
+	0x40, 0x82, 0x00, 0x2C, 0x2C, 0x04, 0x00, 0x00,	/* bne back; cmpwi r4, 0 (this canvas the one?) */
+	0x40, 0x82, 0x00, 0x24, 0x48, 0x00, 0x00, 0x15,	/* bne back; bl past */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,	/* the canvas of zeros */
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x7F, 0x88, 0x02, 0xA6, 0x48, 0x00, 0x00, 0x08,	/* past: mflr r28 (the zeros); b back */
+	0xA0, 0x1C, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00,	/* load: lhz r0, 10(r28); back: (the branch back) */
+};
+
 u32 so_files_optional(void)
 {
 	return optional_bytes;
@@ -251,6 +335,13 @@ int so_files_init(void)
 			so_log("files: tests: Slippi's capture check as it was");
 		else if (!so_gct_fix_capture_check(gct_data, gct_len))
 			so_log("files: Slippi's capture check not found: a late rollback can freeze this game");
+		{
+			/* Ranked's GameSetup reads an empty canvas list as Dolphin forgives (so_files.h) */
+			u32 with = so_gct_append(gct_data, gct_len, MAX_GCT, so_gct_canvas_fix, SO_GCT_CANVAS_FIX_SIZE);
+			if (with == gct_len)
+				so_log("files: no room in the codeset for the text canvas fix: Ranked's GameSetup will crash");
+			gct_len = with;
+		}
 		{
 			/* Slippi Dolphin's optional codes, as the loader's Slippi page has them, and its
 			 * Screen setting's (so_optional_codes). Every mode of this boot runs this codeset,

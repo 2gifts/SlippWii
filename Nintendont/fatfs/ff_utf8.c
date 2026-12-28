@@ -121,3 +121,12 @@ FRESULT f_opendir_char(DIR* dp, const char* path)
 	return f_opendir(dp, tmpwchar.u16);
 }
 #endif /* _FS_MINIMIZE <= 1 */
+
+#if _FS_MINIMIZE == 0
+FRESULT f_stat_char(const char* path, FILINFO* fno)
+{
+	if (!char_to_wchar(path))
+		return FR_INVALID_NAME;
+	return f_stat(tmpwchar.u16, fno);
+}
+#endif /* _FS_MINIMIZE == 0 */

@@ -19,7 +19,8 @@ the Wii's ARM coprocessor (Starlet) beside the game. SlippWii adds the online ha
 (`Nintendont/kernel/slippi_online/`):
 
 - `so_exi.c`: Slippi Dolphin's online EXI commands (layouts in [EXI_DEVICE_SPEC.md](EXI_DEVICE_SPEC.md)).
-- `so_mm.c`: matchmaking with `mm.slippi.gg` (the same protocol Slippi Dolphin 3.6.4 speaks).
+- `so_mm_ws.c`, `so_mm_msg.c`: matchmaking with Slippi's WebSocket service, as Slippi Dolphin 3.7.0 queues
+  (3.6.4's ENet service, `mm.slippi.gg`, is retired).
 - `so_netplay.c`: the ENet peer connection and the input exchange, Slippi's netplay protocol.
 - `so_socket.c`, `enet/ios.c`: UDP through the Wii's IOS network stack.
 - `so_files.c`: Slippi's online code (`netplay.gct`, served to Slippi's bootloader at start-up) and
@@ -151,14 +152,15 @@ SlippWii is not Slippi's own client, and plays against people who are on it. Thr
   SlippWii for the new version is installed. What the menu then offers, *Update* and *Exit*, both
   go back to the Homebrew Channel: a console is updated from SlippWii's start menu. So after a Slippi update an old SlippWii stops
   queueing by itself, where Slippi's own check would stop an old Dolphin.
-- **A name of its own, when Slippi says where.** Slippi's matchmaking messages have no field for a
-  client's name. Two forms are built and off (`SO_CLIENT_NAME_MODE` in `so_config.h`); which one is
-  the Slippi team's call.
+- **A name of its own.** Every connection to Slippi's matchmaking and API says it is SlippWii, with
+  its version and the Slippi version it speaks, in the `User-Agent` (`SO_USER_AGENT` in
+  `so_config.h`), as Slippi Dolphin names itself to the API. Slippi's matchmaking messages have no
+  field for a client's name yet; when they do, it is filled in.
 - **The same judgement of a game.** Slippi's development source ends a Ranked match by a "match
   quality" debt: every 2.5 seconds the worst of the game's speed, its average rollback depth and
   its freezes adds to it or takes from it, and 30 ends the match. SlippWii counts the same debt in
-  every game (`so_mq.c`) and writes into its log how Slippi would have judged it. Nothing is ended
-  by it: SlippWii does not play Ranked. `tools/sweep/match_quality.py` gives the PC opponent's
+  every game (`so_mq.c`) and writes into its log how Slippi would have judged it. In Ranked the match
+  ends by it, as on Slippi Dolphin; in the other modes it is only logged. `tools/sweep/match_quality.py` gives the PC opponent's
   score of the same games.
 
 ### Updates

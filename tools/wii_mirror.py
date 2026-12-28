@@ -146,6 +146,16 @@ class Games:
             if c == 0x39 and self.game is not None:
                 self.save()
 
+    def keep_unfinished(self):
+        """The game under way, as far as it came, beside the finished ones (wii-unfinished.slp.part, not a
+        .slp: nothing pairs or counts it): at each break in the stream, so a game the Wii never ended (its
+        panic, run 20261215-165617-L3) leaves its frames up to there."""
+        part = self.out / 'wii-unfinished.slp.part'
+        if self.game:
+            part.write_bytes(slp_file(bytes(self.game)))
+        elif part.exists():
+            part.unlink()
+
     def save(self):
         name = time.strftime('wii-%Y%m%dT%H%M%S.slp')
         path = self.out / name
@@ -153,30 +163,35 @@ class Games:
         self.saved += 1
         print(f'mirror: saved {path} ({len(self.game)} bytes)')
         self.game = None
+        self.keep_unfinished()  # (its frames are in the finished one now)
         if self.on_saved:
             self.on_saved(path)
 
 
-def stage_of(path):
-    """The stage of a replay (Game Start, offset 0x13), or None."""
+def game_of(path):
+    """A replay's game: its stage and random seed (Game Start, offsets 0x13 and 0x13D: the seed is the same in
+    both players' replays of a game online, and differs from game to game), or (None, None)."""
     try:
         d = open(path, 'rb').read(4096)
     except OSError:
-        return None
+        return None, None
     i = d.find(b'raw[$U#l')
     if i < 0 or len(d) < i + 12 + 2 + d[i + 13]:
-        return None
+        return None, None
     raw = d[i + 12:]
     start = 1 + raw[1]
-    if raw[start] != 0x36:
-        return None
-    return struct.unpack('>H', raw[start + 0x13:start + 0x15])[0]
+    if raw[start] != 0x36 or len(raw) < start + 0x141:
+        return None, None
+    return struct.unpack('>H', raw[start + 0x13:start + 0x15])[0], raw[start + 0x13D:start + 0x141]
 
 
 def compare_later(wii_path, dolphin_dir, out):
     """Waits for Dolphin's replay of the same game (written when its game
-    ends, on the same stage), copies it next to the Wii's and compares."""
-    stage, saved_at = stage_of(wii_path), time.time()
+    ends, on the same stage, with the same seed), copies it next to the Wii's and compares.
+    By the seed first: a game one side played on past the other's disconnect ends minutes
+    apart on the two (run 20261215-141730: the Wii's 8 minutes after the PC's, paired by time
+    with the PC's next game on the same stage)."""
+    (stage, seed), saved_at = game_of(wii_path), time.time()
     for _ in range(60):
         candidates = []
         months = sorted(d for d in Path(dolphin_dir).iterdir() if d.is_dir())[-2:]
@@ -185,10 +200,15 @@ def compare_later(wii_path, dolphin_dir, out):
                 age = abs(f.stat().st_mtime - saved_at)
             except OSError:
                 continue
-            if age < 120 and stage_of(f) == stage:
-                candidates.append((age, f))
+            f_stage, f_seed = game_of(f)
+            if f_stage != stage:
+                continue
+            if seed is not None and f_seed == seed and age < 1800:
+                candidates.append((0, age, f))
+            elif age < 120 and (seed is None or f_seed is None):
+                candidates.append((1, age, f))
         if candidates:
-            src = min(candidates)[1]
+            src = min(candidates)[2]
             time.sleep(2)  # let Dolphin finish writing it
             dest = out.parent / 'dolphin-replays' / src.name
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -211,7 +231,7 @@ def run(args):
         def on_saved(path):
             threading.Thread(target=compare_later, args=(path, args.dolphin, out), daemon=True).start()
     games = Games(out, on_saved)
-    cursor, token = 0, 0
+    cursor, token, kept_at = 0, 0, time.time()
     print(f'mirror: recording the Wii\'s replays from {args.wii_ip}:{PORT} into {out}')
     while True:
         try:
@@ -245,9 +265,13 @@ def run(args):
                         if payload.get('forcePos') or pos != cursor and cursor:
                             print(f'mirror: the stream jumped ({cursor} -> {pos}); a replay may be cut')
                         games.feed(payload['data'])
+                        if time.time() - kept_at > 10:  # (and every 10 s: the harness may end us first)
+                            games.keep_unfinished()
+                            kept_at = time.time()
                         cursor = struct.unpack('>Q', payload['nextPos'])[0]
         except (OSError, ConnectionError, KeyError, struct.error) as e:
             print(f'{time.strftime("%H:%M:%S")} mirror: disconnected ({e}); retrying')
+            games.keep_unfinished()
             try:
                 s.close()
             except OSError:

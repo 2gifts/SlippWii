@@ -41,6 +41,7 @@ typedef struct {
 	char GamePath[255];
 	unsigned int Config;
 	unsigned int GameID;
+	unsigned int UseUSB;
 } NIN_CFG;
 extern NIN_CFG *ncfg;
 
@@ -49,11 +50,14 @@ typedef enum { FR_OK = 0, FR_DISK_ERR, FR_NO_FILE, FR_NO_PATH } FRESULT;
 #define FA_WRITE 0x02
 #define FA_OPEN_EXISTING 0x00
 #define FA_CREATE_ALWAYS 0x08
+typedef uint32_t DWORD;
 typedef struct {
 	FILE *fp;
 	u64 size;
+	struct {
+		DWORD sclust;	/* the file's first cluster: $SW_SCLUST, 7 by default */
+	} obj;
 } FIL;
-typedef uint32_t DWORD;
 typedef struct {
 	uint16_t csize;		/* (f_getfree's: the drive's size, from $SW_SD_KB / $SW_USB_KB) */
 	DWORD n_fatent;
@@ -62,15 +66,18 @@ typedef uint16_t WCHAR;
 #define AM_DIR 0x10
 typedef struct {
 	void *dir;
+	char path[1024];	/* (to tell folders from files where dirent has no d_type: Windows) */
 } FF_DIR;
 #define DIR FF_DIR	/* (not the PC's own DIR) */
 typedef struct {
 	DWORD fsize;		/* (0: luckystats.c lists /Slippi only in the faked uploads) */
+	uint16_t fdate, ftime;	/* (f_stat_char: the file's modification time, FAT's way) */
 	BYTE fattrib;
 	WCHAR fname[256];
 } FILINFO;
 
 FRESULT f_open_char(FIL *fp, const char *path, BYTE mode);
+FRESULT f_stat_char(const char *path, FILINFO *info);
 /* The free space: $SW_SD_FREE_KB of $SW_SD_KB (or USB), in clusters of 1 KB; 1 GB of 2 by default. */
 FRESULT f_getfree(const WCHAR *path, DWORD *clusters, FATFS **fs);
 FRESULT f_read(FIL *fp, void *buf, UINT n, UINT *got);
@@ -106,5 +113,7 @@ int FPAD_Down(int lock);
 void LoaderShutdown(void);
 void ExitToLoader(int ret);
 void FlushDevices(void);
+/* The kernel's block about the disc (slippwii.h): printed "HANDOFF <128 hex digits>". */
+void SlippWii_PublishDiscHandoff(const u8 *block);
 
 #endif

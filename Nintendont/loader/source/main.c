@@ -578,6 +578,13 @@ int main(int argc, char **argv)
 		SlippWiiMenuTest = 1;
 		argc = 1;
 	}
+	if(argc > 2 && strcmp(argv[1], "slippwii-hash-disc-then-boot") == 0)
+	{
+		// tests (slippwii.h): the boot's check of the disc image runs unattended; then Melee
+		SlippWiiHashDiscTest = 1;
+		argv++;
+		argc--;
+	}
 	if(argc > 2 && strncmp(argv[1], "slippwii-files-root=/", 21) == 0 && !strchr(argv[1] + 21, '/') && !strstr(argv[1], ".."))
 	{
 		// tests (slippwii.h): Slippi's files are made in, and read from, this folder of the card

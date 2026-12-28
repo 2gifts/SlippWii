@@ -9,6 +9,11 @@
 #include "so_util.h"
 #include "string.h"
 #include "pc.h"
+#include "so_disc.h"
+
+/* Each thread's priority as the Wii's would be (so_thread_start's, then so_set_my_priority's): Ranked's
+ * tests check which thread made the storage's steps, and at what priority. */
+static __thread u32 pc_start_priority, pc_priority;
 
 #define MAX_OBJECTS 64
 
@@ -73,12 +78,109 @@ int so_net_link(u32 *link, u32 *flags, u8 raw[3])
 	return 0;
 }
 
-/* The words shared with the PowerPC (so_diag.h): plain memory here. */
-static u32 ppc_words[16];
+/* The replay ring, as SlippiMemory.c keeps it on the Wii (its size, its cursor, the latch of each
+ * game's 0x35 before the cursor moves past it, the hook): the fake game writes into it
+ * (so_pc_replay_write) what EXI.c would. */
+#define PC_RING_SIZE 0x00280000
+static u8 pc_ring[PC_RING_SIZE];
+static volatile u64 pc_ring_cursor;
+static SoRrStarts *pc_ring_starts;
+static void (*pc_ring_hook)(const u8 *buf, u32 len);
+
+void so_replay_on_start(void (*hook)(const u8 *buf, u32 len))
+{
+	pc_ring_hook = hook;
+}
+
+static u64 pc_ring_now(void *unused)
+{
+	(void)unused;
+	return pc_ring_cursor;
+}
+
+void so_replay_view(SoRing *ring, SoRrStarts *starts, u32 guard)
+{
+	ring->base = pc_ring;
+	ring->size = PC_RING_SIZE;
+	ring->guard = guard;
+	ring->cursor = pc_ring_now;
+	ring->ctx = NULL;
+	ring->starts = starts;
+	pc_ring_starts = starts;
+}
+
+void so_pc_replay_write(const u8 *buf, u32 len)
+{
+	u32 at = (u32)(pc_ring_cursor % PC_RING_SIZE), first = len < PC_RING_SIZE - at ? len : PC_RING_SIZE - at;
+	memcpy(pc_ring + at, buf, first);
+	memcpy(pc_ring, buf + first, len - first);
+	if (len && buf[0] == 0x35) {
+		if (pc_ring_starts)
+			so_rr_note_start(pc_ring_starts, pc_ring_cursor);
+		if (pc_ring_hook)
+			pc_ring_hook(buf, len);
+	}
+	pc_ring_cursor += len;
+}
+
+/* Ranked's replay pool (the Wii's: lent by the disc cache's top, 4,653,056 bytes): SO_PC_RANKED_POOL its size in
+ * bytes ("none": the cache lends none, Ranked refused) */
+static u8 *pc_pool;
+int so_ranked_pool_lend(u8 **mem, u32 *size)
+{
+	const char *e = getenv("SO_PC_RANKED_POOL");
+	u32 n = e && *e ? (u32)strtoul(e, NULL, 10) : 4653056u;
+	if (e && !strcmp(e, "none")) {
+		so_log("ranked: the disc cache lends no replay pool (pc: none)");
+		return -3;
+	}
+	if (!pc_pool && (pc_pool = (u8 *)malloc(n)) == NULL)
+		return -3;
+	so_log("ranked: the replay pool (pc: %u KB)", (unsigned)(n >> 10));
+	*mem = pc_pool;
+	*size = n;
+	return 0;
+}
+
+void so_ranked_pool_return(void)
+{
+	so_log("ranked: the replay pool given back to the disc cache");
+}
+
+
+/* so_disc.c: a PC has no image file (Dolphin's failed check: an empty isoHash), and Slippi's files
+ * are as this release made them. */
+void so_platform_disc_handoff(u8 block[DISC_HANDOFF_SIZE], SoDiscBoot *boot)
+{
+	memset(block, 0, DISC_HANDOFF_SIZE);
+	memset(boot, 0, sizeof(*boot));
+	boot->game_path = "";
+	memcpy(block, "SWDH", 4);
+	block[4] = DISC_HANDOFF_VERSION;
+	block[5] = DISC_HANDOFF_NO_FILE;
+	block[6] = DISC_FORMAT_FST;
+	block[7] = DISC_FLAG_FILES_READY;
+	disc_handoff_put32(block + 16, disc_handoff_path_crc(""));
+	disc_handoff_put32(block + 60, disc_handoff_crc32(0, block, 60));
+}
+
+/* The words shared with the PowerPC (so_diag.h), and the game's memory a test sets (a panic's frame,
+ * pc_game.c): plain memory here, by address; 0 where nothing was set. */
+static struct {
+	u32 addr, value;
+} ppc_words[256];
+static u32 ppc_word_count;
+static SRWLOCK ppc_words_lock = SRWLOCK_INIT;
 
 u32 so_ppc_word(u32 addr)
 {
-	return ppc_words[(addr >> 2) & 15];
+	u32 i, value = 0;
+	AcquireSRWLockShared(&ppc_words_lock);
+	for (i = 0; i < ppc_word_count; i++)
+		if (ppc_words[i].addr == addr)
+			value = ppc_words[i].value;
+	ReleaseSRWLockShared(&ppc_words_lock);
+	return value;
 }
 
 void so_ppc_will_read(u32 addr, u32 len)
@@ -96,7 +198,21 @@ void so_ppc_set_block(u32 addr, const void *data, u32 len)
 
 void so_set_ppc_word(u32 addr, u32 value)
 {
-	ppc_words[(addr >> 2) & 15] = value;
+	u32 i;
+	AcquireSRWLockExclusive(&ppc_words_lock);
+	for (i = 0; i < ppc_word_count && ppc_words[i].addr != addr; i++)
+		;
+	if (i == 256 && value) {
+		fprintf(stderr, "so_set_ppc_word: more than 256 words (%08x)\n", (unsigned)addr);
+		abort();
+	}
+	if (i < ppc_word_count || value) {	/* (a word never set reads 0 already) */
+		ppc_words[i].addr = addr;
+		ppc_words[i].value = value;
+		if (i == ppc_word_count)
+			ppc_word_count++;
+	}
+	ReleaseSRWLockExclusive(&ppc_words_lock);
 }
 
 u32 so_random(void)
@@ -150,12 +266,14 @@ int so_event_wait(SoEvent *e, u32 timeout_us)
 typedef struct {
 	u32 (*entry)(void *);
 	void *arg;
+	u32 priority;
 } Launch;
 
 static DWORD WINAPI trampoline(LPVOID p)
 {
 	Launch l = *(Launch *)p;
 	free(p);
+	pc_start_priority = pc_priority = l.priority;
 	return l.entry(l.arg);
 }
 
@@ -168,6 +286,7 @@ s32 so_thread_start(u32 (*entry)(void *), void *arg, void *stack_top, u32 stack_
 	(void)priority;
 	l->entry = entry;
 	l->arg = arg;
+	l->priority = priority;
 	h = CreateThread(NULL, 0, trampoline, l, 0, NULL);
 	if (!h)
 		return -1;
@@ -336,7 +455,7 @@ int so_append_file(const char *path, const void *buf, u32 size, int create)
 
 void so_make_dir(const char *path) { (void)path; }
 int so_platform_info(char *out, int size) { return so_snprintf(out, size, "a PC\n"); }
-u32 so_disc_idle_ms(void) { return 1000; }
+u32 so_disc_idle_ms(void) { return 0x7FFFFFFF; }	/* (no disc here: idle for good) */
 void so_disc_counters(u32 *failed, u32 *slow) { *failed = *slow = 0; }
 int so_diag_log_setting(void) { return 0; }
 int so_quick_chat_setting(void) { return 1; }
@@ -369,6 +488,12 @@ void so_capture_main_thread(void)
 int so_set_main_thread_priority(int priority)
 {
 	(void)priority;
+	return 0;
+}
+
+int so_set_my_priority(int priority)
+{
+	pc_priority = (u32)priority;
 	return 0;
 }
 

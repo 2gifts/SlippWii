@@ -47,11 +47,86 @@ NEXT_PATCHES = (
 )
 NEXT_STUN_NAMES = (b'stun.l.google.com', b'stun1.l.google.com', b'stun.cloudflare.com', b'global.stun.twilio.com')
 NEXT_STUN_PORTS = (19302, 3478)
+# A Ranked test's copy (make(ranked=True), tools/test_ranked.py): the other names 3.7.0's binaries hold
+# that NEXT_PATCHES leaves, patched too, so no name of Slippi's or a STUN server's is left in it at all:
+# the Rust extension's two slippi.gg web addresses (enabling online, the update), and Dolphin's own
+# NetPlay traversal server and analytics (found by scanning the 3.7.0 release's binaries, 2026-12-12).
+# Left alone, from their names and the strings around them, not checked in Dolphin's source:
+# dolphin-emu.org's help pages, github.com, WiiConnect24's (wc24.wii.com: Wii games), and the
+# certificate addresses of the binaries' signatures (microsoft.com, entrust.net).
+RANKED_PATCHES = (
+    ('slippi_rust_extensions.dll', b'https://slippi.gg/online', b'https://slippi.zz/online'),
+    ('slippi_rust_extensions.dll', b'https://slippi.gg/downloads', b'https://slippi.zz/downloads'),
+    ('Slippi Dolphin.exe', b'stun.dolphin-emu.org', b'stun.dolphin-emu.zzz'),
+    ('Slippi Dolphin.exe', b'analytics.dolphin-emu.org', b'analytics.dolphin-emu.zzz'),
+)
+# The release those names were found in (sha256 of FM-Slippi-3.7.0-Win.zip's two binaries): a Ranked
+# copy is made of it only, so a new build is scanned again before it is trusted.
+RANKED_SOURCE_SHA256 = {
+    'Slippi Dolphin.exe': 'b9a44160ebe138e26c4bba464157982fc9b60231ed5988cfae57f3192de0cae6',
+    'slippi_rust_extensions.dll': 'f2dafe69d07f1ed89fdc7dbdc984895b8c5a1839b76979e0c0fa8b96e3ff5848',
+}
+# What audit() looks for in a copy's binaries, in any case, as bytes and as UTF-16: none may be left.
+PUBLIC_NAMES = (b'slippi.gg', b'appspot.com') + NEXT_STUN_NAMES + (b'stun.dolphin-emu.org', b'analytics.dolphin-emu.org')
+BINARIES = ('Slippi Dolphin.exe', 'slippi_rust_extensions.dll')
 
 
 def next_env(mm_url):
     """The environment a development Dolphin is started with: where its matchmaking is."""
     return dict(os.environ, SLIPPI_MM_URL=mm_url)
+
+
+def local_ipv4(text):
+    """True for a loopback or private IPv4 address written as one (no name: a name is looked up)."""
+    import ipaddress
+    try:
+        addr = ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return any(addr in ipaddress.IPv4Network(n) for n in ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+
+
+def env_not_local(env):
+    """What in a 3.7.0 Dolphin's environment leaves the test network: its matchmaking (SLIPPI_MM_URL,
+    next_env) must be a local address, since without it the Rust extension uses Slippi's."""
+    import re
+    url = env.get('SLIPPI_MM_URL', '')
+    m = re.fullmatch(r'wss?://([0-9.]+)(:[0-9]{1,5})?(/[^@]*)?', url)
+    return [] if m and local_ipv4(m.group(1)) else ['SLIPPI_MM_URL is not a ws:// address on this network']
+
+
+def ranked_not_local(src, mm_host, lan_ip=None):
+    """What stops a Ranked test copy being made: a source that is not the scanned release, or a STUN
+    address (mm_host, which the STUN names become) or LAN address that is not this network's."""
+    import hashlib
+    problems = [f'{file} is not the scanned 3.7.0 release' for file, digest in RANKED_SOURCE_SHA256.items()
+                if not (src / file).exists() or hashlib.sha256((src / file).read_bytes()).hexdigest() != digest]
+    problems += [f'{what} is not an address on this network' for what, value in (('mm_host', mm_host), ('lan_ip', lan_ip))
+                 if value is not None and not local_ipv4(value)]
+    return problems
+
+
+def audit(dest):
+    """What in a test copy of Slippi Dolphin could leave the test network or play as a real account:
+    [] when nothing. Names files and settings only, never the account's values."""
+    problems = []
+    for file in BINARIES:
+        if not (dest / file).exists():
+            problems.append(f'no {file}')
+            continue
+        data = (dest / file).read_bytes().lower()
+        for name in PUBLIC_NAMES:
+            if name in data or name.decode().encode('utf-16-le') in data:
+                problems.append(f'{file} still names {name.decode()}')
+    try:
+        user = json.loads((dest / 'User/Slippi/user.json').read_text(encoding='utf-8'))
+        dummy = (str(user.get('uid', '')).startswith('local-test-uid-')
+                 and str(user.get('playKey', '')).startswith('dummy-play-key-'))
+    except (OSError, ValueError, AttributeError):
+        dummy = False
+    if not dummy:
+        problems.append('its account (User/Slippi/user.json) is missing or not a dummy')
+    return problems
 
 
 def full_width(code):
@@ -65,6 +140,15 @@ def patch(path, old, new):
     if data.count(old) != 1:
         sys.exit(f'{path.name}: expected one {old!r}, found {data.count(old)} (a new Dolphin build?)')
     path.write_bytes(data.replace(old, new))
+
+
+def patch_next(dest, mm_host, ranked=False):
+    """A 3.7.0 copy's names patched: Slippi's to ones that never resolve, the STUN servers' to mm_host
+    (this PC); ranked: RANKED_PATCHES as well."""
+    for file, old, new in NEXT_PATCHES + (RANKED_PATCHES if ranked else ()):
+        patch(dest / file, old, new)
+    for stun in NEXT_STUN_NAMES:
+        patch(dest / 'Slippi Dolphin.exe', stun + b'\0', mm_host.encode().ljust(len(stun) + 1, b'\0'))
 
 
 def set_ini(path, section, values):
@@ -92,7 +176,7 @@ def set_ini(path, section, values):
 
 
 def make(name, code, opponent=None, autoplay=None, mm_host='127.0.0.1', lan_ip=None, port=None, teams_code=None,
-         next_version=False, delay=2):
+         next_version=False, delay=2, ranked=False):
     """mm_host: where the fake matchmaking server is. Use this PC's LAN
     address when the opponent is another machine (the Wii): Dolphin reports
     the address it reaches the server from as its own, and 127.0.0.1 would
@@ -102,7 +186,12 @@ def make(name, code, opponent=None, autoplay=None, mm_host='127.0.0.1', lan_ip=N
     history (teams-codes.json), as opponent is for Direct's. next_version:
     Slippi's development Dolphin instead (NEXT_SRC): mm_host is then where the
     STUN servers are (this PC), and the caller starts it with next_env().
-    delay: its online delay frames."""
+    delay: its online delay frames. ranked: a copy for a local Ranked test (3.7.0 only): RANKED_PATCHES
+    too, and refused unless audit() finds nothing that leaves the test network."""
+    if ranked and not next_version:
+        sys.exit('a Ranked test copy is of Slippi Dolphin 3.7.0 (next_version)')
+    if ranked and ranked_not_local(NEXT_SRC, mm_host, lan_ip):
+        sys.exit(f'{name}: refusing a Ranked copy: ' + '; '.join(ranked_not_local(NEXT_SRC, mm_host, lan_ip)))
     if len(mm_host) >= len(MM_NAME):
         sys.exit(f'{mm_host}: at most {len(MM_NAME) - 1} characters (it replaces mm.slippi.gg in place)')
     dest = OUT / name
@@ -112,10 +201,7 @@ def make(name, code, opponent=None, autoplay=None, mm_host='127.0.0.1', lan_ip=N
         if not (NEXT_SRC / 'Slippi Dolphin.exe').exists():
             sys.exit(f'{NEXT_SRC}: no development Dolphin there (docs/NEXT_SLIPPI.md says where it comes from)')
         shutil.copytree(NEXT_SRC, dest, ignore=lambda d, names: [n for n in names if n in SKIP])
-        for file, old, new in NEXT_PATCHES:
-            patch(dest / file, old, new)
-        for stun in NEXT_STUN_NAMES:
-            patch(dest / 'Slippi Dolphin.exe', stun + b'\0', mm_host.encode().ljust(len(stun) + 1, b'\0'))
+        patch_next(dest, mm_host, ranked)
         for folder in ('Config', 'GC', 'Logs'):
             (dest / 'User' / folder).mkdir(parents=True, exist_ok=True)
     else:
@@ -169,6 +255,10 @@ def make(name, code, opponent=None, autoplay=None, mm_host='127.0.0.1', lan_ip=N
         # enabled by name, without the [author] part, as Dolphin's own lists
         enabled += ''.join(l.split(' [')[0] + '\n' for l in body.splitlines() if l.startswith('$'))
     game.write_text(text + enabled, encoding='utf-8')
+    if ranked:
+        problems = audit(dest)
+        if problems:
+            sys.exit(f'{name}: refusing this copy, not local only: ' + '; '.join(problems))
     print(f'{dest}: {code}' + (f', opponent {opponent}' if opponent else '') + (', autoplay' if autoplay else ''))
     return dest
 

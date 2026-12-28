@@ -20,6 +20,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "slippi_online/so_platform.h"
 #include "slippi_online/so_prefetch.h"
 #include "slippi_online/so_exi.h"
+#include "slippi_online/so_iso_cache.h"
 #include "Config.h"
 #include "ISO.h"
 #include "FST.h"
@@ -54,6 +55,11 @@ static u32 DataCacheOffset = 0;
 static u8 *DCCache = CACHE_START;
 static u32 DCacheLimit = CACHE_SIZE;
 static DataCache DC[CACHE_MAX];
+/* Slippi Online, Ranked: the cache's top lent for Ranked's replays (so_iso_cache.h, ISOCacheLend):
+ * its base (0: none), the cache's whole limit when not lent, a piece cut to the smaller cache */
+static u32 RankedLent, RankedLentSize;
+static u32 DCacheWhole = CACHE_SIZE;
+static u8 IsoCut;
 
 extern u32 USBReadTimer;
 static FIL GameFile;
@@ -349,6 +355,15 @@ static void ISOReadDirectTimed(void *Buffer, u32 Length, u64 Offset64)
 	USBReadTimer = read32(HW_TIMER);
 }
 
+int ISOFileIdentity(u32 *size, u32 *cluster)
+{
+	if (!ISOFileOpen || wiiVCInternal)
+		return 0;
+	*size = (u32)f_size(&GameFile);
+	*cluster = (u32)GameFile.obj.sclust;
+	return 1;
+}
+
 // ISO shift offset.
 extern u64 ISOShift64;
 static u8 isoTmpBuf[0x20] ALIGNED(32);
@@ -540,6 +555,11 @@ void ISOSetupCache()
 			}
 		}
 	}
+	DCacheWhole = DCacheLimit;
+	/* (Slippi Online, Ranked: a lent top stays lent across a new setup: ISOInit clears CacheInited) */
+	if (RankedLent && RankedLent > (u32)DCCache && RankedLent - (u32)DCCache < DCacheLimit)
+		DCacheLimit = RankedLent - (u32)DCCache;
+	IsoCut = 0;
 	dbgprintf("DCCache: %X, DCacheLimit: %X\r\n", DCCache, DCacheLimit);
 	memset32(DC, 0, sizeof(DataCache)* CACHE_MAX);
 
@@ -616,7 +636,11 @@ const u8 *ISORead(u32* Length, u32 Offset)
 	}
 
 	u64 Offset64 = Offset + ISOShift64;
-	if( (Offset64 == LastOffset64) && (*Length < 0x8000) )
+	if (RankedLent)
+	{	/* Slippi Online, Ranked: the cache is smaller; a longer read in pieces, none past its end */
+		*Length = so_iso_read_len(*Length, Offset64 == LastOffset64, &IsoCut, DCacheLimit);
+	}
+	else if( (Offset64 == LastOffset64) && (*Length < 0x8000) )
 	{	//pre-load data, guessing
 		u32 OriLength = *Length;
 		while((*Length += OriLength) < 0x10000) ;
@@ -646,4 +670,49 @@ const u8 *ISORead(u32* Length, u32 Offset)
 
 	DataCacheOffset += *Length;
 	return DC[pos].Data;
+}
+
+/* Slippi Online, Ranked: the cache's descriptors and cursors begun again over a new limit */
+static void ISOCacheRestart(void)
+{
+	memset32(DC, 0, sizeof(DataCache) * CACHE_MAX);
+	DataCacheOffset = 0;
+	TempCacheCount = 0;
+	IsoCut = 0;
+}
+
+/* Slippi Online, Ranked: the cache's top lent for Ranked's replays (so_iso_cache.h). The caller holds
+ * so_fs_lock (no disc read between ISORead and its copy out) and no game is being played. 0 with the
+ * region, or < 0: the cache not set up (-1), not the online layout with the engine's scratch (-2), too
+ * small (-3). *start, *whole: the cache's (for the log). Lent already: the same region. */
+int ISOCacheLend(u32 *base, u32 *size, u32 *start, u32 *whole)
+{
+	u32 b, n;
+	*start = (u32)DCCache;
+	*whole = DCacheWhole;
+	if (!CacheInited)
+		return -1;
+	if (TRIGame || !so_client_online_game() || !so_ppc_scratch_free)
+		return -2;
+	if (!RankedLent) {
+		if (so_iso_pool_bounds((u32)DCCache, (u32)DCCache + DCacheWhole, &b, &n) < 0)
+			return -3;
+		RankedLent = b;
+		RankedLentSize = n;
+		DCacheLimit = b - (u32)DCCache;
+		ISOCacheRestart();	/* (every descriptor: some may point into the pool) */
+	}
+	*base = RankedLent;
+	*size = RankedLentSize;
+	return 0;
+}
+
+/* Slippi Online, Ranked: the lent top given back (so_fs_lock held; Ranked's drain and uploads stopped). */
+void ISOCacheReturn(void)
+{
+	if (!RankedLent)
+		return;
+	RankedLent = RankedLentSize = 0;
+	DCacheLimit = DCacheWhole;
+	ISOCacheRestart();
 }

@@ -1,8 +1,9 @@
 /* slippi_online/so_mq.h
  * Slippi's match quality rule: what Slippi Dolphin ends a Ranked match by
  * (the match-quality tracker in its development source, 2026-11), kept here
- * for every game so that the Wii's log says how the game would have been
- * judged. Nothing is ended by it: SlippWii does not play Ranked.
+ * for every game so that the Wii's log says how the game was judged. In a
+ * Ranked set so_exi.c ends the match on its verdict (so_exi_ranked.h);
+ * elsewhere it is only logged, as Dolphin terminates Ranked only.
  *
  * Every 150 frames from frame 120 on, the worst of three signals moves a
  * debt:

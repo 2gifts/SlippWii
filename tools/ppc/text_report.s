@@ -16,6 +16,9 @@
 #   0x40 64 bytes: the string at r5 (message or format), or for OSReport
 #        the one at r4 (its first argument, when it points into MEM1)
 #
+# TEST (build_online_boot.py --test-exit): a panic flushes the game's memory
+# from the caches first (the kernel reads it: so_exi.c, panic_where).
+#
 # cr1 and the floating-point registers stay untouched (OSReport is
 # variadic); only cr0 is used.
 
@@ -58,6 +61,20 @@ zero:
 	li	r8, 63
 	bl	copy
 
+	.if KIND != 3
+	.if TEST
+	# Tests (build_online_boot.py --test-exit): a panic's caches' lines of the game's memory go to
+	# memory first, as the crash report's do, so that the kernel reads the frame the game was on and
+	# Slippi's rollback as the panic left them (so_exi.c, panic_where), not an older copy of them.
+	lis	r6, 0x8000
+	lis	r7, 0x000C		# 24 MB, a 32-byte line at a time
+	mtctr	r7
+1:	dcbf	0, r6
+	addi	r6, r6, 32
+	bdnz	1b
+	sync
+	.endif
+	.endif
 	mr	r3, r31
 	li	r4, 0x80
 	li	r5, 1			# write

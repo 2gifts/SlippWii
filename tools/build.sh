@@ -3,6 +3,8 @@
 # make cannot handle a space in the path ("Melee Decomp"), so such a checkout is
 # built through the drive letter W: (subst). Usage: sh tools/build.sh [--sd E: [--forwarder]]
 # --sd copies SlippWii to that card; --forwarder copies the SlippWii Forwarder there too.
+# SO_SELFTEST=1 sh tools/build.sh: the diagnostic build, with the kernel's hardware self-test
+# (selftest=1; docs/TESTING.md). Never a release.
 set -e
 SD_DRIVE=
 FORWARDER=
@@ -40,7 +42,7 @@ cd "$ROOT/Nintendont"
 make clean >/dev/null 2>&1 || true
 # One job: the upstream Makefile can compile MeleeCodes.c while the gecko
 # headers it includes are still being generated (a broken build, no error).
-make windows=1 -j1 > "$ROOT/build.log" 2>&1 || { grep -n -i "error" "$ROOT/build.log" | head -20; exit 1; }
+make windows=1 -j1 SO_SELFTEST="${SO_SELFTEST:-0}" > "$ROOT/build.log" 2>&1 || { grep -n -i "error" "$ROOT/build.log" | head -20; exit 1; }
 # The kernel's memcpy returns the end of the destination, not its start: nothing linked into the
 # kernel may use the value (a library that did failed every TLS handshake on a Wii).
 python "$ROOT/tools/check_kernel_memcpy.py" "$ROOT/Nintendont/kernel/kernel.elf" || exit 1

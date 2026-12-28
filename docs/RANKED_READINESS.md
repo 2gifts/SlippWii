@@ -1,5 +1,8 @@
 # Towards Ranked
 
+**History: SlippWii plays Ranked from 1.9.0.** This page is from before that, as it was written in
+November 2026.
+
 SlippWii plays Direct and Unranked. It does not play Ranked: the menu hides it and the kernel
 refuses a Ranked search. This is what has to be true before that changes, what is built and tested
 towards it, and what is still open. Whether SlippWii may play Ranked at all is the Slippi team's

@@ -170,7 +170,7 @@ flow of Ranked, and the match-quality rule (SlippWii's was written from this sam
 | `so_ws.c`, `so_ws_frame.c` | the WebSocket: the HTTP upgrade, masked text frames, pings answered |
 | `so_stun.c`, `so_stun_io.c` | STUN binding requests through the session's UDP socket |
 | `so_mm_ws.c` | the session: a worker thread that connects, joins, waits and takes a lost ticket up again |
-| `so_mm_msg.c`, `so_mm.c` | the messages (byte for byte what Dolphin's client writes), and one interface for both services |
+| `so_mm_msg.c` | the messages (byte for byte what Dolphin's client writes). (`so_mm.c`, one interface for both services, went with 3.6.4's service, 2026-12-12) |
 
 - **A worker thread.** A handshake is about a second of arithmetic on the Wii's ARM processor, and
   IOS's TCP calls take time, so none of it runs on a thread the game or the netcode waits for: the
@@ -348,14 +348,15 @@ next version, including an update over 1.6.1's files and back.
 - `python tools/sweep/push_next_files.py --wii-ip IP`: puts the next version's release files on
   the Wii's card in `/slippwii-next`, beside the player's own, and has the loader make them.
 - `python tools/sweep/run_sweep.py --wii-ip IP --next [--rollback 2] [--net 30,5,2]`: one opponent.
-  `--next-mm` alone: the Wii queues the new way against Slippi Dolphin 3.6.4.
+  Without `--next`: the Wii queues the new way against Slippi Dolphin 3.6.4 (the Wii always queues the new
+  way since 3.6.4's service was retired for it, 2026-12-12; `--next-mm` is gone).
 - `python tools/sweep/lobby.py --mode teams|party --next --wii-ip IP [--drop 3,20 --rounds 1]`:
   four players; without `--wii-ip`, four Dolphins (the reference). `--stages 8` puts every game on
   one stage, `--teams 1,1,0,0` sets the teams, `--no-mirror` leaves the Wii's replay stream off,
   `--kernel multi_stream=1` sends it a frame at a time as before, `--kernel multi_stream=0` holds
   it for the game with the PC connected (the Wii's replay is then not among those compared; its
-  own checksum report says whether it agreed), `--wii-old-mm` has the Wii queue the old way into
-  the same next-version game.
+  own checksum report says whether it agreed). (`--wii-old-mm`, the Wii queueing the old way, went with
+  3.6.4's service, 2026-12-12.)
   Party ends when the Wii's bot has quit and every Dolphin has taken its character out.
 - `run_sweep.py --wii-port N`: the Wii's bot plays from another controller port.
 - Two commits against each other: build each once (`run_sweep.py --build-to DIR ...`, the older
@@ -435,8 +436,8 @@ next version, including an update over 1.6.1's files and back.
   Slippi's to allow, or the release day's.
 - **The release may differ from the development source.** Everything was read from one commit;
   step 1 above is there for that.
-- **A client name.** The WebSocket's upgrade request could carry one (a `User-Agent`); nothing is
-  sent until Slippi says where they want it.
+- **A client name.** From 1.9.0 the WebSocket's upgrade request carries one (`User-Agent`,
+  `SO_USER_AGENT`). If a Slippi version gets a field of its own for the client's name, fill it in.
 - **The seed of the handshake's random numbers** is gathered from timing (the timer at the moments
   of the player's actions and of each network answer) and the session's generator. It is not a
   hardware random source; what it protects is the play key in transit, which today's matchmaking

@@ -38,7 +38,7 @@ _start:
 	.balign	8
 	.globl	bot_data
 bot_data:
-	.space	0x200
+	.space	0x100			# (struct Bot is 0x100 bytes)
 
 # PADRead(status) replacement
 wrapper:

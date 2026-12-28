@@ -53,30 +53,6 @@ u32 so_test_checksum(s32 frame)
 	return (u32)frame * 0x01000193u ^ 0xC0FFEEu;
 }
 
-int so_encode_connect_code(const char *code, u8 *out, int size)
-{
-	int n = 0;
-	for (; *code; code++) {
-		u16 sj;
-		char ch = *code;
-		if (ch >= 'a' && ch <= 'z')
-			ch = (char)(ch - 'a' + 'A');
-		if (ch >= 'A' && ch <= 'Z')
-			sj = (u16)(0x8260 + (ch - 'A'));
-		else if (ch >= '0' && ch <= '9')
-			sj = (u16)(0x824F + (ch - '0'));
-		else if (ch == '#')
-			sj = 0x8194;
-		else
-			return -1;
-		if (n + 2 > size)
-			return -1;
-		out[n++] = (u8)(sj >> 8);
-		out[n++] = (u8)sj;
-	}
-	return n;
-}
-
 static int wait_for_state(SoClientState want, u32 timeout_ms)
 {
 	u32 start = so_time_ms();

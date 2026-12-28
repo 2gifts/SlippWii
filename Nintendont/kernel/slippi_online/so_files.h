@@ -74,4 +74,55 @@ u32 so_gct_append(u8 *gct, u32 len, u32 max, const u8 *codes, u32 n);
  * that (another version of Slippi's codes). */
 int so_gct_fix_capture_check(u8 *gct, u32 len);
 
+/* Slippi's codes, run where Dolphin forgives a read of an unmapped address and a
+ * console does not. Ranked's GameSetup scene (slippi-ssbm-c Scenes/Ranked/GameSetup.c,
+ * minor_load) makes its text with Text_CreateText(0, 0) (0x803A6754) and never makes a
+ * text canvas; every scene starts with none (preloadState: HSD_SisLib_803A6048). So
+ * HSD_SisLib_803A5ACC's search of the canvases reads the empty list's entry, NULL:
+ * `lhz r0, 10(r28)` at 0x803A5B24, a DSI on a Wii (J1213-029, run 20261213-162918-L2:
+ * "CRASH: exception 2 at 803a5b24 ... data address 0000000a"). Dolphin reads it as 0
+ * (its RAM's mirror at address 0 holds 0 there, as the disc header's bytes 8-15 are),
+ * so the search ends at a canvas of zeros: font 0, a GObj of class 0 on GX link 0, which
+ * the scene's camera draws.
+ *
+ * SO_GCT_CANVAS_FIX, one C2 code at 0x803A5B24, does what Dolphin does: at the end of the
+ * list (r28 NULL) the entry reads as zeros. For font 0 (r31) with no more canvases to skip
+ * (r4 0) the search stops there, on 16 bytes of zeros the code carries; otherwise it goes
+ * on as Melee's own code goes on, to "unknow camera" and NULL, as on Dolphin. A list that
+ * is not empty is searched as before. */
+#define SO_GCT_CANVAS_FIX_SIZE 72
+extern const unsigned char so_gct_canvas_fix[SO_GCT_CANVAS_FIX_SIZE];
+
+/* Slippi's GameSetup.dat (3.7.0's, 29,359 bytes), read where Dolphin forgives a read of an
+ * unmapped address and a console does not: CompleteGamePrep (slippi-ssbm-c Scenes/Ranked/
+ * GameSetup.c) builds its stages[] from data->stage_strike_selectors[i]->icon->state.material
+ * for i < 5, but only game 1 (STAGE_STRIKING) makes those selectors; from game 2 on they are
+ * NULL and the read of NULL->icon (+0x20) is a DSI on a Wii (J1213-031, run 20261213-181810-L2,
+ * game 2's setup: "CRASH: exception 2 at 80bf4184 ... data address 00000020", the file at
+ * 0x80bedaa0: its offset 0x66E4, `lwz r9, 32(r9)`). Dolphin reads it as 0, then the material at
+ * +0x14 of that as 0, and goes on: stages[] is used only by REMOVE_STAGE steps (game 1's), and
+ * from game 2 on a CHOOSE_STAGE step sets the stage.
+ *
+ * SO_GS_FIX_* rewrites that loop in place (0x66B4-0x66FB, 18 words, none relocated by the file's
+ * own tables): a NULL selector gives material 0, as Dolphin; a selector there is read as before.
+ * The loop's pre-zeroing of stages[] goes (the loop writes all five). Applied by so_files_fix_loaded
+ * to the bytes as the game loads them, only when those 72 bytes are exactly the original's. */
+#define SO_GS_FIX_AT 0x66B4
+#define SO_GS_FIX_SIZE 72
+extern const unsigned char so_gs_fix_old[SO_GS_FIX_SIZE], so_gs_fix_new[SO_GS_FIX_SIZE];
+/* Slippi's GameSetup_gui.dat (3.7.0's, linked from the disc: 1,046,369 bytes), drawn where Dolphin and a
+ * console differ: five of its textures are mirrored in t (GX_MIRROR) on a height that is not a power of
+ * two. A console wraps such a coordinate with a mask of the size less one (t & 39 for 40 rows), not
+ * by the size, so rows are lost inside the picture itself: the stage striking screen's text strips
+ * (400x40 and the 1000x40 ones its texture animation swaps in) came out as dotted bars, its timer's
+ * arrows (36x36) as steps (capture of 12-16, run 20261216-194805; "t & 39" reproduces the picture).
+ * Dolphin draws them by the size: legible. The texture coordinates stay inside the picture (Dolphin
+ * shows it upright and whole), where clamping is mirroring, so SO_GUI_WRAP sets those five TObjs'
+ * wrap_t to GX_CLAMP as the file loads, only when each is still GX_MIRROR on the image expected.
+ * (Slippi's other files have no such texture: tools' scan of 12-16.) */
+#define SO_GUI_WRAP_SIZE 1046369
+/* A file the game has just loaded, `n` bytes of it at `buf`: fixed as above if it is one of those.
+ * 1 when fixed, 0 when not that file, -1 when that file but not the bytes expected. */
+int so_files_fix_loaded(const char *name, unsigned char *buf, unsigned int n);
+
 #endif

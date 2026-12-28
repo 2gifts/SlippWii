@@ -76,9 +76,6 @@ enum
 	FCODE_C_MTXLightPerspective,
 	FCODE_J3DUClipper_clip,
 	//FCODE_C_MTXOrtho,
-	FCODE_DVDSendCMDEncrypted,
-	FCODE_IsTriforceType3,
-	FCODE_GCAMSendCommand,
 	FCODE___fwrite,
 										//__fwrite_A,	
 										//__fwrite_B,	
@@ -113,9 +110,6 @@ enum
 	FCODE_OSExceptionInit_DBG,
 	FCODE___DSPHandler,
 	FCODE___DSPHandler_DBG,
-	FCODE_PatchPatchBuffer,
-	FCODE_PrsLoad,
-	FCODE_PsoDolEntryMod,
 	FCODE_DolEntryMod,
 	FCODE_AppLoad,
 } FPatternCodes;
@@ -157,7 +151,6 @@ enum
 	FGROUP_ReadROM,
 	FGROUP___OSReadROM,
 	FGROUP___DSPHandler,
-	FGROUP_PsoDolEntryMod,
 } FPatternGroups;
 
 static FuncPattern NormalFPatterns[] =
@@ -226,16 +219,6 @@ static FuncPattern NormalFPatterns[] =
 	{   0x88,   18,    8,    2,    0,    2,	DVDLowAudioStatusNULL,	sizeof(DVDLowAudioStatusNULL),"DVDLowRequestAudioStatus",	NULL,FGROUP_NONE,			0 },
 	{   0x98,   19,    8,    2,    1,    3,	DVDLowAudioConfigNULL,	sizeof(DVDLowAudioConfigNULL),"DVDLowAudioBufferConfig",	NULL,FGROUP_NONE,			0 },
 #endif
-};
-
-static FuncPattern TRIFPatterns[] =
-{
-#ifdef TRI_DI_PATCH
-	{   0xB4,   18,   11,    1,    0,    7,	NULL,				FCODE_DVDSendCMDEncrypted,	"DVDSendCMDEncrypted",	NULL,		FGROUP_NONE,				0 },
-#endif
-	{  0x484,  104,   30,   20,   17,   21, NULL,				FCODE_IsTriforceType3,		"IsTriforceType3",		NULL,		FGROUP_NONE,				0 },
-	{   0x54,   10,    2,    2,    0,    2,	NULL,				FCODE_GCAMSendCommand,		"GCAMSendCommand",		NULL,		FGROUP_NONE,				0 },
-	{  0x168,   22,   10,    7,    6,   10,	SITransfer,			sizeof(SITransfer),			"SITransfer",			NULL,		FGROUP_NONE,				0 },
 };
 
 static FuncPattern SIFPatterns[] =
@@ -384,38 +367,21 @@ static FuncPattern DatelFPatterns[] =
 	{   0xF8,    8,   6,    7,    1,    6,	NULL,				FCODE_DolEntryMod,			"DolEntryMod",			"DatelB",	FGROUP_NONE,				0 },
 };
 
-static FuncPattern PSOFPatterns[] = 
-{
-	{  0x23C,   66,   24,   35,    0,    9,	NULL,				FCODE_PatchPatchBuffer,		"PatchBuffer",			"A",		FGROUP_NONE,			    0 },
-	{  0x274,   51,   24,    7,   17,   16,	NULL,				FCODE_PatchPatchBuffer,		"PatchBuffer",			"B",		FGROUP_NONE,			    0 },
-	{  0x1B0,   11,   10,   15,   11,    9,	NULL,				FCODE_PatchPatchBuffer,		"PatchBuffer",			"C",		FGROUP_NONE,			    0 },
-	{   0x2C,    6,    2,    1,    0,    2,	NULL,				FCODE_PatchPatchBuffer,		"PatchBuffer",			"D",		FGROUP_NONE,			    0 },
-	{  0x378,  110,   26,   52,    0,    9,	NULL,				FCODE_PatchPatchBuffer,		"PatchBuffer",			"E",		FGROUP_NONE,			    0 },
-	{  0x378,  109,   26,   52,    0,   10,	NULL,				FCODE_PatchPatchBuffer,		"PatchBuffer",			"F",		FGROUP_NONE,			    0 },
-	{  0x268,   52,    9,   39,    8,    7,	NULL,				FCODE_PrsLoad,				"PrsLoad",				NULL,		FGROUP_NONE,			    0 },
-	{   0xC0,   22,    2,    7,    1,    4,	NULL,				FCODE_PsoDolEntryMod,		"PsoDolEntryMod",		"A",		FGROUP_PsoDolEntryMod,	    0 },
-	{  0x250,   58,    5,   38,    3,    9,	NULL,				FCODE_PsoDolEntryMod,		"PsoDolEntryMod",		"B",		FGROUP_PsoDolEntryMod,	    0 },
-};
-
 enum
 {
 	PCODE_NORMAL = 0,
-	PCODE_TRI,
 	PCODE_SI,
 	PCODE_PAD,
 	PCODE_EXI,
 	PCODE_DATEL,
-	PCODE_PSO,
 	PCODE_MAX,
 } AllPGroups;
 
 static const FuncPatterns AllFPatterns[] = 
 {
 	{ NormalFPatterns, sizeof(NormalFPatterns) / sizeof(FuncPattern), PCODE_NORMAL },
-	{ TRIFPatterns, sizeof(TRIFPatterns) / sizeof(FuncPattern), PCODE_TRI },
 	{ SIFPatterns, sizeof(SIFPatterns) / sizeof(FuncPattern), PCODE_SI },
 	{ PADFPatterns, sizeof(PADFPatterns) / sizeof(FuncPattern), PCODE_PAD },
 	{ EXIFPatterns, sizeof(EXIFPatterns) / sizeof(FuncPattern), PCODE_EXI },
 	{ DatelFPatterns, sizeof(DatelFPatterns) / sizeof(FuncPattern), PCODE_DATEL },
-	{ PSOFPatterns, sizeof(PSOFPatterns) / sizeof(FuncPattern), PCODE_PSO },
 };

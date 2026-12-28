@@ -18,6 +18,7 @@
 
 /* The upgrade, on a stream so_tls_open has opened. `host` and `port` are
  * for the Host header (the port is left out when it is the scheme's own).
+ * It names the client with SO_USER_AGENT (so_config.h), as so_http.c does.
  * Returns 0, or < 0: the stream's errors, SO_WS_REFUSED (the HTTP status is
  * then in so_ws_status), SO_WS_NO_MEMORY. */
 int so_ws_open(const char *host, u16 port, int default_port, const char *path, u32 timeout_ms);

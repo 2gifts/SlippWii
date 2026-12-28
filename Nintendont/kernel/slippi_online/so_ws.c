@@ -9,6 +9,7 @@
 #include "so_tls.h"
 #include "so_util.h"
 #include "string.h"
+#include "so_config.h"	/* SO_USER_AGENT */
 
 #define OP_CONTINUE 0x0
 #define OP_TEXT 0x1
@@ -88,7 +89,7 @@ int so_ws_open(const char *host, u16 port, int default_port, const char *path, u
 	if (!default_port)
 		so_snprintf(at, sizeof(at), ":%u", (unsigned)port);
 	n = so_snprintf((char *)ws->tx, TX_SIZE,
-		"GET %s HTTP/1.1\r\nHost: %s%s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+		"GET %s HTTP/1.1\r\nHost: %s%s\r\nUser-Agent: " SO_USER_AGENT "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
 		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", path, host, at, key);
 	if (n <= 0 || n >= TX_SIZE)
 		return SO_WS_TOO_BIG;

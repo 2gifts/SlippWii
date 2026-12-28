@@ -37,6 +37,7 @@ includes have been generated.
 | `tools/ppc/` | The crash reporter and diagnostics (PowerPC assembly) |
 | `tools/rollback/` | The savestate engine for rollback on the Wii ([ROLLBACK.md](ROLLBACK.md)) |
 | `Nintendont/loader/source/slippwii.c`, `vcdiff.c` | Before Melee starts: the account check, and Slippi's menu patches applied to the disc (first start) |
+| `Nintendont/loader/source/disc_check.c`, `common/include/DiscHandoff.h`, `kernel/slippi_online/so_disc.c` | The disc image checked as vanilla Slippi checks it: its MD5 (Slippi Dolphin's list of images known to desync, Ranked's `isoHash`) and SHA-1 (the Slippi Launcher's verdict), read once at the first online boot with the file (B skips it; Game Info's *Verify MD5* reads the same) and kept bound to the file (`slippwii/disc-check.txt`); each boot hands the kernel what it knows, `so_ranked_prereq` says whether Ranked can search, and `so_disc_search_refusal` refuses an image known to desync in Unranked, Ranked and Party, as Dolphin |
 | `Nintendont/loader/source/accounts.c` | The Slippi accounts saved on the card: the header's *Account* line, *Slippi Account* (sign in, sign out, forget), and who plays when nobody is signed in |
 | `tools/test_loader_accounts.py`, `tools/test_copy_account.py` | The accounts on a PC (fake SD and USB folders, scripted buttons), and the account-copy script (needs PowerShell) |
 | `release/` | What goes on the SD card besides the app: the Homebrew Channel icon and `meta.xml`, the account-copy script |
@@ -71,13 +72,15 @@ python tools/test_loader_slippwii.py --iso Melee.iso --zip dist/SlippWii-vX.zip 
 python tools/test_loader_accounts.py                            # the accounts: sign in, out, forget, the codes with them
 python tools/test_copy_account.py                               # the account-copy script (PowerShell; pwsh on macOS/Linux)
 python tools/test_hsd_links.py --iso Melee.iso                  # the next Slippi's linked files, C and Python
-python tools/online_selftest.py pc --next-mm                    # matchmaking as after 3.6.4 (WebSocket, TLS, STUN)
+python tools/test_disc_check.py [--iso Melee.iso]               # Ranked's disc digest, its cache and the kernel's block
 ```
 
 The unit tests run twice, as a build for each Slippi version (`SO_SLIPPI_NEXT`).
 
-`online_selftest.py pc` needs a fake matchmaking server and peer (`slippi_fake_mm.exe`,
-`slippi_fake_peer.exe`, from the Melee 3DS port's Slippi tools); point `--tools` at them. Without
+`online_selftest.py pc` queues the client over the test matchmaking service (`so_pc_lobby_mm.exe`
+from `tests/pc/build.sh`, with TLS and STUN stand-ins), against a fake Dolphin peer
+(`slippi_fake_peer.exe`, from the Melee 3DS port's Slippi tools); point `--tools` at it.
+`--port-offset N` moves every port it uses, beside a harness run that holds the usual ones. Without
 gcc, `pip install ziglang` and set `CC="python -m ziglang cc"` (for the Windows build, add
 `-target x86_64-windows-gnu`).
 

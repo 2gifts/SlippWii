@@ -40,6 +40,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "global.h"
 #include "font_zip.h"
 #include "dip.h"
+#include "slippwii.h"
+#include "../../common/include/DiscHandoff.h"
 #include "unzip/unzip.h"
 #include "update.h"
 
@@ -438,6 +440,14 @@ bool LoadSlippiDat(void)
 	return ConfigLoaded;
 }
 
+/* SlippWii: the disc check's block for the kernel (DiscHandoff.h), in the same old Triforce
+ * area, after slippi_settings and in cache lines of its own. */
+void SlippWii_PublishDiscHandoff(const u8 *block)
+{
+	memcpy((void *)DISC_HANDOFF_PPC, block, DISC_HANDOFF_SIZE);
+	DCFlushRange((void *)DISC_HANDOFF_PPC, DISC_HANDOFF_SIZE);
+}
+
 inline void ClearScreen()
 {
 	if (bg_isWidescreen)
@@ -744,26 +754,5 @@ bool IsSupportedFileExt(const char *filename)
  */
 bool IsMultiGameDisc(const char *id6)
 {
-	// Reference: https://gbatemp.net/threads/wit-wiimms-iso-tools-gamecube-disc-support.251630/#post-3088119
-	// NOTE: GCOx52 is "Call of Duty: Finest Hour".
-	if (!memcmp(id6, "GCO", 3) && id6[4]=='D' && id6[5]=='V')
-	{
-		// GCOxDV(D5) or GCOxDV(D9).
-		return true;
-	}
-
-	// Check for older IDs.
-	static const char multi_game_ids[3][8] = {"COBRAM", "GGCOSD", "RGCOSD"};
-	u32 i;
-	for (i = 0; i < 3; i++)
-	{
-		if (!memcmp(id6, multi_game_ids[i], 6))
-		{
-			// Found a multi-game disc.
-			return true;
-		}
-	}
-
-	// Not a multi-game disc.
-	return false;
+	return dc_is_multi_game(id6);	/* disc_check.c, where a PC test reaches it */
 }

@@ -35,7 +35,8 @@ Nintendont installs in Melee for Slippi Online (kernel/Patch.c).
   4e. With --latency (diagnostics): how long a button press takes from the controller's
      reading to the screen (tools/latency_probe, EXI 0xDA kind 5, logged as LAT).
   4d. With --test-exit (automated tests): tools/ppc/exit.s also counts retraces and can
-     hang on the kernel's word (kernel test_control, test_hang_frame).
+     hang on the kernel's word (kernel test_control, test_hang_frame), and a panic's
+     report (tools/ppc/text_report.s) flushes the game's memory from the caches first.
   5. With --autoplay FILE (automated sweeps only, tools/sweep): the autoplay
      code tools/sweep/build_autoplay.py made, which plays port 1 by itself.
 
@@ -74,6 +75,7 @@ DVD_TIMEOUT_HANDLER = 0x80336E98
 ROLLBACK_HOOK = 0x8037E214  # HSD_PerfSetStartTime entry (mflr r0)
 HEAPS_RESET_HOOK = 0x80015900  # lbHeap_80015900 entry (mflr r0): a scene's heaps are about to go
 SYNC_LOADS_HOOK = 0x8001656C  # lbFile_800164A4 after its bl HSD_DevComRequest (lmw r24, 96(r1))
+FPU_SWITCH_HOOK = 0x803455DC  # OSSwitchFPUContext entry (mfmsr r5): the pages it writes, before it sets SRR0 and SRR1
 TRACE_HOOKS = ((HEARTBEAT_HOOK_ADDRESS, 0), (0x803761C0, 1), (0x803762C4, 2), (0x803598AC, 3))  # __VIRetraceHandler,
 #   HSD_VICopyXFBAsync, HSD_VIDrawDoneXFB, __AXOutAiCallback: entries (mflr r0), for --rollback-trace
 GX_COPY_DST_HOOK = 0x8033D5CC  # GXSetTexCopyDst entry (mflr r0)
@@ -148,6 +150,11 @@ def main():
     ap.add_argument('--rollback-verify-deep', action='store_true',
                     help="tests: the engine as a player has it, with a sum of each page saved, looked for again in "
                          "what each deep load puts back (rollback.c, RB_VERIFY_DEEP)")
+    ap.add_argument('--no-crash-report', action='store_true',
+                    help='tests (ruler builds only): without the panic and OS report hooks, for room (1.8.1 needs its crash reporter: without it the bot never left the CSS)')
+    ap.add_argument('--rollback-marker', action='store_true',
+                    help='test builds: each frame carries its number on the picture, for a capture of the video '
+                         'output (tools/sweep/decode_marker.py); the engine is otherwise the one built')
     ap.add_argument('--rollback-walk', action='store_true',
                     help="tests: the engine walks the game's allocators' free lists after each load, before each capture "
                          "and at each frame's end, and says when one is first wrong (rollback.c, RB_WALK)")
@@ -174,9 +181,6 @@ def main():
                          'switched to (tools/slippi_version.py)')
     ap.add_argument('--test-exit', action='store_true',
                     help="tests: tools/ppc/exit.s also counts retraces and can hang on the kernel's word")
-    ap.add_argument('--show-ranked', action='store_true',
-                    help='tests: the Online Play menu shows Ranked (the list with six options; the kernel '
-                         'still refuses a Ranked search)')
     ap.add_argument('--no-xfb-wait', action='store_true',
                     help="tests: HSD's frame buffer wait as the game has it (without tools/ppc/xfb_wait.s), so the "
                          "visual buffer fix of Slippi's codes sets its own flag: offline timing only")
@@ -195,13 +199,13 @@ def main():
     for hook, kind in TEXT_HOOKS:
         # (a latency build leaves Melee's OSReport out, panics kept: its codes are full beside the probe,
         # the bot and the player's engine, 2026-11-17)
-        if kind == 3 and args.latency:
+        if (kind == 3 and args.latency) or args.no_crash_report:
             continue
-        reporter += c2(hook, assemble(ROOT / 'tools/ppc/text_report.s', KIND=kind))
+        reporter += c2(hook, assemble(ROOT / 'tools/ppc/text_report.s', KIND=kind, TEST=int(args.test_exit)))
     if not args.no_delay_buttons:
         css_delay, _ = pic_code.build(ROOT / 'tools/css_delay/glue.s', [ROOT / 'tools/css_delay/css_delay.c'])
         reporter += c2(CSS_DELAY_HOOK, bytes(css_delay))
-    reporter += c2(ONLINE_MENU_HOOK, assemble(ROOT / 'tools/ppc/online_menu.s', SHOW_RANKED=int(args.show_ranked)))
+    reporter += c2(ONLINE_MENU_HOOK, assemble(ROOT / 'tools/ppc/online_menu.s'))
     reporter += c2(EXIT_HOOK, assemble(ROOT / 'tools/ppc/exit.s', TEST=int(args.test_exit)))
     reporter += poke(DVD_TIMEOUT_HANDLER, 0x4E800020)  # blr
     if not args.no_xfb_wait:
@@ -230,15 +234,22 @@ def main():
                                    (['RB_VERIFY'] if args.rollback_verify else []) +
                                    (['RB_VERIFY_DEEP'] if args.rollback_verify_deep else []) +
                                    (['RB_WALK'] if args.rollback_walk else []) +
+                                   (['RB_MARKER'] if args.rollback_marker else []) +
                                    (['RB_HWTEST'] if args.rollback_hwtest else []) +
                                    (['RB_DIRECT_LOG', 'RB_NO_DX'] if args.latency else []) +
                                    (['RB_VERIFY_ALL'] if args.rollback_verify_all else []),
                                    # (a test build's trace and autoplay fill the codes' region: its engine small)
-                                   size=args.rollback_trace or args.small_engine)
+                                   size=args.rollback_trace or args.small_engine,
+                                   savres=args.rollback_marker)  # (a marker build: its cold functions are -Os by
+                                   # attribute; only the engine links the routines, not the bot or the other codes)
         extra += c2(ROLLBACK_HOOK, bytes(engine))
         extra += c2(PERF_HOOK, assemble(ROOT / 'tools/rollback/frame_end.s'))
         extra += c2(HEAPS_RESET_HOOK, assemble(ROOT / 'tools/rollback/heaps_reset.s'))
         extra += c2(SYNC_LOADS_HOOK, assemble(ROOT / 'tools/rollback/sync_loads.s'))
+        extra += c2(FPU_SWITCH_HOOK, assemble(ROOT / 'tools/rollback/fpu_switch.s'))
+        if args.rollback_marker and not args.rollback_trace:
+            for hook, which in TRACE_HOOKS[1:3]:  # (a frame copied to a frame buffer, and drawn)
+                extra += c2(hook, assemble(ROOT / 'tools/rollback/trace_hook.s', WHICH=which))
         if args.rollback_trace:
             for hook, which in TRACE_HOOKS:
                 extra += c2(hook, assemble(ROOT / 'tools/rollback/trace_hook.s', WHICH=which))

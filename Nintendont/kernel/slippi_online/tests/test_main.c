@@ -12,18 +12,28 @@
 #include "so_logfile.h"
 #include "so_platform.h"
 #include "so_util.h"
+#include "so_start_watch.h"
 #include "string.h"
 #include "host_platform.h"
 #include "test.h"
-#include "../../../common/include/Metadata.h"	/* SLIPPWII_VERSION */
 
 int test_failures;
 int test_checks;
 
 void test_mq(void);	/* test_mq.c */
+void test_disc(void);	/* test_disc.c */
 void test_next(void);	/* test_next.c */
 void test_suggest(void);	/* test_suggest.c */
 void test_suggest_send(void);	/* test_suggest.c */
+void test_ranked(void);	/* test_ranked.c */
+void test_np_ranked(void);	/* test_np_ranked.c */
+void test_report(void);	/* test_report.c */
+void test_ranked_job(void);	/* test_ranked_job.c */
+void test_http(void);	/* test_http.c */
+void test_rank(void);	/* test_rank.c */
+void test_replay(void);	/* test_replay.c */
+void test_exi_ranked(void);	/* test_exi_ranked.c */
+void test_iso_cache(void);	/* test_iso_cache.c */
 
 /* ---- so_util ------------------------------------------------------------- */
 
@@ -261,7 +271,7 @@ static void test_config(void)
 		"# comment\r\n"
 		"; also a comment\n"
 		"mm_host = 10.0.0.29\n"
-		"  mm_port=43114  \n"
+		"  local_port=43114  \n"
 		"delay=4\n"
 		"delay=12\n"			/* out of range: ignored */
 		"selftest_code=TEST#123\n"
@@ -274,15 +284,15 @@ static void test_config(void)
 		"selftest=1";			/* no final newline */
 	SoConfig c;
 	so_config_defaults(&c);
-	CHECK_STR(c.mm_host, "mm.slippi.gg");
+	CHECK_STR(c.mm_url, SO_MM_URL_DEFAULT);
 	CHECK(so_config_is_real_mm(&c));
 	CHECK_INT(c.delay, 1);
 	CHECK_INT(c.ping_display, 1);
 	so_config_parse(&c, ini, sizeof(ini) - 1);
 	CHECK_INT(c.ping_display, 0);
-	CHECK_STR(c.mm_host, "10.0.0.29");
+	CHECK_STR(c.mm_url, "");	/* (3.6.4's service, retired: a test's server named that way leaves none) */
 	CHECK(!so_config_is_real_mm(&c));
-	CHECK_INT(c.mm_port, 43114);
+	CHECK_INT(c.local_port, 43114);
 	CHECK_INT(c.delay, 4);
 	CHECK_STR(c.selftest_code, "TEST#123");
 	CHECK_INT(c.lan_ip, 0x0A000009);
@@ -307,6 +317,243 @@ static void test_user(void)
 	CHECK_STR(u.latest_version, "3.4.1");
 	CHECK(so_user_parse(&u, no_key, sizeof(no_key) - 1) < 0);
 	CHECK(so_user_parse(&u, "not json", 8) < 0);
+}
+
+/* What so_config_not_local says of these settings over the defaults: NULL (all local) or what is not. */
+static const char *not_local(const char *ini)
+{
+	static SoConfig c;
+	so_config_defaults(&c);
+	so_config_parse(&c, ini, (u32)strlen(ini));
+	return so_config_not_local(&c);
+}
+
+#define LOCAL_ROOT "test_tls_root=04" \
+	"0000000000000000000000000000000000000000000000000000000000000000" \
+	"0000000000000000000000000000000000000000000000000000000000000000\n"
+#define LOCAL_WS "mm_url=wss://matchmaking.slippwii.test:8443/v1/queue\ntest_mm_addr=192.168.50.7\n" LOCAL_ROOT \
+	"stun_hosts=192.168.50.7:3478,192.168.50.7:3479\nlog_host=192.168.50.7:51450\n"
+
+/* Local Ranked tests (docs/RANKED_PLAN.md, task 01): every place a test build can send to is an
+ * address on this network, written as one, and the account is the dummy. */
+static void test_local_only(void)
+{
+	SoUser u;
+	static const char dummy[] = "{\"uid\":\"local-test-uid-wii\",\"playKey\":\"dummy-play-key-wii\","
+		"\"connectCode\":\"WIIT#001\"}";
+	static const char real[] = "{\"uid\":\"abcDEF123\",\"playKey\":\"secret-key\",\"connectCode\":\"TEST#123\"}";
+	static const char half[] = "{\"uid\":\"local-test-uid-wii\",\"playKey\":\"secret-key\",\"connectCode\":\"TEST#123\"}";
+
+	/* what the harness's build has: all local */
+	CHECK(not_local(LOCAL_WS) == NULL);
+	/* 3.6.4's ENet service, retired: a LAN mm_host leaves no service at all, so no local test */
+	CHECK(not_local("mm_host=10.0.0.29\nstun_hosts=\nlog_host=127.0.0.1:51450\n") != NULL);
+	CHECK(not_local("mm_host=172.31.0.1\nstun_hosts=\n") != NULL);
+	CHECK(not_local(LOCAL_WS "mm_host=10.0.0.29\n") != NULL);	/* (after the service: it empties mm_url) */
+	/* a release's: Slippi's matchmaking, its STUN servers */
+	CHECK(not_local("") != NULL);
+	CHECK(not_local("stun_hosts=\n") != NULL);
+	/* the service is Slippi's, by name, whatever address the test gives */
+	CHECK(not_local(LOCAL_WS "mm_url=wss://matchmaking.slippi.gg/v1/queue\n") != NULL);
+	CHECK(not_local(LOCAL_WS "mm_url=wss://MATCHMAKING.Slippi.GG/v1/queue\n") != NULL);
+	CHECK(not_local(LOCAL_WS "mm_url=wss://127.0.0.1@matchmaking.slippwii.test/v1/queue\n") != NULL);
+	/* the name is looked up: anything the network's DNS says */
+	CHECK(not_local("mm_url=wss://matchmaking.slippwii.test:8443/v1/queue\n" LOCAL_ROOT
+			"stun_hosts=192.168.50.7:3478\n") != NULL);
+	CHECK(not_local(LOCAL_WS "test_mm_addr=not-an-address\nmm_url=wss://localhost/v1/queue\ntest_mm_addr=0.0.0.0\n") != NULL);
+	CHECK(not_local("mm_host=localhost\nstun_hosts=\n") != NULL);
+	CHECK(not_local("mm_host=127.0.0.1.example.com\nstun_hosts=\n") != NULL);
+	/* a redirect to a public address */
+	CHECK(not_local(LOCAL_WS "test_mm_addr=8.8.8.8\n") != NULL);
+	CHECK(not_local("mm_host=172.32.0.1\nstun_hosts=\n") != NULL);
+	CHECK(not_local("mm_host=11.0.0.1\nstun_hosts=\n") != NULL);
+	CHECK(not_local(LOCAL_WS "log_host=203.0.113.9:51450\n") != NULL);	/* the log is sent away */
+	CHECK(not_local(LOCAL_WS "stun_hosts=192.168.50.7:3478,stun.l.google.com:19302\n") != NULL);
+	CHECK(not_local(LOCAL_WS "stun_hosts=192.168.50.7:3478,1.1.1.1:3478\n") != NULL);
+	CHECK(not_local(LOCAL_WS "stun_hosts=192.168.50.7\n") != NULL);	/* (no port: not an endpoint) */
+	/* a later line that the kernel turns down keeps the one before: still local */
+	CHECK(not_local(LOCAL_WS "stun_hosts=" "1234567890123456789012345678901234567890123456789012345678901234567890"
+			"12345678901234567890123456789012345678901234567890\n") == NULL);
+	/* no root of the test's own: the wss service is trusted by the real roots only */
+	CHECK(not_local("mm_url=wss://matchmaking.slippwii.test:8443/v1/queue\ntest_mm_addr=192.168.50.7\n"
+			"stun_hosts=192.168.50.7:3478\n") != NULL);
+	CHECK(not_local("mm_url=ws://192.168.50.7:8080/v1/queue\ntest_mm_addr=192.168.50.7\nstun_hosts=\n") == NULL);
+
+	CHECK_INT(so_user_parse(&u, dummy, sizeof(dummy) - 1), 0);
+	CHECK(so_user_is_dummy(&u));
+	CHECK_INT(so_user_parse(&u, real, sizeof(real) - 1), 0);
+	CHECK(!so_user_is_dummy(&u));
+	CHECK_INT(so_user_parse(&u, half, sizeof(half) - 1), 0);
+	CHECK(!so_user_is_dummy(&u));
+	memset(&u, 0, sizeof(u));
+	CHECK(!so_user_is_dummy(&u));	/* no account at all */
+}
+
+/* What so_config_ranked_not_local says of these settings over the defaults. */
+static const char *ranked_not_local(const char *ini)
+{
+	static SoConfig c;
+	so_config_defaults(&c);
+	so_config_parse(&c, ini, (u32)strlen(ini));
+	return so_config_ranked_not_local(&c);
+}
+
+#define LOCAL_RANKED "test_api_addr=192.168.50.7\nranked_api_url=https://internal.slippwii.test:8700/graphql\n" \
+	"ranked_users_url=https://users.slippwii.test:8700/user\n"
+
+/* What so_config_ranked_refused says of these settings over the defaults, for this account. */
+static const char *ranked_refused(const char *ini, const char *user_json)
+{
+	static SoConfig c;
+	static SoUser u;
+	so_config_defaults(&c);
+	so_config_parse(&c, ini, (u32)strlen(ini));
+	memset(&u, 0, sizeof(u));
+	if (user_json)
+		so_user_parse(&u, user_json, (u32)strlen(user_json));
+	return so_config_ranked_refused(&c, &u);
+}
+
+#define REAL_USER "{\"uid\":\"abcDEF123\",\"playKey\":\"secret-key\",\"connectCode\":\"TEST#123\"}"
+#define DUMMY_USER "{\"uid\":\"local-test-uid-wii\",\"playKey\":\"dummy-play-key-wii\",\"connectCode\":\"WIIT#001\"}"
+
+/* The never-started watch's clock (so_start_watch.h): 20 s from the setup; in Ranked, GameSetup's strikes not
+ * counted (1.9.0-beta.2's live set: a "never started" report 20 s after the setup, the players still striking) */
+static void test_start_watch(void)
+{
+	SoStartWatch w;
+	u32 t, waited = 0;
+	int due = 0;
+	/* Direct, Unranked, Teams: 20 s from the setup, as before (and the second ask keeps the first's time) */
+	memset(&w, 0, sizeof(w));
+	so_sw_setup(&w, 1000);
+	so_sw_setup(&w, 3000);
+	CHECK(!so_sw_due(&w, 20999, 20000, &waited));
+	CHECK(so_sw_due(&w, 21000, 20000, &waited));
+	CHECK_INT(waited, 20000);
+	so_sw_clear(&w);	/* (the first poll) */
+	CHECK(!so_sw_due(&w, 90000, 20000, &waited));
+	/* Ranked: 60 s of strikes after the setup, then the decision: nothing said; the game polled 3 s later */
+	memset(&w, 0, sizeof(w));
+	so_sw_setup(&w, 1000);
+	so_sw_game_setup(&w, 1, 1500);
+	for (t = 1500; t <= 61500; t += 100)
+		due |= so_sw_due(&w, t, 20000, &waited);
+	CHECK(!due);
+	so_sw_game_setup(&w, 0, 61500);	/* (0xBF) */
+	CHECK(!so_sw_due(&w, 64500, 20000, &waited));
+	so_sw_clear(&w);
+	CHECK(!so_sw_due(&w, 200000, 20000, &waited));
+	/* Ranked: stuck 20 s after GameSetup's decision: said */
+	memset(&w, 0, sizeof(w));
+	so_sw_game_setup(&w, 1, 500);	/* (GameSetup's status may come before the setup) */
+	so_sw_setup(&w, 1000);
+	CHECK(!so_sw_due(&w, 40000, 20000, &waited));
+	so_sw_game_setup(&w, 0, 40000);
+	CHECK(!so_sw_due(&w, 59999, 20000, &waited));
+	CHECK(so_sw_due(&w, 60000, 20000, &waited));
+	CHECK_INT(waited, 20000);
+	/* a tiebreak (no GameSetup): from the setup, as in Direct */
+	memset(&w, 0, sizeof(w));
+	so_sw_setup(&w, 5000);
+	CHECK(so_sw_due(&w, 25000, 20000, &waited));
+	/* said once (on 2), and not before its setup */
+	w.on = 2;
+	CHECK(!so_sw_due(&w, 90000, 20000, &waited));
+	memset(&w, 0, sizeof(w));
+	CHECK(!so_sw_due(&w, 90000, 20000, &waited));
+}
+
+/* Ranked's admission (docs/RANKED_PLAN.md task 18): a release plays it against Slippi's services as compiled,
+ * with the player's own account; a test build against local services with a dummy account, as before. */
+static void test_ranked_gate(void)
+{
+	static SoConfig c;
+	SoRankedDest d;
+	if (!so_config_test_build()) {
+		/* a release: the player's account against Slippi's own matchmaking */
+		CHECK(ranked_refused("", REAL_USER) == NULL);
+		CHECK(ranked_refused("log_host=192.168.50.7:51450\n", REAL_USER) == NULL);	/* (the log streamed: still) */
+		CHECK(ranked_refused("mm_url=wss://MATCHMAKING.SLIPPI.GG/v1/queue\n", REAL_USER) == NULL);
+		CHECK_STR(ranked_refused("", DUMMY_USER), "a test's account");
+		CHECK_STR(ranked_refused("", NULL), "no account");
+		/* another matchmaker, or a test's setting that sends a connection elsewhere or trusts another root */
+		CHECK_STR(ranked_refused(LOCAL_WS, REAL_USER), "mm_url");
+		CHECK_STR(ranked_refused("mm_url=wss://mm.example.test/v1/queue\n", REAL_USER), "mm_url");
+		CHECK_STR(ranked_refused("test_mm_addr=192.168.50.7\n", REAL_USER), "test_mm_addr");
+		CHECK_STR(ranked_refused(LOCAL_ROOT, REAL_USER), "test_tls_root");
+		/* where it sends: Slippi's API as compiled, whatever the card says (the test keys are no settings here,
+		 * and the root it names is not used) */
+		so_config_defaults(&c);
+		so_config_parse(&c, LOCAL_WS LOCAL_RANKED LOCAL_ROOT, (u32)strlen(LOCAL_WS LOCAL_RANKED LOCAL_ROOT));
+		so_config_ranked_dest(&c, &d);
+		CHECK_STR(d.url, "https://internal.slippi.gg/graphql");
+		CHECK_STR(d.url, SO_RANKED_API_URL);
+		CHECK_STR(d.users_url, "https://users-rest-dot-slippi.uc.r.appspot.com/user");
+		CHECK_INT(d.addr, 0);
+		CHECK(d.test_root == NULL);
+		return;
+	}
+	/* a test build: local services only, and a dummy account only */
+	CHECK(ranked_refused(LOCAL_WS LOCAL_RANKED, DUMMY_USER) == NULL);
+	CHECK_STR(ranked_refused(LOCAL_WS LOCAL_RANKED, REAL_USER), "not a test's account");
+	CHECK_STR(ranked_refused(LOCAL_WS LOCAL_RANKED, NULL), "not a test's account");
+	CHECK_STR(ranked_refused("", DUMMY_USER), "mm (Slippi's)");
+	CHECK_STR(ranked_refused("", REAL_USER), "mm (Slippi's)");
+	CHECK_STR(ranked_refused(LOCAL_WS LOCAL_RANKED "ranked_api_url=https://internal.slippi.gg/graphql\n", DUMMY_USER),
+		"ranked_api_url");
+	so_config_defaults(&c);
+	so_config_parse(&c, LOCAL_WS LOCAL_RANKED, (u32)strlen(LOCAL_WS LOCAL_RANKED));
+	so_config_ranked_dest(&c, &d);
+	CHECK_STR(d.url, "https://internal.slippwii.test:8700/graphql");
+	CHECK_STR(d.users_url, "https://users.slippwii.test:8700/user");
+	CHECK_INT(d.addr, 0xC0A83207);
+	CHECK(d.test_root == c.test_tls_root);
+}
+
+/* Ranked's services (docs/RANKED_PLAN.md task 16): a test build's only, and local only. This file is
+ * compiled once as a release's (no test settings) and once as a test build's (SO_RANKED_HOST_TEST,
+ * run_tests.sh): each checks its own side. */
+static void test_ranked_local(void)
+{
+	static SoConfig c;
+	if (!so_config_test_build()) {
+		/* a release: the keys are not settings, and nothing makes it a local Ranked test */
+		so_config_defaults(&c);
+		so_config_parse(&c, LOCAL_WS LOCAL_RANKED "test_ranked_watch_s=3\n",
+			(u32)strlen(LOCAL_WS LOCAL_RANKED "test_ranked_watch_s=3\n"));
+		CHECK_INT(c.test_api_addr, 0);
+		CHECK_STR(c.ranked_api_url, "");
+		CHECK_STR(c.ranked_users_url, "");
+		CHECK_INT(c.test_ranked_watch_s, 0);
+		CHECK_STR(ranked_not_local(LOCAL_WS LOCAL_RANKED), "a release");
+		return;
+	}
+	CHECK(ranked_not_local(LOCAL_WS LOCAL_RANKED) == NULL);
+	so_config_defaults(&c);
+	so_config_parse(&c, LOCAL_RANKED "test_ranked_watch_s=3\n", (u32)strlen(LOCAL_RANKED "test_ranked_watch_s=3\n"));
+	CHECK_INT(c.test_api_addr, 0xC0A83207);
+	CHECK_STR(c.ranked_api_url, "https://internal.slippwii.test:8700/graphql");
+	CHECK_INT(c.test_ranked_watch_s, 3);
+	/* every destination of the matchmaking test, as before */
+	CHECK_STR(ranked_not_local(LOCAL_RANKED), "mm (Slippi's)");
+	CHECK_STR(ranked_not_local(LOCAL_WS LOCAL_RANKED "log_host=203.0.113.9:51450\n"), "log_host");
+	/* the services' address: given, and on this network (never a name's lookup) */
+	CHECK_STR(ranked_not_local(LOCAL_WS "ranked_api_url=https://internal.slippwii.test:8700/graphql\n"
+			"ranked_users_url=https://users.slippwii.test:8700/user\n"), "test_api_addr");
+	CHECK_STR(ranked_not_local(LOCAL_WS LOCAL_RANKED "test_api_addr=8.8.8.8\n"), "test_api_addr");
+	/* https, and not Slippi's (by name, in any case) */
+	CHECK_STR(ranked_not_local(LOCAL_WS LOCAL_RANKED "ranked_api_url=http://internal.slippwii.test/graphql\n"),
+		"ranked_api_url");
+	CHECK_STR(ranked_not_local(LOCAL_WS LOCAL_RANKED "ranked_api_url=https://internal.slippi.gg/graphql\n"),
+		"ranked_api_url");
+	CHECK_STR(ranked_not_local(LOCAL_WS LOCAL_RANKED "ranked_users_url=https://USERS.SLIPPI.GG/user\n"),
+		"ranked_users_url");
+	CHECK_STR(ranked_not_local(LOCAL_WS "test_api_addr=192.168.50.7\nranked_api_url=https://a.test/graphql\n"),
+		"ranked_users_url");
+	/* a root to check the services by (here the matchmaking test runs without TLS) */
+	CHECK_STR(ranked_not_local("mm_url=ws://192.168.50.7:8080/v1/queue\ntest_mm_addr=192.168.50.7\nstun_hosts=\n"
+			LOCAL_RANKED), "test_tls_root");
 }
 
 /* ---- so_pads ------------------------------------------------------------- */
@@ -533,65 +780,6 @@ static void test_peer_games(void)
 
 /* ---- so_mm messages ------------------------------------------------------ */
 
-static void test_mm_ticket(void)
-{
-	SoConfig c;
-	SoUser u;
-	SoSearch s;
-	char out[1024], err[128];
-	/* "TEST#123" as the game sends it: full-width Shift-JIS. */
-	static const u8 code[] = { 0x82, 0x73, 0x82, 0x64, 0x82, 0x72, 0x82, 0x73,
-		0x81, 0x94, 0x82, 0x50, 0x82, 0x51, 0x82, 0x52 };
-	so_config_defaults(&c);
-	memset(&u, 0, sizeof(u));
-	strcpy(u.uid, "UID1");
-	strcpy(u.play_key, "KEY1");
-	strcpy(u.connect_code, "ABCD#0");
-	strcpy(u.display_name, "Ab\"cd");
-	memset(&s, 0, sizeof(s));
-	s.mode = SO_MODE_DIRECT;
-	memcpy(s.connect_code, code, sizeof(code));
-	s.connect_code_len = sizeof(code);
-	CHECK(so_mm_build_ticket(out, sizeof(out), &c, &u, &s, "10.0.0.47:41234") > 0);
-	CHECK_STR(out,
-		"{\"appVersion\":\"" SO_APP_VERSION_DEFAULT "\",\"ipAddressLan\":\"10.0.0.47:41234\","
-		"\"search\":{\"connectCode\":[130,115,130,100,130,114,130,115,129,148,130,80,130,81,130,82],\"mode\":2},"
-		"\"type\":\"create-ticket\","
-		"\"user\":{\"connectCode\":\"ABCD#0\",\"displayName\":\"Ab\\\"cd\",\"playKey\":\"KEY1\",\"uid\":\"UID1\"}}");
-	CHECK_INT(so_mm_build_ticket(out, 64, &c, &u, &s, "x"), -1);
-
-	{
-		static const char ok[] = "{\"type\":\"create-ticket-resp\"}";
-		static const char refused[] = "{\"type\":\"create-ticket-resp\",\"error\":\"Nope\"}";
-		static const char other[] = "{\"type\":\"other\"}";
-		static const char outdated[] = "{\"type\":\"create-ticket-resp\",\"error\":\"Please update\","
-			"\"latestVersion\":\"3.6.5\"}";
-		char latest[24];
-		CHECK_INT(so_mm_parse_ticket_reply(ok, strlen(ok), err, sizeof(err), latest, sizeof(latest)), 0);
-		CHECK_STR(latest, "");
-		CHECK(so_mm_parse_ticket_reply(refused, strlen(refused), err, sizeof(err), latest, sizeof(latest)) < 0);
-		CHECK_STR(err, "Nope");
-		CHECK_STR(latest, "");
-		/* a version the server no longer takes: its error, and the version it names */
-		CHECK(so_mm_parse_ticket_reply(outdated, strlen(outdated), err, sizeof(err), latest, sizeof(latest)) < 0);
-		CHECK_STR(err, "Please update");
-		CHECK_STR(latest, "3.6.5");
-		CHECK(so_mm_parse_ticket_reply(other, strlen(other), err, sizeof(err), latest, sizeof(latest)) < 0);
-		CHECK_STR(latest, "");
-	}
-	CHECK_STR(err, "Invalid response when joining mm queue");
-
-	/* The client's name (off unless Slippi's team asks for one): a key of its own, in the
-	 * place nlohmann::json's sorted keys give it, or after the version */
-	c.client_name_mode = 1;
-	CHECK(so_mm_build_ticket(out, sizeof(out), &c, &u, &s, "10.0.0.47:41234") > 0);
-	CHECK(strstr(out, "{\"appVersion\":\"" SO_APP_VERSION_DEFAULT "\",\"client\":\"SlippWii/" SLIPPWII_VERSION "\",\"ipAddressLan\":") == out);
-	c.client_name_mode = 2;
-	CHECK(so_mm_build_ticket(out, sizeof(out), &c, &u, &s, "10.0.0.47:41234") > 0);
-	CHECK(strstr(out, "{\"appVersion\":\"" SO_APP_VERSION_DEFAULT "+slippwii." SLIPPWII_VERSION "\",\"ipAddressLan\":") == out);
-	CHECK(!strstr(out, "\"client\""));
-}
-
 /* Slippi's version: what a build reports, and when it is behind. */
 static void test_versions(void)
 {
@@ -650,11 +838,11 @@ static void test_versions(void)
 static void test_mm_match(void)
 {
 	static SoMatchResult r;
-	char err[128], latest[24];
+	char err[128];
 	/* We are port 2; port 1 shares our external IP, so its LAN address is
 	 * used. */
 	static const char same_lan[] =
-		"{\"type\":\"get-ticket-resp\",\"matchId\":\"mode.direct-abc\",\"isHost\":false,"
+		"{\"type\":\"match\",\"matchId\":\"mode.direct-abc\",\"isHost\":false,"
 		"\"players\":["
 		"{\"port\":1,\"uid\":\"U1\",\"displayName\":\"Abcd\",\"connectCode\":\"ABCD#0\","
 		"\"ipAddress\":\"203.0.113.5:50001\",\"ipAddressLan\":\"10.0.0.29:41001\",\"isLocalPlayer\":false,"
@@ -664,16 +852,15 @@ static void test_mm_match(void)
 		"\"chatMessages\":[\"too few\"]}],"
 		"\"stages\":[31,32],\"items\":0}";
 	static const char other_wan[] =
-		"{\"type\":\"get-ticket-resp\",\"isHost\":true,\"players\":["
+		"{\"type\":\"match\",\"isHost\":true,\"players\":["
 		"{\"port\":1,\"ipAddress\":\"198.51.100.7:50001\",\"isLocalPlayer\":true},"
 		"{\"port\":2,\"ipAddress\":\"203.0.113.9:50009\",\"ipAddressLan\":\"10.0.0.2:41000\"}]}";
-	static const char outdated[] =
-		"{\"type\":\"get-ticket-resp\",\"error\":\"Please update\",\"latestVersion\":\"3.7.0\"}";
+	static const char refused[] = "{\"type\":\"match\",\"error\":\"Please update\"}";
 	static const char no_local[] =
-		"{\"type\":\"get-ticket-resp\",\"players\":[{\"port\":1,\"ipAddress\":\"1.2.3.4:5\"},"
+		"{\"type\":\"match\",\"players\":[{\"port\":1,\"ipAddress\":\"1.2.3.4:5\"},"
 		"{\"port\":2,\"ipAddress\":\"1.2.3.4:6\"}]}";
 
-	CHECK_INT(so_mm_parse_match(same_lan, sizeof(same_lan) - 1, &r, err, sizeof(err), latest, sizeof(latest)), 0);
+	CHECK_INT(so_mm_parse_match_ws(same_lan, sizeof(same_lan) - 1, &r, err, sizeof(err)), 0);
 	CHECK_STR(r.match_id, "mode.direct-abc");
 	CHECK_INT(r.player_count, 2);
 	CHECK_INT(r.local_player_index, 1);
@@ -687,7 +874,7 @@ static void test_mm_match(void)
 	CHECK_INT(r.stage_count, 2);
 	CHECK_INT(r.stages[1], 32);
 
-	CHECK_INT(so_mm_parse_match(other_wan, sizeof(other_wan) - 1, &r, err, sizeof(err), latest, sizeof(latest)), 0);
+	CHECK_INT(so_mm_parse_match_ws(other_wan, sizeof(other_wan) - 1, &r, err, sizeof(err)), 0);
 	CHECK_INT(r.is_host, 1);
 	CHECK_INT(r.local_player_index, 0);
 	CHECK_INT(r.players[1].addr, 0xCB007109);	/* external */
@@ -695,13 +882,12 @@ static void test_mm_match(void)
 	CHECK_INT(r.stage_count, 6);	/* defaults, with FoD for singles */
 	CHECK_INT(r.stages[5], 0x2);
 
-	CHECK(so_mm_parse_match(outdated, sizeof(outdated) - 1, &r, err, sizeof(err), latest, sizeof(latest)) < 0);
+	CHECK(so_mm_parse_match_ws(refused, sizeof(refused) - 1, &r, err, sizeof(err)) < 0);
 	CHECK_STR(err, "Please update");
-	CHECK_STR(latest, "3.7.0");
-	CHECK(so_mm_parse_match(no_local, sizeof(no_local) - 1, &r, err, sizeof(err), latest, sizeof(latest)) < 0);
+	CHECK(so_mm_parse_match_ws(no_local, sizeof(no_local) - 1, &r, err, sizeof(err)) < 0);
 	{
-		static const char no_players[] = "{\"type\":\"get-ticket-resp\"}";
-		CHECK(so_mm_parse_match(no_players, strlen(no_players), &r, err, sizeof(err), latest, sizeof(latest)) < 0);
+		static const char no_players[] = "{\"type\":\"match\"}";
+		CHECK(so_mm_parse_match_ws(no_players, strlen(no_players), &r, err, sizeof(err)) < 0);
 		CHECK_STR(err, "Invalid response when getting mm status");
 	}
 }
@@ -790,6 +976,313 @@ static u32 load_file(const char *path, u8 *buf, u32 size)
 	return n;
 }
 
+/* SO_GCT_CANVAS_FIX (so_files.h): its C2 run on a small PowerPC model, inside
+ * HSD_SisLib_803A5ACC's search of the text canvases as Melee 1.02 has it
+ * (0x803A5B20-0x803A5B5C), against what a console does without it (a fault at
+ * NULL + 10) and what Dolphin does (an unmapped read is 0). */
+enum { CF_FAULT = -2, CF_NULL = -1 };	/* the search's outcome; else the entry's index (4: the zeros) */
+static u8 cf_ram[5][16];	/* canvases 0-3 (x0 the next, xA the font), 4 the code's zeros */
+static u32 cf_addr(int i) { return 0x80400000u + (u32)i * 16; }
+static int cf_index(u32 a) { return a >= 0x80400000u && a < 0x80400050u ? (int)((a - 0x80400000u) / 16) : -1; }
+static int cf_lhz(u32 a, int dolphin, u32 *v)
+{
+	int i = cf_index(a & ~15u);
+	if (i >= 0) {
+		*v = (u32)cf_ram[i][a & 15] << 8 | cf_ram[i][(a & 15) + 1];
+		return 1;
+	}
+	*v = 0;
+	return dolphin;	/* a console faults below 0x80000000 */
+}
+/* The C2's body, by word, from its first; 0 when it reaches its branch back, else CF_FAULT */
+static int cf_run_c2(u32 *r0, u32 *r28, s32 r4, s32 r31, const u8 *code, u32 base)
+{
+	u32 pc = 0, lr = 0;
+	int lt = 0, gt = 0, eq = 0, steps;
+	for (steps = 0; steps < 32; steps++) {
+		u32 w = so_get_u32(code + pc), op = w >> 26;
+		s32 simm = (s16)(w & 0xFFFF);
+		u32 ra = (w >> 16) & 31;
+		if (pc == 60)
+			return 0;	/* the branch back */
+		if (op == 10 || op == 11) {	/* cmplwi / cmpwi crf0 */
+			s32 v = ra == 28 ? (s32)*r28 : ra == 31 ? r31 : ra == 4 ? r4 : 0x7FFFFFFF;
+			if (op == 10) {
+				lt = (u32)v < (u32)(w & 0xFFFF); gt = (u32)v > (u32)(w & 0xFFFF);
+			} else {
+				lt = v < simm; gt = v > simm;
+			}
+			eq = !lt && !gt;
+			pc += 4;
+		} else if (op == 16) {	/* bne (bc 4, 2) */
+			CHECK((w & 0x03FF0003) == 0x00820000);
+			pc = eq ? pc + 4 : pc + (u32)(s32)(s16)(w & 0xFFFC);
+		} else if (op == 14 && ra == 0) {	/* li */
+			if (((w >> 21) & 31) == 0) *r0 = (u32)simm;
+			pc += 4;
+		} else if (op == 18) {	/* b / bl */
+			s32 d = (s32)((w & 0x03FFFFFC) << 6) >> 6;
+			if (w & 1) lr = base + pc + 4;
+			pc += (u32)d;
+		} else if (w == 0x7F8802A6) {	/* mflr r28 */
+			*r28 = lr;
+			pc += 4;
+		} else if (op == 40) {	/* lhz r0, d(r28) */
+			if (!cf_lhz(*r28 + (u32)simm, 0, r0))
+				return CF_FAULT;
+			pc += 4;
+		} else {
+			CHECK(!"an instruction the model does not know");
+			return CF_FAULT;
+		}
+	}
+	return CF_FAULT;
+}
+/* The search: list head, font r31, canvas index r4 (>= 0). how: 0 a console, 1 Dolphin, 2 a console with the fix */
+static int cf_search(u32 head, s32 font, s32 r4, int how)
+{
+	u32 r28 = head, r0 = 0;
+	int guard;
+	const u8 *c2 = so_gct_canvas_fix + 8;
+	/* the zeros at the code's own address: put the C2 body at entry 4's place, less its 0x20 */
+	for (guard = 0; guard < 16; guard++) {
+		if (how == 2) {
+			if (cf_run_c2(&r0, &r28, r4, font, c2, cf_addr(4) - 0x20) == CF_FAULT)
+				return CF_FAULT;
+		} else if (!cf_lhz(r28 + 10, how == 1, &r0)) {
+			return CF_FAULT;
+		}
+		if ((s32)r0 == font && --r4 < 0)	/* 0x803A5B28-34 */
+			return r28 == 0 ? 4 : (cf_index(r28) >= 0 ? cf_index(r28) : CF_FAULT);
+		if (r28 == 0)	/* 0x803A5B38: "unknow camera" */
+			return CF_NULL;
+		{
+			u32 next;
+			int i = cf_index(r28);
+			if (i < 0)
+				return CF_FAULT;
+			next = so_get_u32(cf_ram[i]);
+			r28 = next;
+		}
+	}
+	return CF_FAULT;	/* no end */
+}
+
+/* SO_GS_FIX_* (so_files.h): GameSetup.dat's CompleteGamePrep loop, the file's and the fix's, run on a small
+ * PowerPC model. Memory: the scene data at GS_DATA (its five strike selectors' pointers at +0x6C), each
+ * selector's icon at +0x20, each icon's material at +0x14; r24 points at a word holding GS_DATA; the call
+ * (0x80bf4084 in the crash's load, the block at 0x80bf4154) stands for CSIcon_ConvertMatToStage. A read
+ * below 0x80000000 faults on a console and reads 0 on Dolphin. */
+#define GS_BASE 0x80bf4154u
+#define GS_CALL 0x80bf4084u
+#define GS_DATA 0x81000000u
+enum { GS_FAULT = -1, GS_OK = 0 };
+static u32 gs_sel[5], gs_mat[5];
+static int gs_load(u32 a, int dolphin, u32 *v)
+{
+	int i;
+	if (a == 0x81100000u) { *v = GS_DATA; return 1; }	/* r24's word */
+	for (i = 0; i < 5; i++) {
+		if (a == GS_DATA + 0x6C + 4u * (u32)i) { *v = gs_sel[i]; return 1; }
+		if (gs_sel[i] && a == gs_sel[i] + 0x20) { *v = 0x81200000u + 0x100u * (u32)i; return 1; }
+		if (a == 0x81200000u + 0x100u * (u32)i + 0x14) { *v = gs_mat[i]; return 1; }
+	}
+	*v = 0;
+	return dolphin || a >= 0x80000000u;
+}
+/* The 18 words from `code`; stages[] out (what each call returned: material * 3 + 1). */
+static int gs_run(const u8 *code, int dolphin, u32 stages[5])
+{
+	u32 r[32], pc = GS_BASE, mem[8];
+	int lt = 0, gt = 0, eq = 0, steps;
+	memset(r, 0, sizeof(r));
+	memset(mem, 0xAA, sizeof(mem));	/* (the stack's old bytes) */
+	r[1] = 0x80500000u; r[24] = 0x81100000u; r[25] = r[1] + 4; r[3] = 0x1234;
+	for (steps = 0; steps < 200; steps++) {
+		u32 w, op, rd, ra, rb;
+		s32 simm;
+		if (pc == GS_BASE + 72) {
+			int i;
+			for (i = 0; i < 5; i++)
+				stages[i] = mem[2 + i];
+			CHECK(r[30] == 0x1234 && r[31] == 5);
+			return GS_OK;
+		}
+		w = so_get_u32(code + (pc - GS_BASE));
+		op = w >> 26; rd = (w >> 21) & 31; ra = (w >> 16) & 31; rb = (w >> 11) & 31;
+		simm = (s16)(w & 0xFFFF);
+		pc += 4;
+		if (w == 0x60000000) {
+		} else if (op == 31 && ((w >> 1) & 1023) == 444) {	/* mr (or) */
+			r[ra] = r[rd] | r[rb];
+		} else if (op == 31 && ((w >> 1) & 511) == 266) {	/* add */
+			r[rd] = r[ra] + r[rb];
+		} else if (op == 21 && (w & 0xFFFF) == 0x103A) {	/* slwi rA, rS, 2 */
+			r[ra] = r[rd] << 2;
+		} else if (op == 14) {	/* addi / li */
+			r[rd] = (ra ? r[ra] : 0) + (u32)simm;
+		} else if (op == 32) {	/* lwz */
+			if (!gs_load(r[ra] + (u32)simm, dolphin, &r[rd]))
+				return GS_FAULT;
+		} else if (op == 36 || op == 37) {	/* stw / stwu, to the stack */
+			u32 a = r[ra] + (u32)simm;
+			CHECK(a >= r[1] && a < r[1] + 32);
+			mem[(a - r[1]) / 4] = r[rd];
+			if (op == 37) r[ra] = a;
+		} else if (op == 11) {	/* cmpwi crf0 */
+			lt = (s32)r[ra] < simm; gt = (s32)r[ra] > simm; eq = !lt && !gt;
+		} else if (op == 16) {	/* beq (bc 12, 2) / bne (bc 4, 2) */
+			int bo = (int)rd, taken = bo == 12 ? eq : !eq;
+			CHECK(ra == 2 && (bo == 12 || bo == 4));
+			if (taken) pc = pc - 4 + (u32)(s32)(s16)(w & 0xFFFC);
+		} else if (op == 18 && (w & 3) == 1) {	/* bl: the call, by its target */
+			s32 d = (s32)((w & 0x03FFFFFC) << 6) >> 6;
+			CHECK(pc - 4 + (u32)d == GS_CALL);
+			r[3] = r[3] * 3 + 1;
+		} else {
+			CHECK(!"an instruction the model does not know");
+			return GS_FAULT;
+		}
+	}
+	return GS_FAULT;
+}
+
+static void test_gamesetup_fix(void)
+{
+	static u8 file[SO_GS_FIX_AT + SO_GS_FIX_SIZE + 16];
+	u32 a[5], b[5], c[5];
+	int i;
+	/* game 1: the five strike selectors there: the fix reads them as the file does */
+	for (i = 0; i < 5; i++) {
+		gs_sel[i] = 0x81300000u + 0x40u * (u32)i;
+		gs_mat[i] = 7u + (u32)i;
+	}
+	CHECK_INT(gs_run(so_gs_fix_old, 0, a), GS_OK);
+	CHECK_INT(gs_run(so_gs_fix_new, 0, b), GS_OK);
+	CHECK(!memcmp(a, b, sizeof(a)) && a[0] == 22 && a[4] == 34);
+	/* game 2 on: none made. A console faults (J1213-031); Dolphin reads 0s; the fix as Dolphin */
+	memset(gs_sel, 0, sizeof(gs_sel));
+	CHECK_INT(gs_run(so_gs_fix_old, 0, a), GS_FAULT);
+	CHECK_INT(gs_run(so_gs_fix_old, 1, b), GS_OK);
+	CHECK_INT(gs_run(so_gs_fix_new, 0, c), GS_OK);
+	CHECK(!memcmp(b, c, sizeof(b)) && c[0] == 1 && c[4] == 1);
+	/* applied to GameSetup.dat's bytes only, and only when they are the original's */
+	memset(file, 0x5A, sizeof(file));
+	memcpy(file + SO_GS_FIX_AT, so_gs_fix_old, SO_GS_FIX_SIZE);
+	CHECK_INT(so_files_fix_loaded("SlippiCSS_gui.dat", file, sizeof(file)), 0);
+	CHECK_INT(so_files_fix_loaded("GameSetup_gui.dat", file, sizeof(file)), -1);	/* (not its length) */
+	CHECK(!memcmp(file + SO_GS_FIX_AT, so_gs_fix_old, SO_GS_FIX_SIZE));
+	CHECK_INT(so_files_fix_loaded("GameSetup.dat", file, SO_GS_FIX_AT + SO_GS_FIX_SIZE - 1), -1);
+	CHECK_INT(so_files_fix_loaded("GameSetup.dat", file, sizeof(file)), 1);
+	CHECK(!memcmp(file + SO_GS_FIX_AT, so_gs_fix_new, SO_GS_FIX_SIZE));
+	CHECK(file[SO_GS_FIX_AT - 1] == 0x5A && file[SO_GS_FIX_AT + SO_GS_FIX_SIZE] == 0x5A);
+	CHECK_INT(so_files_fix_loaded("GameSetup.dat", file, sizeof(file)), -1);	/* (fixed already) */
+	{
+		/* Slippi 3.7.0's own file, when a test points at it: its bytes at 0x66B4 are the original's */
+		const char *path = getenv("SO_TEST_GAMESETUP");
+		static u8 gs[0x8000];
+		u32 n = path ? load_file(path, gs, sizeof(gs)) : 0;
+		if (n) {
+			CHECK_INT(n, 29359);
+			CHECK_INT(so_files_fix_loaded("GameSetup.dat", gs, n), 1);
+		}
+	}	{
+		/* GameSetup_gui.dat's five mirrored textures on heights not a power of two: clamped, their t made 1 - t as
+		 * HSD's matrix and the mirror made it (scale.y -1, translate.y 1), nothing else */
+		static const u32 tobj[5] = {0xb3ad8, 0xb3f90, 0xb6bbc, 0xb6f5c, 0xb78f0};
+		static const u32 desc[5] = {0xb3b34, 0xb72f0, 0xb6c18, 0xb6fb8, 0xb7a8c};
+		static u8 gui[SO_GUI_WRAP_SIZE], before[SO_GUI_WRAP_SIZE];
+		const char *path = getenv("SO_TEST_GAMESETUP_GUI");
+		int i;
+		memset(gui, 0x5A, sizeof(gui));
+		for (i = 0; i < 5; i++) {
+			memset(gui + 0x20 + tobj[i] + 0x20, 0, 28);
+			so_put_u32(gui + 0x20 + tobj[i] + 0x20, 0x3F800000);	/* scale.y, scale.z 1; translate 0 */
+			so_put_u32(gui + 0x20 + tobj[i] + 0x24, 0x3F800000);
+			so_put_u32(gui + 0x20 + tobj[i] + 0x38, 2);
+			so_put_u32(gui + 0x20 + tobj[i] + 0x4C, desc[i]);
+		}
+		memcpy(before, gui, sizeof(gui));
+		CHECK_INT(so_files_fix_loaded("GameSetup_gui.dat", gui, sizeof(gui) - 1), -1);
+		so_put_u32(gui + 0x20 + tobj[4] + 0x4C, desc[4] + 4);	/* one image not the one expected: none fixed */
+		CHECK_INT(so_files_fix_loaded("GameSetup_gui.dat", gui, sizeof(gui)), -1);
+		so_put_u32(gui + 0x20 + tobj[4] + 0x4C, desc[4]);
+		so_put_u32(gui + 0x20 + tobj[2] + 0x38, 1);	/* one wrap_t not GX_MIRROR: none fixed */
+		CHECK_INT(so_files_fix_loaded("GameSetup_gui.dat", gui, sizeof(gui)), -1);
+		so_put_u32(gui + 0x20 + tobj[2] + 0x38, 2);
+		so_put_u32(gui + 0x20 + tobj[3] + 0x2C, 0x3F000000);	/* one translate.y not 0: none fixed */
+		CHECK_INT(so_files_fix_loaded("GameSetup_gui.dat", gui, sizeof(gui)), -1);
+		so_put_u32(gui + 0x20 + tobj[3] + 0x2C, 0);
+		CHECK(!memcmp(gui, before, sizeof(gui)));
+		CHECK_INT(so_files_fix_loaded("GameSetup_gui.dat", gui, sizeof(gui)), 1);
+		for (i = 0; i < 5; i++) {
+			u8 *t = gui + 0x20 + tobj[i];
+			CHECK(so_get_u32(t + 0x20) == 0xBF800000 && so_get_u32(t + 0x2C) == 0x3F800000 && so_get_u32(t + 0x38) == 0);
+			CHECK(so_get_u32(t + 0x24) == 0x3F800000 && so_get_u32(t + 0x28) == 0 && so_get_u32(t + 0x30) == 0 &&
+				so_get_u32(t + 0x34) == 0);
+			so_put_u32(t + 0x20, 0x3F800000);
+			so_put_u32(t + 0x2C, 0);
+			so_put_u32(t + 0x38, 2);
+		}
+		CHECK(!memcmp(gui, before, sizeof(gui)));	/* those words only */
+		/* Slippi 3.7.0's file linked from the disc, when a test points at it */
+		if (path) {	/* (named, it must load: a silent skip would pass untested) */
+			CHECK_INT(load_file(path, gui, sizeof(gui)), SO_GUI_WRAP_SIZE);
+			CHECK_INT(so_files_fix_loaded("GameSetup_gui.dat", gui, sizeof(gui)), 1);
+		}
+	}
+}
+
+static void test_canvas_fix(void)
+{
+	const u8 *f = so_gct_canvas_fix;
+	int how;
+	/* the code: one C2 of 8 lines at 0x803A5B24, the replaced instruction kept, its last word the branch back */
+	CHECK(so_get_u32(f) == 0xC23A5B24 && so_get_u32(f + 4) == 8 && SO_GCT_CANVAS_FIX_SIZE == 8 + 8 * 8);
+	CHECK(so_get_u32(f + 8 + 0x38) == 0xA01C000A && so_get_u32(f + 8 + 0x3C) == 0);
+	CHECK(so_get_u32(f + 8 + 0x20) == 0 && so_get_u32(f + 8 + 0x24) == 0 && so_get_u32(f + 8 + 0x28) == 0 &&
+		so_get_u32(f + 8 + 0x2C) == 0);
+	memset(cf_ram, 0, sizeof(cf_ram));
+	/* GameSetup's case: no canvas at all, Text_CreateText(0, 0) */
+	CHECK(cf_search(0, 0, 0, 0) == CF_FAULT);	/* a console: the crash of J1213-029 */
+	CHECK(cf_search(0, 0, 0, 1) == 4);	/* Dolphin: a canvas of zeros */
+	CHECK(cf_search(0, 0, 0, 2) == 4);	/* the fix: the code's zeros, as Dolphin */
+	/* no canvas, another font or a later canvas: NULL ("unknow camera"), as Dolphin */
+	for (how = 1; how <= 2; how++) {
+		CHECK(cf_search(0, 2, 0, how) == CF_NULL);
+		CHECK(cf_search(0, 0, 1, how) == CF_NULL);
+	}
+	/* canvases there (fonts 1, 0, 2): searched as before, the fix or not */
+	so_put_u32(cf_ram[0], cf_addr(1)); cf_ram[0][11] = 1;
+	so_put_u32(cf_ram[1], cf_addr(2)); cf_ram[1][11] = 0;
+	so_put_u32(cf_ram[2], 0);          cf_ram[2][11] = 2;
+	for (how = 0; how <= 2; how++) {
+		CHECK(cf_search(cf_addr(0), 0, 0, how) == 1);
+		CHECK(cf_search(cf_addr(0), 2, 0, how) == 2);
+		CHECK(cf_search(cf_addr(0), 1, 0, how) == 0);
+	}
+	/* past the last canvas of a font: Dolphin and the fix agree, a console without it faults */
+	CHECK(cf_search(cf_addr(0), 2, 1, 0) == CF_FAULT);
+	CHECK(cf_search(cf_addr(0), 2, 1, 1) == CF_NULL && cf_search(cf_addr(0), 2, 1, 2) == CF_NULL);
+	CHECK(cf_search(cf_addr(0), 0, 1, 1) == 4 && cf_search(cf_addr(0), 0, 1, 2) == 4);
+	CHECK(cf_search(cf_addr(0), 3, 0, 1) == CF_NULL && cf_search(cf_addr(0), 3, 0, 2) == CF_NULL);
+	{
+		/* appended and linked like any code: its branch goes back to 0x803A5B28 */
+		u8 g[8 + SO_GCT_CANVAS_FIX_SIZE + 8];
+		u32 len, insn, site;
+		s32 disp;
+		static const u8 empty[16] = { 0x00, 0xD0, 0xC0, 0xDE, 0x00, 0xD0, 0xC0, 0xDE, 0xF0 };
+		memcpy(g, empty, 16);
+		len = so_gct_append(g, 16, sizeof(g), so_gct_canvas_fix, SO_GCT_CANVAS_FIX_SIZE);
+		CHECK(len == sizeof(g));
+		CHECK(so_gct_link(g, len, 0x80400000) == 1);
+		insn = so_get_u32(g + 8 + 8 + 0x3C);
+		site = 0x80400000 + 8 + 8 + 0x3C;
+		disp = (s32)((insn & 0x03FFFFFC) << 6) >> 6;
+		CHECK((insn & 0xFC000003) == 0x48000000 && site + (u32)disp == 0x803A5B28);
+	}
+}
+
 static void test_gct(void)
 {
 	static const u8 gct[] = {
@@ -858,6 +1351,9 @@ static void test_gct(void)
 		CHECK(so_gct_fix_capture_check(c, sizeof(c)) == 0);
 		CHECK(memcmp(c + 36, check + 36, 4) == 0);
 	}
+
+	test_canvas_fix();
+	test_gamesetup_fix();
 
 	{
 		const char *old_path = getenv("SO_TEST_GCT_OLD"), *new_path = getenv("SO_TEST_GCT_NEW");
@@ -1166,6 +1662,7 @@ static void test_logfile(void)
 
 int main(void)
 {
+	setvbuf(stdout, NULL, _IONBF, 0);	/* (a crash still shows the test it was in) */
 	RUN(test_snprintf);
 	RUN(test_parse);
 	RUN(test_byte_order);
@@ -1176,13 +1673,16 @@ int main(void)
 	RUN(test_alloc_integrity);
 	RUN(test_config);
 	RUN(test_user);
+	RUN(test_local_only);
+	RUN(test_ranked_local);
+	RUN(test_ranked_gate);
+	RUN(test_start_watch);
 	RUN(test_local_pads);
 	RUN(test_remote_pads);
 	RUN(test_ack_timers);
 	RUN(test_time_sync);
 	RUN(test_direct_mode);
 	RUN(test_peer_games);
-	RUN(test_mm_ticket);
 	RUN(test_versions);
 	RUN(test_mm_match);
 	RUN(test_text);
@@ -1193,6 +1693,16 @@ int main(void)
 	RUN(test_suggest);
 	RUN(test_suggest_send);
 	RUN(test_next);
+	test_ranked();
+	RUN(test_disc);
+	test_np_ranked();
+	test_report();
+	test_ranked_job();
+	test_http();
+	test_rank();
+	test_replay();
+	test_exi_ranked();
+	test_iso_cache();
 	printf("%d checks, %d failures\n", test_checks, test_failures);
 	return test_failures ? 1 : 0;
 }

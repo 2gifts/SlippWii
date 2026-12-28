@@ -26,10 +26,19 @@ enum {
 typedef struct {
 	const char *start;	/* first character of the value */
 	const char *end;	/* one past its last character */
+	/* Nonzero: read as Slippi Dolphin's nlohmann would: a key written twice
+	 * is read at its last, not its first, and a string holding \u0000 is
+	 * refused rather than cut at it. A document's own, set by its parser's
+	 * caller after so_json_parse (which clears it); every value taken from
+	 * it (so_json_get, so_json_at) carries it, so one document's reading
+	 * never changes another's, whatever thread parses it. A SoJson built by
+	 * hand sets it itself before so_json_get, so_json_at or so_json_string
+	 * reads it. */
+	u8 dolphin;
 } SoJson;
 
 /* Parses a whole document; returns 0 when `text` holds exactly one valid
- * value (surrounding whitespace allowed). */
+ * value (surrounding whitespace allowed). Read leniently (dolphin 0). */
 int so_json_parse(SoJson *doc, const char *text, u32 len);
 
 int so_json_type(const SoJson *v);
@@ -46,6 +55,13 @@ int so_json_at(const SoJson *array, int index, SoJson *out);
 int so_json_string(const SoJson *v, char *out, int size);
 int so_json_long(const SoJson *v, long *out);
 int so_json_bool(const SoJson *v, int *out);
+/* A number as Slippi Dolphin's nlohmann value<float> holds it (strtod, then
+ * to float), as its bits; 0 for anything else. In doubles (soft-float: the
+ * kernel already links libgcc's): exact up to 15 significant digits and a
+ * power of ten up to 10^22; longer, the double may be an ulp off, which
+ * moves the float only on a rounding boundary (none in 300,000 random
+ * 17-digit ratings, tests/test_next.c). */
+u32 so_json_f32(const SoJson *v);
 
 /* Convenience lookups with a default for missing or mistyped members, the
  * way Dolphin's json.value(key, default) behaves. */

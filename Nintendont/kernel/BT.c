@@ -574,7 +574,7 @@ static s32 BTHandleData(void *arg,void *buffer,u16 len)
 	return ERR_OK;
 }
 
-static s32 BTHandleConnect(void *arg,struct bte_pcb *pcb,u8 err)
+KERNEL_COLD static s32 BTHandleConnect(void *arg,struct bte_pcb *pcb,u8 err)
 {
 	sync_before_read(arg, sizeof(struct BTPadStat));
 	struct BTPadStat *stat = (struct BTPadStat*)arg;
@@ -620,7 +620,7 @@ static s32 BTHandleConnect(void *arg,struct bte_pcb *pcb,u8 err)
 	return ERR_OK;
 }
 
-static s32 BTHandleDisconnect(void *arg,struct bte_pcb *pcb,u8 err)
+KERNEL_COLD static s32 BTHandleDisconnect(void *arg,struct bte_pcb *pcb,u8 err)
 {
 	//dbgprintf("Controller disconnected\n");
 	if(BTChannelsUsed) BTChannelsUsed--;
@@ -665,7 +665,7 @@ static int RegisterBTPad(struct BTPadStat *stat, struct bd_addr *_bdaddr)
 	return ERR_OK;
 }
 
-static s32 BTCompleteCB(s32 result,void *usrdata)
+KERNEL_COLD static s32 BTCompleteCB(s32 result,void *usrdata)
 {
 	u32 i;
 	struct bd_addr bdaddr;

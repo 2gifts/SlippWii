@@ -20,6 +20,7 @@
  * explained on screen, with the choice to start Melee without online play.
  */
 #include <gccore.h>
+#include <ogc/lwp_watchdog.h>
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -36,8 +37,11 @@
 #include "vcdiff.h"
 #include "hsd_links.h"
 #include "slippwii.h"
+#include "ranked_legacy.h"
 #include "slippwii_edits.h"
 #include "accounts.h"
+#include "disc_check.h"
+#include "../../common/include/DiscHandoff.h"
 
 extern FATFS *devices[2];
 extern u32 Shutdown;	/* menu.c */
@@ -552,7 +556,8 @@ static void link_unload(void *ctx, u8 *data)
 	free(data);
 }
 
-static void prepare_files(unsigned int CurDICMD, u32 ISOShift)
+/* 1 when every file is ready for this release's manifest (made now, or found at its size). */
+static int prepare_files(unsigned int CurDICMD, u32 ISOShift)
 {
 	char path[128];
 	u32 manifest_size, i;
@@ -567,16 +572,16 @@ static void prepare_files(unsigned int CurDICMD, u32 ISOShift)
 	files_path(path, sizeof(path), src_dev, "patches/manifest.txt");
 	manifest = (char *)load(path, &manifest_size);
 	if (!manifest)
-		return;	/* not the release layout (files made on a PC): use them as they are */
+		return 0;	/* not the release layout (files made on a PC): use them as they are */
 	stamp = (u32)vcdiff_crc32(0, (u8 *)manifest, manifest_size);
 	n = parse_manifest(manifest, e, MAX_ENTRIES);
 	free(manifest);
 	if (n <= 0) {
 		files_failed("manifest.txt", "damaged");
-		return;
+		return 0;
 	}
 	if (ready(e, n, stamp))
-		return;
+		return 1;
 
 	make_dirs(dst_dev);
 	for (i = 0; i < (u32)n; i++) {
@@ -595,7 +600,7 @@ static void prepare_files(unsigned int CurDICMD, u32 ISOShift)
 		if (e[i].kind != KIND_COPY && !opened) {
 			if (disc_open(&disc, CurDICMD, ISOShift, id) < 0) {
 				files_failed("the disc", "could not be read");
-				return;
+				return 0;
 			}
 			opened = 1;
 		}
@@ -611,7 +616,7 @@ static void prepare_files(unsigned int CurDICMD, u32 ISOShift)
 			if (!linked) {
 				disc_close(&disc);
 				files_failed(rel, "missing");
-				return;
+				return 0;
 			}
 			out = hsd_resolve(linked, linked_size, &links, &out_size, &error);
 			free(linked);
@@ -626,7 +631,7 @@ static void prepare_files(unsigned int CurDICMD, u32 ISOShift)
 			if (!delta) {
 				disc_close(&disc);
 				files_failed(rel, "missing");
-				return;
+				return 0;
 			}
 			source = disc_file(&disc, name, &source_size);
 			target = source ? vcdiff_target_size(delta, delta_size, &error) : -1;
@@ -661,7 +666,7 @@ static void prepare_files(unsigned int CurDICMD, u32 ISOShift)
 			if (opened)
 				disc_close(&disc);
 			files_failed(name, error);
-			return;
+			return 0;
 		}
 	}
 	if (opened)
@@ -673,6 +678,7 @@ static void prepare_files(unsigned int CurDICMD, u32 ISOShift)
 		save(path, text, strlen(text));
 	}
 	FlushDevices();
+	return 1;
 }
 
 /* ---- SlippWii's own changes to Slippi's menu files ---------------------------------------- */
@@ -711,13 +717,297 @@ static void apply_edits(void)
 		FlushDevices();
 }
 
+/* ---- the disc image's check, as vanilla Slippi's (disc_check.c) ---------------------------- */
+
+/* The record of the check, on the drive of the image it is of (disc_check.c). */
+#define DISC_CHECK_CACHE "disc-check.txt"
+
+/* The identity of the file at dev:path (open as `f`): 0, or -1. */
+static int identity_of(const char *dev, const char *path, FIL *f, DcIdentity *id)
+{
+	char full[300];
+	FILINFO info;
+	FATFS *fs = devices[strcmp(dev, "usb") == 0 ? DEV_USB : DEV_SD];
+	memset(id, 0, sizeof(*id));
+	if (!fs || strlen(dev) >= sizeof(id->dev) || strlen(path) >= sizeof(id->path))
+		return -1;
+	snprintf(full, sizeof(full), "%s:%s", dev, path);
+	if (f_stat_char(full, &info) != FR_OK || (u32)info.fsize != (u32)f_size(f))
+		return -1;
+	strcpy(id->dev, dev);
+	strcpy(id->path, path);
+	id->size = (u32)f_size(f);
+	id->cluster = (u32)f->obj.sclust;
+	id->fdate = info.fdate;
+	id->ftime = info.ftime;
+	id->vol_clusters = (u32)fs->n_fatent;
+	id->vol_csize = (u32)fs->csize;
+	return 0;
+}
+
+int SlippWii_DiscIdentity(const char *full_path, FIL *f, DcIdentity *id)
+{
+	const char *colon = strchr(full_path, ':');
+	char dev[8];
+	if (!colon || colon - full_path >= (int)sizeof(dev)) {
+		memset(id, 0, sizeof(*id));
+		return -1;
+	}
+	memcpy(dev, full_path, colon - full_path);
+	dev[colon - full_path] = '\0';
+	return identity_of(dev, colon + 1, f, id);
+}
+
+void SlippWii_RememberDisc(const char *full_path, const DcIdentity *before, const u8 md5[16], const u8 sha1[20])
+{
+	FIL f;
+	u8 *head;
+	UINT got = 0;
+	DcIdentity now;
+	char path[64], record[DC_CACHE_MAX];
+	int ok, n;
+	if (!(head = memalign(32, DC_HEAD_READ)))
+		return;
+	if (f_open_char(&f, full_path, FA_READ | FA_OPEN_EXISTING) != FR_OK) {
+		free(head);
+		return;
+	}
+	/* Only NTSC Melee 1.02 (any file format: its digests are of the file as stored, as Slippi
+	 * Dolphin's and the Launcher's), and the file measured: not one changed since it was opened. */
+	ok = f_read(&f, head, DC_HEAD_READ, &got) == FR_OK && dc_file_holds_melee_102(head, got) &&
+	     SlippWii_DiscIdentity(full_path, &f, &now) == 0 && memcmp(&now, before, sizeof(now)) == 0;
+	f_close(&f);
+	free(head);
+	if (!ok || (n = dc_cache_format(&now, md5, sha1, record, sizeof(record))) < 0)
+		return;
+	snprintf(path, sizeof(path), "%s:/slippwii", now.dev);
+	f_mkdir_char(path);
+	path_of(path, sizeof(path), now.dev, DISC_CHECK_CACHE);
+	save(path, record, (u32)n);
+	FlushDevices();
+}
+
+/* The digests cached for this file, if they are still this file's: 1, else 0. */
+static int cached_digests(const DcIdentity *id, u8 md5[16], u8 sha1[20])
+{
+	char path[64];
+	u32 size;
+	u8 *text;
+	int res;
+	path_of(path, sizeof(path), id->dev, DISC_CHECK_CACHE);
+	text = load(path, &size);
+	if (!text)
+		return 0;
+	res = dc_cache_lookup((const char *)text, size, id, md5, sha1);
+	free(text);
+	return res == DC_CACHE_MATCH;
+}
+
+/* What the image Melee starts from is: DISC_HANDOFF_NOT_COMPUTED, with the file's identity, for
+ * an image file of NTSC Melee 1.02 in any format (its digests to be looked up or read); else
+ * the kernel's status for it. Reads only the header. `format`: DISC_FORMAT_*.
+ *
+ * As Slippi Dolphin: an image file of any format has the digests of its bytes as stored. With no
+ * file to hash (an extracted game, the drive: no Dolphin equivalent online) it is treated as
+ * Dolphin's failed check, which searches anyway and reports an empty isoHash (DiscHandoff.h). */
+static int image_file(unsigned int CurDICMD, u32 ISOShift, DcIdentity *id, int *format)
+{
+	u8 head[0x20] ALIGNED(32), id8[8];
+	int status = DISC_HANDOFF_NO_FILE;
+	Disc d;
+	*format = DISC_FORMAT_UNKNOWN;
+	if (disc_open(&d, CurDICMD, ISOShift, id8) < 0)
+		return DISC_HANDOFF_UNREADABLE;
+	*format = d.kind == DISC_DRIVE ? DISC_FORMAT_DRIVE : d.kind == DISC_FST ? DISC_FORMAT_FST :
+		  d.kind == DISC_CISO ? DISC_FORMAT_CISO : ISOShift ? DISC_FORMAT_MULTI :
+		  (u32)f_size(&d.f) != DC_FULL_SIZE ? DISC_FORMAT_SHRUNKEN : DISC_FORMAT_FILE;
+	if (*format == DISC_FORMAT_DRIVE || *format == DISC_FORMAT_FST)
+		;	/* no file to hash */
+	else if (disc_read(&d, 0, head, sizeof(head)) < 0)
+		status = DISC_HANDOFF_UNREADABLE;
+	else if (!dc_header_is_melee_102(head, sizeof(head)))
+		status = DISC_HANDOFF_WRONG_GAME;
+	else if (identity_of(dst_dev, ncfg->GamePath, &d.f, id) < 0)
+		status = DISC_HANDOFF_UNREADABLE;
+	else
+		status = DISC_HANDOFF_NOT_COMPUTED;
+	disc_close(&d);
+	return status;
+}
+
+/* Tests (slippwii.h, SlippWiiHashDiscTest): the check below runs unattended (a test Wii's card,
+ * nobody there to press a button). Nothing leaves the loader: J1213-029/-030's exit to the
+ * Homebrew Channel after the hash did not come home on every Wii, and lane 4 was unheard on the
+ * boot after it. */
+int SlippWiiHashDiscTest;
+
+#define SCAN_PIECE (1024 * 1024)
+
+/* The screen for about `frames` refreshes, no button needed. */
+static void screen_show(int frames)
+{
+	int i;
+	for (i = 0; i < frames; i++) {
+		VIDEO_WaitVSync();
+		if (Shutdown)
+			LoaderShutdown();
+		if (i % 30 == 0)
+			screen_draw(NULL, NULL);
+	}
+}
+
+static int read_file(void *ctx, uint8_t *buf, uint32_t want, uint32_t *got)
+{
+	UINT n = 0;
+	FRESULT res = f_read((FIL *)ctx, buf, want, &n);
+	*got = n;
+	return res == FR_OK ? 0 : -1;
+}
+
+/* Reads the whole image file once, on screen, for its MD5 and SHA-1 (`h`), and keeps them:
+ * 1, or 0 when skipped (B) or not read to its end. The pad is read after every piece (as Game
+ * Info's reading does), the screen redrawn four times a second; neither waits for the refresh,
+ * which slows the reading (ShowGameInfo.c, 315 s -> 356 s). */
+static int disc_scan(const DcIdentity *id, DcHash *h)
+{
+	char full[300], bar[31];
+	FIL f;
+	u8 *buf = memalign(32, SCAN_PIECE);
+	u64 start = 0, drawn = 0, now, ms;
+	u32 left, filled;
+	int res = DC_READ_ERROR, skipped = 0;
+	snprintf(full, sizeof(full), "%s:%s", id->dev, id->path);
+	if (buf && f_open_char(&f, full, FA_READ | FA_OPEN_EXISTING) == FR_OK) {
+		dc_hash_begin(h, id->size);
+		start = gettime();
+		while ((res = dc_hash_step(h, read_file, &f, buf, SCAN_PIECE)) == DC_MORE) {
+			if (Shutdown)
+				LoaderShutdown();
+			if (!SlippWiiHashDiscTest) {
+				FPAD_Update();
+				if (FPAD_Cancel(0)) {
+					skipped = 1;
+					break;
+				}
+			}
+			now = gettime();
+			if (drawn && ticks_to_millisecs(diff_ticks(drawn, now)) < 250)
+				continue;
+			drawn = now;
+			ms = ticks_to_millisecs(diff_ticks(start, now));
+			filled = (u32)((u64)h->done * 30 / h->size);
+			memset(bar, '#', filled);
+			memset(bar + filled, '.', 30 - filled);
+			bar[30] = '\0';
+			screen_clear();
+			say(BLACK, "Checking your Melee disc image (one time only)");
+			say(BLACK, "");
+			say(BLACK, "[%s]  %u of %u MiB", bar, (unsigned)(h->done >> 20), (unsigned)(h->size >> 20));
+			if (h->done >= (8u << 20) && ms >= 2000) {
+				left = (u32)(ms * (h->size - h->done) / h->done / 1000);
+				say(BLACK, "About %u:%02u left", (unsigned)(left / 60), (unsigned)(left % 60));
+			} else {
+				say(BLACK, "Estimating the time left...");
+			}
+			if (SlippWiiHashDiscTest) {
+				screen_draw(NULL, NULL);
+				continue;
+			}
+			say(BLACK, "");
+			say(BLACK, "B: skip (Ranked needs this check)");
+			screen_draw(NULL, "Skip");
+		}
+		f_close(&f);
+	}
+	free(buf);
+	if (res == DC_DONE) {
+		SlippWii_RememberDisc(full, id, h->digest, h->sha1);
+		return 1;
+	}
+	if (!skipped) {
+		screen_clear();
+		say(MAROON, "Your disc image could not be read to its end.");
+		say(BLACK, "Ranked needs this check: it runs again next time.");
+		screen_show(180);
+	}
+	return 0;
+}
+
+/* The game's image file checked as vanilla Slippi checks it (disc_check.h): read whole once, at
+ * the first online boot with it (B skips: Ranked then refuses, the other modes play as before),
+ * then the Slippi Launcher's verdict said once (Launcher src/renderer/pages/quick_start/steps/
+ * iso_selection_step/iso_selection_step.messages.ts, its words split for the screen). An image
+ * the Launcher says will not work is said on every boot, from the cache, with the choice the
+ * wrong revision gets. A file whose check is cached is not read again. */
+static void disc_check_first(unsigned int CurDICMD, u32 ISOShift)
+{
+	DcIdentity id;
+	DcHash h;
+	const char *name;
+	int format, verdict;
+	if (image_file(CurDICMD, ISOShift, &id, &format) != DISC_HANDOFF_NOT_COMPUTED)
+		return;
+	if (cached_digests(&id, h.digest, h.sha1)) {
+		if (dc_launcher_verdict(h.sha1, &name) != DC_ISO_INVALID)
+			return;
+	} else {
+		if (!disc_scan(&id, &h))
+			return;
+		verdict = dc_launcher_verdict(h.sha1, &name);
+		screen_clear();
+		if (verdict == DC_ISO_VALID) {
+			say(BLACK, "Slippi recognizes this image: %s", name);
+			screen_show(150);
+			return;
+		}
+		if (verdict == DC_ISO_UNKNOWN) {
+			say(MAROON, "Unknown ISO: your ISO is unsupported. Using it may cause");
+			say(MAROON, "issues and no support will be given.");
+			if (SlippWiiHashDiscTest) {
+				screen_show(150);
+				return;
+			}
+			say(BLACK, "");
+			say(BLACK, "A: continue");
+			screen_ask("Continue", NULL);
+			return;
+		}
+	}
+	screen_clear();
+	say(MAROON, "This image (%s) will not work", name);
+	say(MAROON, "with Slippi Online. Please provide an NTSC 1.02 ISO.");
+	ask_offline_or_exit();
+}
+
+/* Tells the kernel what the image Melee starts from is (DiscHandoff.h): never reads the whole
+ * image (disc_check_first did, or was skipped), only its header and the cache. */
+static void disc_check_boot(unsigned int CurDICMD, u32 ISOShift, int files_ready)
+{
+	u8 block[DISC_HANDOFF_SIZE], md5[16], sha1[20];
+	int format, status;
+	DcIdentity id;
+	memset(md5, 0, sizeof(md5));
+	status = image_file(CurDICMD, ISOShift, &id, &format);
+	if (status == DISC_HANDOFF_NOT_COMPUTED && cached_digests(&id, md5, sha1))
+		status = dc_status_for(md5);
+	dc_handoff_encode(block, status, format, files_ready ? DISC_FLAG_FILES_READY : 0,
+			  status == DISC_HANDOFF_NOT_COMPUTED || status == DISC_HANDOFF_OK ||
+			  status == DISC_HANDOFF_KNOWN_DESYNC ? &id : NULL, ncfg->GamePath, ncfg->UseUSB, md5);
+	SlippWii_PublishDiscHandoff(block);
+	ranked_legacy_clean(dst_dev);	/* (Ranked's replays are in RAM now: its test builds' files on the card go) */
+}
+
 /* ---- the entry ------------------------------------------------------------------------ */
 
 void SlippWii_Prepare(unsigned int CurDICMD, u32 ISOShift)
 {
-	u8 id[8];
+	u8 id[8], none[DISC_HANDOFF_SIZE];
 	Disc disc;
+	int files_ready = 0;
 	SlippWii_AccountLine[0] = '\0';
+	/* No word about the disc until it is checked below: not even one an earlier boot left. */
+	memset(none, 0, sizeof(none));
+	SlippWii_PublishDiscHandoff(none);
 	src_dev = devices[DEV_SD] ? "sd" : "usb";
 	dst_dev = GetRootDevice();
 
@@ -745,9 +1035,13 @@ void SlippWii_Prepare(unsigned int CurDICMD, u32 ISOShift)
 		copy_to_game_drive("config.ini");
 	}
 	check_account();	/* first: without one there's no online play to get ready */
+	if (ncfg->Config & NIN_CFG_NETWORK)
+		disc_check_first(CurDICMD, ISOShift);	/* (before Slippi's files: an image Slippi refuses is said first) */
 	if (ncfg->Config & NIN_CFG_NETWORK) {
-		prepare_files(CurDICMD, ISOShift);
+		files_ready = prepare_files(CurDICMD, ISOShift);
 		apply_edits();
 	}
+	if (ncfg->Config & NIN_CFG_NETWORK)
+		disc_check_boot(CurDICMD, ISOShift, files_ready);
 	FlushDevices();
 }

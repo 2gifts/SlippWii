@@ -18,6 +18,9 @@ void ws_server_send(int conn, const char *text);
 void ws_server_close(int conn);
 /* Drops the connection without a close frame, as a network fault would. */
 void ws_server_drop(int conn);
+/* The User-Agent the client's upgrade named (printable ASCII, at most 63
+ * characters), or NULL when it sent none. */
+const char *ws_server_user_agent(int conn);
 /* The client's address: the PROXY line's, or the socket's. */
 const char *ws_server_peer(int conn);
 

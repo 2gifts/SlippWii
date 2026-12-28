@@ -8,6 +8,9 @@ came after it. So: every run_sweep.py and batch script first, by process, then t
 Wii's exit, once, and one wait for the Homebrew Channel. Never while a build is being sent to it (the
 first seconds after "sent the build"): the Homebrew Channel then sits at an error until someone
 presses a button on the console.
+
+With SLIPPWII_LANE set (a farm's lane, tools/sweep/lane.py), run from that lane's checkout: its run and its
+helpers only; the other lanes' runs go on, and no batch script is stopped (the farm stops its own).
 """
 import argparse
 import os
@@ -28,7 +31,7 @@ def main():
     for pid, cmd in run_sweep.other_sweeps():
         print(f'stopping run_sweep.py, process {pid}')
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True)
-    for name in ('sh.exe', 'bash.exe'):
+    for name in ('sh.exe', 'bash.exe') if not run_sweep.lane.FARM else ():
         for pid, _, cmd in run_sweep.processes(name):
             if any(part in cmd for part in args.batch.split('|')):
                 print(f'stopping {name}, process {pid}: {cmd[-60:]}')

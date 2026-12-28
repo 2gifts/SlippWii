@@ -12,6 +12,7 @@
 #define SO_CONFIG_H
 
 #include "global.h"
+#include "../../common/include/Metadata.h"	/* SLIPPWII_VERSION */
 
 #define SO_USER_PATH   "/slippwii/user.json"
 #define SO_TEST_USER_PATH "/slippwii/test-user.json"	/* the dummy test account */
@@ -20,9 +21,9 @@
 /* Which Slippi this build is for: 0, Slippi 3.6.4; 1, the version after it (docs/NEXT_SLIPPI.md),
  * to be set when Slippi releases it. The one switch: the tools read this line
  * (tools/slippi_version.py) for the boot codes (the rollback engine is built for one version's
- * codes) and for Slippi's files and codes in a release (tools/make_release.py), and the defaults
- * below follow it. At run time the kernel goes by the version it reports (so_config_next) and by
- * mm_url, so a test build of either kind can speak either version. */
+ * codes) and for Slippi's files and codes in a release (tools/make_release.py), and the version
+ * reported below follows it. At run time the kernel goes by the version it reports
+ * (so_config_next). Matchmaking is the WebSocket service's in either (3.6.4's is retired). */
 #ifndef SO_SLIPPI_NEXT
 #define SO_SLIPPI_NEXT 1
 #endif
@@ -38,14 +39,23 @@
 #else
 #define SO_APP_VERSION_DEFAULT "3.6.4"
 #endif
-/* Slippi's matchmaking: up to 3.6.4 an ENet service (mm_host, mm_port; this is ""); after it a
- * WebSocket over TLS at this address (so_mm_ws.c). Against Slippi's server this too is the
- * build's, not a setting (so_config_finish). */
-#if SO_SLIPPI_NEXT
+/* How SlippWii names itself to every Slippi service, Direct's and Unranked's matchmaking included: the
+ * User-Agent of the matchmaking WebSocket's upgrade (so_ws.c) and of the API's requests (so_http.c), with
+ * the Slippi version it speaks and the system, as Slippi Dolphin's own has them ("SlippiDolphin (b: ...)
+ * (v: ...) (o: ...)", slippi-gg-api/src/lib.rs). So Slippi can tell its games
+ * from Dolphin's. A field of Slippi's own for it, when there is one, is filled in as well. */
+#define SO_USER_AGENT "SlippWii/" SLIPPWII_VERSION " (slippi: " SO_APP_VERSION_DEFAULT ") (o: Wii)"
+/* Slippi's matchmaking: a WebSocket over TLS at this address (so_mm_ws.c), as Slippi Dolphin
+ * queues after 3.6.4. (3.6.4's ENet service, mm_host and mm_port, is retired: so_config.c.)
+ * Against Slippi's server this too is the build's, not a setting (so_config_finish). */
 #define SO_MM_URL_DEFAULT "wss://matchmaking.slippi.gg/v1/queue"
-#else
-#define SO_MM_URL_DEFAULT ""
-#endif
+/* Slippi's GraphQL API, Ranked's reports, statuses and rank lookups go to (slippi-rust-extensions 934f373,
+ * slippi-gg-api/src/graphql.rs: GraphQLBuilder's endpoint; a JSON POST, the play key in its variables). A
+ * release's only destination for them: compiled in, never a setting (so_config_ranked_dest). */
+#define SO_RANKED_API_URL "https://internal.slippi.gg/graphql"
+/* The player's profile, their rank in it (slippi-rust-extensions user/src/lib.rs, USER_API_URL): a GET of
+ * <this>/<uid>, no play key. A release's only destination for it, as above. */
+#define SO_RANKED_USERS_URL "https://users-rest-dot-slippi.uc.r.appspot.com/user"
 /* The file the newest version Slippi's server has named is kept in
  * (so_client.c): with one over SO_APP_VERSION_DEFAULT the game's online
  * modes are locked ("update required"), as Slippi Dolphin locks its own. */
@@ -57,8 +67,6 @@
  * ("SlippWii/1.5.1"); 2: after the version, as semver build metadata
  * ("3.6.4+slippwii.1.5.1"). */
 #define SO_CLIENT_NAME_MODE 0
-#define SO_MM_HOST_DEFAULT "mm.slippi.gg"
-#define SO_MM_PORT_DEFAULT 43113
 /* The servers Slippi Dolphin asks for the netplay socket's public address
  * before it joins the WebSocket service's queue (SlippiMatchmaking.h, after
  * 3.6.4), in its order; the first two that answer are used. */
@@ -74,10 +82,9 @@ typedef struct {
 
 typedef struct {
 	char user_path[64];	/* the account file (tests point it at a dummy) */
-	char mm_host[64];
-	u16 mm_port;
 	/* Slippi's WebSocket matchmaking service (Slippi Dolphin after 3.6.4):
-	 * "wss://host[:port]/path". "": the ENet service at mm_host, as 3.6.4. */
+	 * "wss://host[:port]/path" ("ws://" for a test server). "": none (a config
+	 * that named 3.6.4's retired service, mm_host): a search fails. */
 	char mm_url[96];
 	char stun_hosts[112];	/* "name:port,..." (SO_STUN_HOSTS_DEFAULT); tests name their own */
 	u32 test_mm_addr;	/* tests: connect here instead of looking mm_url's host up (the certificate is still checked for the name) */
@@ -243,6 +250,24 @@ typedef struct {
 	 * start-up, as a console reads Slippi's (otherwise a test's leftover would
 	 * lock every later test out of online) */
 	u8 test_latest_keep;
+	/* Ranked's services, in a test build only (so_config_test_build: a release ignores these keys and
+	 * can never be sent elsewhere): connect here instead of looking the URLs' hosts up (their names are
+	 * still the certificate's, checked against test_tls_root), the GraphQL API's and the users profile's
+	 * https URLs (tools/sweep/run_sweep.py RANKED_KERNEL_KEYS), and the hung-game watchdog's limit
+	 * (so_ranked_job.c; 0: its default). test_ranked_no_capture: no replay is captured (nothing compressed,
+	 * no replay pool lent, nothing uploaded): the control of a job that measures the capture's cost.
+	 * test_ranked_discard: every replay compressed with its CRC-32s as a capture's, its bytes discarded (no
+	 * replay pool lent, nothing uploaded): the encoder's cost alone. test_quality_frame: the match quality
+ * rule's verdict at the first interval it judges from this frame on, whatever the debt, once a boot and not
+ * after a match the rule ended, either side's verdict (so_exi.c): the PC's Ranked sets
+ * (tools/test_ranked_sets.py) drive the verdict's path with it on one seat and on both. */
+	u32 test_api_addr;
+	char ranked_api_url[64];
+	char ranked_users_url[64];
+	u8 test_ranked_watch_s;
+	u8 test_ranked_no_capture;
+	u8 test_ranked_discard;
+	u16 test_quality_frame;
 } SoConfig;
 
 void so_config_defaults(SoConfig *config);
@@ -269,5 +294,39 @@ int so_config_is_real_mm(const SoConfig *config);
  * server (the version reported and the client's name) is as compiled.
  * Returns 1 when a setting was put back. */
 int so_config_finish(SoConfig *config);
+
+/* Local tests (docs/RANKED_PLAN.md, task 01): NULL when every place these settings can send to
+ * (matchmaking, its STUN servers, the log) is a loopback or private IPv4 address written as one,
+ * so no name is looked up and nothing leaves the test network; otherwise which one is not. A secure
+ * service needs the test's own root too, and a config with no service (mm_url empty) is no local
+ * test's. Names the setting only, never its value. */
+const char *so_config_not_local(const SoConfig *config);
+/* 1 in a test build: settings compiled in (so_test_config.inc, written by tools/sweep for a run) or
+ * a PC test's (SO_RANKED_HOST_TEST). Ranked's test keys exist only there (a release plays Ranked
+ * against Slippi's services as compiled: so_config_ranked_refused). */
+int so_config_test_build(void);
+/* Ranked in a test build (docs/RANKED_PLAN.md task 01's rule, the kernel's half): NULL when this is a
+ * test build whose every destination is local (so_config_not_local) and whose Ranked services are
+ * too: test_api_addr a loopback or private address, both URLs https to a name that is not Slippi's,
+ * a test root to check them by. Otherwise the setting that is not (its name, never its value). */
+const char *so_config_ranked_not_local(const SoConfig *config);
+/* 1 when the account is a test's dummy (online_selftest.py's WII_USER and its kind). */
+int so_user_is_dummy(const SoUser *user);
+/* Ranked's admission by the settings and the account (docs/RANKED_PLAN.md task 18): NULL, or why not (a
+ * setting's name or the account's kind, never a value). A release: Slippi's own matchmaking with no test setting
+ * that points a connection elsewhere (test_mm_addr, test_tls_root) and an account that is not a test's dummy;
+ * what Slippi's server says decides the rest (entitlement is the server's: nothing here infers it). A test
+ * build: so_config_ranked_not_local's rule and a dummy account only. */
+const char *so_config_ranked_refused(const SoConfig *config, const SoUser *user);
+/* Where Ranked's requests go. A release: SO_RANKED_API_URL and SO_RANKED_USERS_URL, their addresses looked up
+ * (addr 0), the kernel's own roots only (test_root NULL): no setting changes any of it. A test build: its
+ * settings (ranked_api_url, ranked_users_url, test_api_addr, test_tls_root). */
+typedef struct {
+	const char *url;
+	const char *users_url;	/* the profiles */
+	u32 addr;		/* 0: look the URL's host up */
+	const u8 *test_root;	/* tests: one more root (so_tls.h); NULL in a release */
+} SoRankedDest;
+void so_config_ranked_dest(const SoConfig *config, SoRankedDest *dest);
 
 #endif

@@ -40,7 +40,8 @@ __ven_change_stack_size = 0x400;
 __ven_change_stack_addr = __slippi_debug_stack_addr + __ven_change_stack_size;
 
 /* Slippi Online (slippi_online/): network, receive, send completion and
- * self-test and diagnostics threads */
+ * self-test and diagnostics threads (the self-test's stack is used by the
+ * diagnostic build only, make SO_SELFTEST=1: a player's kernel leaves it free) */
 __slippi_online_stack_size = 0x2000;
 __slippi_online_stack_addr = __ven_change_stack_addr + __slippi_online_stack_size;
 
@@ -102,15 +103,19 @@ SECTIONS
 		/* Slippi Online's boot codes (gecko/g_online_boot.h, read-only):
 		 * here, where there is room, not in the full data region */
 		*(.rodata.g_online_boot)
-		/* and the TLS client's tables and the matchmaking service's texts (read-only too) */
+		/* and the TLS client's tables (read-only too; the matchmaking service's, so_mm_ws.o's 2.4 KB, went back
+		 * to the data region for Ranked's code, task 16, and the WebSocket's texts, so_ws.o's 233 bytes, for
+		 * GameSetup_gui.dat's fix: a test build had 8 bytes of code left; the STUN client's, so_stun.o's and
+		 * so_stun_io.o's, for the Ranked bot's ledge games: a test build 4 bytes over; and one root's modulus,
+		 * so_tls_roots.inc's root 4 (ISRG Root X1, 512 bytes), for the replay PUT's ChaCha20 and its fallback:
+		 * a test build 136 bytes over; and root 1's (GTS Root R2, 512 bytes), for the upload URL's length line:
+		 * a test build 128 bytes over; and root 0's (GTS Root R1, 512 bytes), for 1.8.5's fixes beside Ranked:
+		 * a test build some 400 bytes over. so_tls.o's rodata not named here goes to the data region) */
 		*libbearssl-arm.a:*(.rodata .rodata.*)
-		*so_tls.o(.rodata .rodata.*)
-		*so_ws.o(.rodata .rodata.*)
+		*so_tls.o(.rodata.suites .rodata.test_root_dn .rodata.so_tls_roots .rodata.so_root*_dn .rodata.so_root*_e
+			.rodata.so_root*_q .rodata.so_root[5-9]_n)
 		*so_ws_frame.o(.rodata .rodata.*)
-		*so_mm_ws.o(.rodata .rodata.*)
 		*so_tcp.o(.rodata .rodata.*)
-		*so_stun.o(.rodata .rodata.*)
-		*so_stun_io.o(.rodata .rodata.*)
 		. = ALIGN(4);
 	} >code :code
 

@@ -27,6 +27,7 @@
 #include "so_client.h"
 #include "so_diag.h"
 #include "so_exi.h"
+#include "so_files.h"
 #include "so_platform.h"
 #include "so_selftest.h"
 #include "so_text.h"
@@ -181,6 +182,12 @@ static int online_status(void)
 	CHECK(ping[0] == 0 && so_client_config()->ping_display == 0, "0xEF 0: ping display still %u", ping[0]);
 	ping_display(1, ping);
 	CHECK(ping[0] == 1 && so_client_config()->ping_display == 1, "0xEF 1: ping display %u", ping[0]);
+	/* The CSS's line for a Ranked search waiting on the last set's uploads (0xE6): none before a search */
+	step[0] = 0xE6;
+	step[1] = 0;
+	got = 0xAA;
+	command(step, 2, &got, 1);
+	CHECK(got == 0, "0xE6 before a search: %u", got);
 	return osb[0] == 1 ? 0 : -1;
 }
 
@@ -195,7 +202,7 @@ static void side_commands(void)
 	simple(0xD5, out, 2);
 	CHECK(out[0] == 1, "0xD5: delay answer %u", out[0]);
 	simple(0xE3, out, 16);
-	CHECK(out[1] == 1, "0xE3: rank not 'fetched'");
+	CHECK(out[0] ? out[1] <= 2 : out[1] == 1, "0xE3: rank hidden and not 'fetched'");
 
 	/* Premade text: the logout dialog's "Are You Sure?". */
 	req[0] = 0xE1;
@@ -279,6 +286,15 @@ static void boot_and_files(void)
 		free(gct);
 		free(file);
 		return;
+	}
+	/* (the kernel serves netplay.gct with the text canvas fix appended: so_files.h) */
+	{
+		u8 *with = malloc(gct_len + SO_GCT_CANVAS_FIX_SIZE);
+		memcpy(with, gct, gct_len);
+		gct_len = so_gct_append(with, gct_len, gct_len + SO_GCT_CANVAS_FIX_SIZE, so_gct_canvas_fix,
+			SO_GCT_CANVAS_FIX_SIZE);
+		free(gct);
+		gct = with;
 	}
 	/* The bootloader: the length, then the codeset into a 32-byte-rounded buffer. */
 	req[0] = 0xD3;
@@ -376,10 +392,15 @@ static int lock_in_and_search(const char *code)
 static int wait_ready(u32 timeout_ms)
 {
 	u32 start = so_time_ms();
-	u8 last = 0xFF;
+	u8 last = 0xFF, waits = 0, now, upw[2] = { 0xE6, 0 };
 	int chatted = 0;
 	for (;;) {
 		wait_vi();
+		command(upw, 2, &now, 1);	/* (the online CSS's line: tools/css_delay/) */
+		if (now != waits) {
+			printf("game: CSS: the upload wait %s\n", now ? "shown" : "cleared");
+			waits = now;
+		}
 		match_state();
 		if (msrb[0] != last) {
 			printf("game: CSS state %s\n", state_name(msrb[0]));
@@ -646,11 +667,320 @@ static int play_rollback(int frames, RbResult *g)
 	return 0;
 }
 
+/* ---- Ranked (--ranked SPEC: a test build's, so_pc_ranked.exe) -------------------------------------
+ * A set as Melee's Ranked scenes drive the device, less GameSetup's strikes (0xC0/0xC1: the kernel's
+ * own tests have them): 0xB5/0xB4 in mode 0, the CSS's 0xB3 until both are ready, then each play:
+ * 0xC4 game_setup_N (not on a tiebreak), 0xC4 game_start_N (likewise), the replay's Game Start into
+ * the ring (as EXI.c writes it), the game's 0xB0s, its frames and Game End, its 0xBD; at the set's end
+ * 0xC2, 0xBA, then 0xE4 and 0xE3 for the rank. SPEC: each play's winner by port, 1 or 2, or T a tie
+ * (e.g. 1,1 / 2,1,1 / T,1,2,1). Each play's raw events are kept as DIR/ranked-G-T.raw for the driver
+ * (tools/test_ranked_sets.py) to hold the uploads to. SO_PC_RANKED_EXIT=G: the kernel's exit in the
+ * middle of play G (1-based); SO_PC_RANKED_PANIC=G: Melee's panic there (rk_panic); SO_PC_RANKED_LINGER_S:
+ * how long the outbox and the uploads may take; SO_PC_RANKED_FRAMES: each game's frames (180; the match
+ * quality rule judges from frame 270 on). A set that ends early (its opponent gone, or the match ended
+ * for its quality) ends abnormal, and the next set of SPEC, if any, is searched for. */
+static int rk_frames = 180;
+#define RK_GS_MATCH_ID 0x2BE
+#define RK_GS_GAME 0x2F1
+#define RK_GS_TIEBREAK 0x2F5
+static u8 rk_raw[0x2F9 + 13 + 2 * 60 * 0x35 + 7];
+
+static void rk_status(u8 cmd, u8 value)
+{
+	u8 req[2];
+	req[0] = cmd;
+	req[1] = value;
+	command(req, 2, NULL, 0);
+}
+
+static u32 rk_replay(u32 game, u32 tiebreak, u16 stage, int winner)
+{
+	static const u8 table[] = { 0x35, 10, 0x36, 0x02, 0xF8, 0x38, 0x00, 0x34, 0x39, 0x00, 0x06 };
+	u32 n = 0, f, at;
+	int port;
+	memset(rk_raw, 0, sizeof(rk_raw));
+	memcpy(rk_raw, table, sizeof(table));
+	n = sizeof(table);
+	at = n;
+	rk_raw[at] = 0x36;
+	so_put_u16(rk_raw + at + 0x13, stage);
+	memcpy(rk_raw + at + RK_GS_MATCH_ID, msrb + 0x38E, 51);
+	so_put_u32(rk_raw + at + RK_GS_GAME, game);
+	so_put_u32(rk_raw + at + RK_GS_TIEBREAK, tiebreak);
+	n += 0x2F9;
+	so_pc_replay_write(rk_raw, n);	/* (the Game Start: the set's play begins) */
+	at = n;
+	for (f = 0; f < 60; f++) {
+		for (port = 0; port < 2; port++) {
+			u8 *e = rk_raw + n;
+			e[0] = 0x38;
+			so_put_u32(e + 1, (u32)(f - 123));
+			e[5] = (u8)port;
+			e[0x22] = (u8)(f == 59 && winner >= 0 && port != winner ? 0 : 1);	/* (stocks) */
+			n += 0x35;
+		}
+	}
+	rk_raw[n] = 0x39;
+	rk_raw[n + 1] = winner < 0 ? 1 : 2;
+	n += 7;
+	so_pc_replay_write(rk_raw + at, n - at);
+	return n;
+}
+
+static void rk_report(u32 game, u32 tiebreak, int winner)
+{
+	u8 bd[369];
+	int i;
+	memset(bd, 0, sizeof(bd));
+	bd[0] = 0xBD;
+	bd[1] = 0;	/* Ranked */
+	so_put_u32(bd + 2, (u32)rk_frames);
+	so_put_u32(bd + 6, game);
+	so_put_u32(bd + 10, tiebreak);
+	bd[14] = (u8)(s8)winner;
+	bd[15] = winner < 0 ? 1 : 2;	/* (a tie by time, else stocks) */
+	bd[16] = (u8)(s8)-1;
+	for (i = 0; i < 4; i++) {
+		u8 *p = bd + 21 + 9 * i;
+		p[0] = i < 2 ? 0 : 3;
+		p[1] = i < 2 ? (winner < 0 || winner == i ? 1 : 0) : 0;
+	}
+	memcpy(bd + 57, msrb + BLOCK, 369 - 57);
+	command(bd, sizeof(bd), NULL, 0);
+}
+
+static void rk_save(u32 game, u32 tiebreak, u32 len)
+{
+	char path[400];
+	FILE *f;
+	snprintf(path, sizeof(path), "%s/ranked-%u-%u.raw", data_dir, (unsigned)game, (unsigned)tiebreak);
+	f = fopen(path, "wb");
+	if (f) {
+		fwrite(rk_raw, 1, len, f);
+		fclose(f);
+	}
+}
+
+/* SO_PC_RANKED_AFTER=N: after a game's 0xBD, N more polls on (frames on from its last), as Melee's GAME! goes
+ * on polling the device after the report. -1 if the device answers disconnected in them. */
+static int rk_after(void)
+{
+	const u8 delay = msrb[9];
+	u8 txb[26], local_np;
+	s32 frame, n = getenv("SO_PC_RANKED_AFTER") ? atoi(getenv("SO_PC_RANKED_AFTER")) : 0;
+	so_client_lock();
+	local_np = so_np_local_player_idx();
+	so_client_unlock();
+	for (frame = rk_frames + 1; frame <= rk_frames + n; frame++) {
+		wait_vi();
+		memset(txb, 0, sizeof(txb));
+		txb[0] = 0xB0;
+		so_put_u32(txb + 1, (u32)frame);
+		so_put_u32(txb + 5, (u32)(frame - 1));
+		so_put_u32(txb + 9, so_test_checksum(frame - 1));
+		txb[13] = delay;
+		so_test_pad(local_np, frame + delay, txb + 14);
+		command(txb, sizeof(txb), rxb, RXB_SIZE);
+		if (rxb[0] == 3) {
+			printf("game: disconnected after its report, at frame %d\n", (int)frame);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+/* A byte of the game's MEM1 (the PowerPC's address), in the words the kernel reads */
+static void mem1_put8(u32 at, u8 value)
+{
+	u32 w = (at & 0x01FFFFFCu), s = 24 - 8 * (at & 3);
+	so_set_ppc_word(w, (so_ppc_word(w) & ~(0xFFu << s)) | (u32)value << s);
+}
+
+static void mem1_put32(u32 at, u32 value)
+{
+	u32 i;
+	for (i = 0; i < 4; i++)
+		mem1_put8(at + i, (u8)(value >> (24 - 8 * i)));
+}
+
+/* SO_PC_RANKED_PANIC=G: Melee's HSD_Panic (0xDA, tools/ppc/text_report.s) in the middle of play G, as in run
+ * 20261215-165617-L3 (mpcoll.c:1193): in a rollback, frame 87 run again after the load of 86, up to 88. The
+ * game's memory as Slippi's codes keep it (the ODB at 80F00000; its fields at Slippi's offsets, unaligned) and
+ * the engine's events end with that load and the capture after it. */
+static void rk_panic(void)
+{
+	u8 req[128];
+	mem1_put32(0x80479D60u, 1210);	/* Melee's frame counter */
+	mem1_put32(0x804D6CBCu, 0x80F00000u);	/* the ODB's address (r13 + OFST_R13_ODB_ADDR) */
+	mem1_put32(0x80F00000u + 3, 87);	/* ODB_FRAME */
+	mem1_put32(0x80F00000u + 2778, 85);	/* ODB_FINALIZED_FRAME */
+	mem1_put32(0x80F00000u + 909, 86);	/* ODB_SAVESTATE_FRAME */
+	mem1_put8(0x80F00000u + 223, 1);	/* ODB_ROLLBACK_IS_ACTIVE */
+	mem1_put32(0x80F00000u + 225, 88);	/* ODB_ROLLBACK_END_FRAME */
+	so_set_ppc_word(0x1159F100, 3);	/* the engine's events (T_EVENTS): C88, L86, C87 */
+	so_set_ppc_word(0x1159F104, 0u << 30 | 88);
+	so_set_ppc_word(0x1159F108, 1u << 30 | 86);
+	so_set_ppc_word(0x1159F10C, 0u << 30 | 87);
+	so_set_ppc_word(0x1159F500, 88);	/* T_GAME_FRAMES */
+	memset(req, 0, sizeof(req));
+	req[0] = 0xDA;
+	req[1] = 1;	/* HSD_Panic */
+	so_put_u32(req + 0x04, 1193);
+	so_put_u32(req + 0x08, 0x80388260u);
+	memcpy(req + 0x10, "mpcoll.c", 8);
+	command(req, sizeof(req), NULL, 0);
+}
+
+static int rk_play(int frames)
+{
+	GameResult g;
+	RbResult r;
+	return so_client_config()->rollback ? play_rollback(frames, &r) : play(frames, &g);
+}
+
+static int play_no;
+
+static int ranked_set(const char *spec, u32 timeout_ms, int last)
+{
+	u8 pstb[10] = { 0xB5, 0, FOX, 0, 1, 0, 0, 3 /* SB_RAND */, 0 /* Ranked */, 0 };
+	u8 fmtb[20] = { 0xB4, 0 /* Ranked */ };
+	u32 game = 1, tiebreak = 0, wins[2] = { 0, 0 }, len, linger_s = 30, waited;
+	int exit_at = getenv("SO_PC_RANKED_EXIT") ? atoi(getenv("SO_PC_RANKED_EXIT")) : 0;
+	int hang_at = getenv("SO_PC_RANKED_HANG") ? atoi(getenv("SO_PC_RANKED_HANG")) : 0;
+	int panic_at = getenv("SO_PC_RANKED_PANIC") ? atoi(getenv("SO_PC_RANKED_PANIC")) : 0;
+	const char *p = spec;
+	if (getenv("SO_PC_RANKED_LINGER_S"))
+		linger_s = (u32)atoi(getenv("SO_PC_RANKED_LINGER_S"));
+	if (getenv("SO_PC_RANKED_FRAMES"))
+		rk_frames = atoi(getenv("SO_PC_RANKED_FRAMES"));
+	command(pstb, sizeof(pstb), NULL, 0);
+	command(fmtb, sizeof(fmtb), NULL, 0);
+	if (getenv("SO_PC_RANKED_CANCEL")) {
+		/* the search called off at once (0xBA), then searched again */
+		so_sleep_us(50000);
+		simple(0xBA, NULL, 0);
+		for (waited = 0; waited < 30; waited++) {
+			match_state();
+			if (msrb[0] == 0)
+				break;
+			so_sleep_us(100000);
+		}
+		CHECK(msrb[0] == 0, "0xBA in a Ranked search: state %s", state_name(msrb[0]));
+		printf("game: Ranked: the search called off\n");
+		so_sleep_us(3000000);
+		command(pstb, sizeof(pstb), NULL, 0);
+		command(fmtb, sizeof(fmtb), NULL, 0);
+	}
+	if (wait_ready(timeout_ms) < 0) {
+		simple(0xBA, NULL, 0);
+		return -1;
+	}
+	CHECK(strstr((const char *)msrb + 0x38E, "mode.ranked") != NULL, "a Ranked match's ID");
+	printf("game: Ranked: a set against port %u\n", msrb[4] + 1);
+	while (*p && *p != '|') {
+		int winner = *p == 'T' ? -1 : *p - '1';
+		u16 stage;
+		play_no++;
+		match_state();
+		match_state();
+		stage = so_get_u16(msrb + BLOCK + 0x0E);
+		if (!tiebreak)
+			rk_status(0xC4, (u8)(9 + game));	/* game_setup_N, from GameSetup's load */
+		if (!tiebreak)
+			rk_status(0xC4, (u8)(19 + game));	/* game_start_N, at StartMelee */
+		len = rk_replay(game, tiebreak, stage, winner);
+		rk_save(game, tiebreak, len);
+		if (exit_at == play_no) {
+			u64 t0;
+			rk_play(rk_frames / 2);
+			printf("game: Ranked: the kernel's exit in play %d\n", play_no);
+			t0 = so_time_us();
+			so_client_stop();
+			printf("game: Ranked: exited in %u ms\n", (unsigned)((so_time_us() - t0) / 1000));
+			so_client_close();
+			return 0;
+		}
+		if (panic_at == play_no) {
+			/* (Melee stops there, the console on: the outbox drains) */
+			rk_play(rk_frames / 2);
+			rk_panic();
+			printf("game: Ranked: Melee panicked in play %d\n", play_no);
+			so_sleep_us(linger_s * 1000000u);
+			return 1;
+		}
+		if (hang_at == play_no) {
+			/* the game's main thread stops (a hang): no command at all, the console on */
+			rk_play(rk_frames / 2);
+			printf("game: Ranked: hanging in play %d\n", play_no);
+			so_sleep_us(8000000);
+			printf("game: Ranked: the hang is over\n");
+		}
+		if (hang_at == play_no || rk_play(rk_frames) < 0) {
+			/* (as Melee's Ranked scenes leave a set whose opponent is gone: its end, abnormal, then the
+			 * connection cleaned up; the console stays on while the outbox drains) */
+			printf("game: Ranked: play %d did not finish\n", play_no);
+			rk_status(0xC2, 1);
+			simple(0xBA, NULL, 0);
+			if (!last) {
+				so_sleep_us(2000000);	/* (back at the CSS) */
+				return 1;
+			}
+			so_sleep_us(linger_s * 1000000u);
+			return 1;
+		}
+		rk_report(game, tiebreak, winner);
+		printf("game: Ranked: game %u tiebreak %u reported (winner %d)\n", (unsigned)game, (unsigned)tiebreak, winner);
+		rk_after();
+		if (winner < 0) {
+			tiebreak++;
+		} else {
+			wins[winner]++;
+			game++;
+			tiebreak = 0;
+		}
+		p++;
+		if (*p == ',')
+			p++;
+		so_sleep_us(500000);	/* (the results screen: the last pads acked) */
+		if (wins[0] == 2 || wins[1] == 2)
+			break;
+	}
+	rk_status(0xC2, 0);	/* the set's end, normal */
+	simple(0xBA, NULL, 0);
+	simple(0xE4, NULL, 0);	/* the rank's lookup */
+	for (waited = 0; waited < linger_s * 10; waited++) {
+		u8 e3[16];
+		so_sleep_us(100000);
+		simple(0xE3, e3, sizeof(e3));	/* (visibility, status: 0 fetching, 1 fetched, 2 error; ...) */
+		if (e3[1] != 0) {
+			printf("game: Ranked: E3 status %u, %u rating updates\n", e3[1], (unsigned)so_get_u32(e3 + 7));
+			break;
+		}
+	}
+	if (getenv("SO_PC_RANKED_THEN_UNRANKED")) {
+		/* another mode's search at once (the last set's uploads perhaps still to make), then called off:
+		 * Ranked's replay pool goes back to the disc cache (so_rkj_leave) */
+		u8 un_pstb[10] = { 0xB5, 0, FOX, 0, 1, 0, 0, 3 /* SB_RAND */, 1 /* Unranked */, 0 };
+		u8 un_fmtb[20] = { 0xB4, 1 /* Unranked */ };
+		command(un_pstb, sizeof(un_pstb), NULL, 0);
+		command(un_fmtb, sizeof(un_fmtb), NULL, 0);
+		so_sleep_us(1500000);
+		simple(0xBA, NULL, 0);
+		printf("game: Ranked: an Unranked search after the set, called off\n");
+	}
+	/* the uploads, while the console is quiet (no polls); a next set's search waits for them */
+	if (last)
+		so_sleep_us(linger_s * 1000000u);
+	printf("game: Ranked: %u-%u\n", (unsigned)wins[0], (unsigned)wins[1]);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	GameResult g;
 	SoExiStats stats;
 	int frames, res;
+	const char *ranked_spec = NULL;
 	u32 timeout_ms;
 	double secs;
 
@@ -659,6 +989,10 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	setvbuf(stdout, NULL, _IONBF, 0);
+	if (argc > 4 && !strcmp(argv[argc - 2], "--ranked")) {
+		ranked_spec = argv[argc - 1];
+		argc -= 2;
+	}
 	if (!strcmp(argv[argc - 1], "--any-pads")) {
 		check_pads = 0;
 		argc--;
@@ -693,6 +1027,18 @@ int main(int argc, char **argv)
 	side_commands();
 	match_state();
 	CHECK(msrb[0] == 0, "0xB3 before searching: state %u", msrb[0]);
+	if (ranked_spec) {
+		/* sets one after the other in this boot, separated by '|' */
+		const char *at = ranked_spec;
+		res = 0;
+		while (res >= 0 && at) {
+			const char *bar = strchr(at, '|');
+			res = ranked_set(at, timeout_ms, bar == NULL);	/* (1: ended early; the next set searched for) */
+			at = bar ? bar + 1 : NULL;
+		}
+		printf("game: %s\n", failures || res ? "FAIL" : "PASS");
+		return failures || res ? 1 : 0;
+	}
 	{
 		/* SlippWii refuses Ranked (the menu hides it; this is the backstop) */
 		u8 ranked[20] = { 0xB4, 0 /* Ranked */ };

@@ -26,6 +26,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOL = ROOT / 'Nintendont/loader/loader.dol'
 BASE_CFG = ROOT / 'build/nincfg-base.bin'
+# Tests: the loader's launch argument that runs its check of the disc image unattended (no B to skip it, no A after
+# an unknown image's notice: Nintendont/loader/source/slippwii.c), and how much longer a boot may be unheard while
+# the loader checks an image whose check its card has not cached (every online boot): the MD5 alone took about 3.7
+# minutes on lanes 2 and 4 (J1213-029), the SHA-1 now read with it adds to that (not yet measured); cached, nothing.
+HASH_DISC_ARG = 'slippwii-hash-disc-then-boot'
+DISC_HASH_S = 480
 DEFAULT_WII = os.environ.get('SLIPPWII_WII_IP')  # or --wii-ip
 WIILOAD_PORT = 4299
 ARGV0 = b'sd:/apps/Slippi Nintendont C online test/boot.dol'
@@ -57,7 +63,8 @@ def boot(wii_ip, dol_path, cfg_path, timeout=10, menu=False, first_arg=None):
     if menu:
         args = b'sd:/apps/SlippWii/boot.dol\0'  # no settings passed: the loader reads its own and shows its menu
     else:
-        args = ARGV0 + b'\0' + (first_arg.encode() + b'\0' if first_arg else b'') + autoboot_cfg(Path(cfg_path).read_bytes()) + b'\0'
+        firsts = [first_arg] if isinstance(first_arg, str) else first_arg or []
+        args = ARGV0 + b'\0' + b''.join(a.encode() + b'\0' for a in firsts) + autoboot_cfg(Path(cfg_path).read_bytes()) + b'\0'
     data = wiiload_packet(dol, args)
     with socket.create_connection((wii_ip, WIILOAD_PORT), timeout=timeout) as s:
         s.sendall(data)

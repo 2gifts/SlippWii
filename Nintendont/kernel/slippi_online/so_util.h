@@ -25,6 +25,10 @@ long so_parse_long(const char *text, const char **end);
  * > 0. A text that is no version ("" too) counts as 0.0.0. */
 int so_version_cmp(const char *a, const char *b);
 
+/* "ABCD#123" -> full-width Shift-JIS, as the name entry screen sends a
+ * connect code. Returns the byte count, or -1 for an invalid character. */
+int so_encode_connect_code(const char *code, u8 *out, int size);
+
 /* "a.b.c.d" -> IPv4 address in network byte order (big-endian, as the Wii
  * stores it). Returns 0 on success. */
 int so_parse_ipv4(const char *text, u32 *addr);

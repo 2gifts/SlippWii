@@ -10,12 +10,17 @@
 #include "so_client.h"
 #include "so_alloc.h"
 #include "so_diag.h"
+#include "so_disc.h"
 #include "so_exi.h"
 #include "so_files.h"
 #include "so_logfile.h"
 #include "so_prefetch.h"
 #include "so_platform.h"
+#include "so_ranked_job.h"
+#include "so_ranked_upload.h"
+#if SO_SELFTEST
 #include "so_selftest.h"
+#endif
 #include "so_socket.h"
 #include "so_util.h"
 #include "string.h"
@@ -64,6 +69,7 @@ static struct {
 	char latest[24];
 	u8 latest_dirty;
 	u8 outdated;
+	u8 uploads_idle;	/* idle, Ranked's uploads outstanding: the main loop's online sleep */
 } c;
 
 static const char *const state_names[] = {
@@ -77,7 +83,10 @@ const char *so_client_state_name(SoClientState state)
 
 /* While searching or playing, the kernel's main loop runs above the threads
  * that could hold up the game's polls (online_main_priority) and sleeps longer
- * between passes (online_loop_us); otherwise at its usual 0x50 and 20 us. */
+ * between passes (online_loop_us); otherwise at its usual 0x50 and 20 us.
+ * Idle with Ranked's replays still to upload, it sleeps online_loop_us too (at
+ * its usual priority): its 20 us spin takes the CPU the PUT's TLS needs. The
+ * game's polls still get 20 us (so_main_loop_quick, so_exi_poll_due). */
 volatile u32 so_main_loop_sleep_us = 20;
 volatile u32 so_main_loop_quick;
 
@@ -182,12 +191,22 @@ static void send_queued_pads(void)
 	}
 }
 
+static int online_state(void)
+{
+	return c.state == SO_CLIENT_SEARCHING || c.state == SO_CLIENT_CONNECTING || c.state == SO_CLIENT_CONNECTED;
+}
+
 static void update_main_priority(void)
 {
-	int online = c.state == SO_CLIENT_SEARCHING || c.state == SO_CLIENT_CONNECTING ||
-		c.state == SO_CLIENT_CONNECTED;
+	int online = online_state();
 	int want = online && c.config.online_main_priority ? c.config.online_main_priority : SO_MAIN_THREAD_PRIORITY;
-	so_main_loop_sleep_us = online && c.config.online_loop_us ? c.config.online_loop_us : 20;
+	int uploads = !online && so_rkj_uploads_pending();
+	so_main_loop_sleep_us = (online || uploads) && c.config.online_loop_us ? c.config.online_loop_us : 20;
+	if (uploads != c.uploads_idle) {
+		c.uploads_idle = (u8)uploads;
+		so_log("client: kernel main loop sleeps %u us (%s)", (unsigned)so_main_loop_sleep_us,
+			uploads ? "Ranked's uploads, idle" : "Ranked's uploads over or a game");
+	}
 	if (want == c.main_priority)
 		return;
 	if (so_set_main_thread_priority(want) >= 0) {
@@ -247,6 +266,15 @@ static int open_session_socket(void)
 	return res;
 }
 
+static void forward_logs(int now_anyway);
+
+/* While a Ranked admission waits (the worker taken from the last set's uploads): the log still goes
+ * out every LOG_PERIOD_MS. The network thread, the lock not held. */
+static void admission_pump(void)
+{
+	forward_logs(0);
+}
+
 /* Starts (or restarts) matchmaking. Called with the lock held; drops it
  * while the server's name resolves, since DNS blocks. */
 static void begin_search(void)
@@ -255,36 +283,58 @@ static void begin_search(void)
 	SoStun stun;
 	u32 server = c.config.test_mm_addr;
 	u16 url_port;
-	int res, secure, ws = c.config.mm_url[0] != 0;
+	int res, secure, answers, ranked = c.search.mode == SO_MODE_RANKED, admitted = 0;
+	char seen[16], why[64];
+	const char *refused;
 
 	c.searches++;
 	memset(&stun, 0, sizeof(stun));
-	strlcpy(host, c.config.mm_host, sizeof(host));
 	strlcpy(stun_hosts, c.config.stun_hosts, sizeof(stun_hosts));
-	if (ws) {
-		/* Slippi's WebSocket service (so_mm_ws.c): it never sees the session's
-		 * UDP socket, so that is opened first and STUN servers are asked where
-		 * opponents can reach it. */
-		if (so_mm_parse_url(c.config.mm_url, &secure, host, sizeof(host), &url_port, path, sizeof(path)) < 0) {
-			so_log("client: mm_url is not a ws:// or wss:// address");
-			set_error("Failed to create mm client");
-			return;
-		}
-		if (open_session_socket() < 0) {
-			set_error("Failed to create mm client");
-			return;
-		}
-		so_socket_flush();
+	if (!c.config.mm_url[0]) {
+		/* (config.ini emptied mm_url, or named 3.6.4's retired service, mm_host, and no mm_url after it):
+		 * fail closed, never Slippi's service with a test's settings */
+		so_log("client: no matchmaking service (mm_url is empty): Slippi 3.6.4's, mm_host, is retired; not searching");
+		set_error("Could not reach the Slippi server");
+		return;
 	}
+	refused = so_disc_search_refusal(so_disc_current(), c.search.mode);
+	if (refused) {
+		/* As Slippi Dolphin, before anything else (so_disc.h) */
+		so_log("client: the disc image is on Slippi's list of images known to desync: not searching in this mode");
+		set_error(refused);
+		return;
+	}
+	/* Slippi's WebSocket service (so_mm_ws.c): it never sees the session's
+	 * UDP socket, so that is opened first and STUN servers are asked where
+	 * opponents can reach it. */
+	if (so_mm_parse_url(c.config.mm_url, &secure, host, sizeof(host), &url_port, path, sizeof(path)) < 0) {
+		so_log("client: mm_url is not a ws:// or wss:// address");
+		set_error("Failed to create mm client");
+		return;
+	}
+	if (open_session_socket() < 0) {
+		set_error("Failed to create mm client");
+		return;
+	}
+	so_socket_flush();
 	SO_TRACE(SO_THREAD_NET);
 	SO_STEP("mm resolve");
 	so_mutex_unlock(&c.lock);
 	/* Wired only: over Wi-Fi an IOS send takes 13-18 ms, and the opponent gets
 	 * every input late (so_socket.h). */
-	res = on_wifi(0) ? -100 : ws && server ? 0 : so_resolve(host, &server);
-	if (ws && res == 0) {
-		int answers = so_stun_discover(stun_hosts, &stun, (volatile u8 *)&c.cancel_requested);
-		char seen[16];
+	res = on_wifi(0) ? -100 : server ? 0 : so_resolve(host, &server);
+	if (!ranked) {
+		so_rkj_quiesce();	/* (the worker is the search's; a Ranked search's admission sees to it) */
+		so_rkj_leave();	/* (Ranked's replay pool back to the disc cache) */
+	}
+	if (res == 0 && ranked) {
+		admitted = so_rkj_admit(&c.config, &c.user, (volatile u8 *)&c.cancel_requested, why, sizeof(why),
+			admission_pump);
+		if (admitted < 0)
+			res = -200;
+	}
+	if (res == 0) {
+		answers = so_stun_discover(stun_hosts, &stun, (volatile u8 *)&c.cancel_requested);
 		so_format_ipv4(stun.addr[0], seen, sizeof(seen));
 		if (answers)
 			so_log_private("client: STUN: %d answers, the socket is seen at %s:%u (NAT %s)", answers, seen,
@@ -300,20 +350,19 @@ static void begin_search(void)
 		set_error("Online needs a wired LAN adapter (no Wi-Fi)");
 		return;
 	}
+	if (res == -200) {
+		set_error(why);
+		return;
+	}
+	if (!ranked)
+		so_rkj_other_mode();
 	if (res < 0) {
 		so_log("client: could not resolve %s (%d)", host, res);
 		set_error("Could not reach the Slippi server");
 		return;
 	}
 	SO_TRACE(SO_THREAD_NET);
-	SO_STEP("mm open socket");
-	if (!ws && open_session_socket() < 0) {
-		set_error("Failed to create mm client");
-		return;
-	}
-	SO_TRACE(SO_THREAD_NET);
-	if ((ws ? so_mm_start_ws(&c.config, &c.user, &c.search, server, c.port, &stun) :
-			so_mm_start(&c.config, &c.user, &c.search, server, c.port)) < 0) {
+	if (so_mm_start(&c.config, &c.user, &c.search, server, c.port, &stun) < 0) {
 		set_error(so_mm_error());
 		return;
 	}
@@ -332,7 +381,9 @@ static void step(void)
 		} else if (so_mm_state() == SO_MM_MATCHED) {
 			c.match = *so_mm_result();
 			so_mm_stop();
-			if (so_np_start(&c.match, c.port, &c.config) < 0)
+			if (c.search.mode == SO_MODE_RANKED && so_rkj_assign(&c.match) < 0)
+				set_error("Ranked could not start the set");
+			else if (so_np_start(&c.match, c.port, &c.config) < 0)
 				set_error("Failed to start netplay");
 			else
 				set_state(SO_CLIENT_CONNECTING);
@@ -344,6 +395,9 @@ static void step(void)
 			set_state(SO_CLIENT_CONNECTED);
 		} else if (so_np_status() == SO_NP_FAILED) {
 			so_np_stop();
+			if (c.search.mode == SO_MODE_RANKED)
+				so_rkj_connect_failed();	/* (its set closes with no report past its "connecting", as
+								 * Dolphin's; the new search's admission waits for that one) */
 			if (c.search.mode == SO_MODE_TEAMS) {
 				set_error("Timed out waiting for other players to connect");
 			} else {
@@ -439,6 +493,20 @@ static int logfile_quiet(void)
 		so_pf_idle_ms() >= 300 && !so_fs_wanted();
 }
 
+/* Ranked's replay uploads: between games only, and stopped by the next game (so_ranked_upload.h). Unlike the
+ * log, they go on the screens between a set's games, GameSetup's included: no game running or set up to come,
+ * and the card's lock not wanted. Not held by the disc or the prefetch: the replay comes from RAM, and the
+ * worker is at 0x20, under the disc's threads. */
+static int between_games(void)
+{
+	return !so_exi_game_running() && !so_exi_game_coming() && !so_fs_wanted();
+}
+
+static int game_on(void)
+{
+	return so_exi_game_running() || so_exi_game_coming();
+}
+
 void so_client_log_tick(void)
 {
 	static u32 said_ms, polls, skips, failed_seen, slow_seen, disc_said;
@@ -446,6 +514,8 @@ void so_client_log_tick(void)
 	u32 age = so_exi_poll_age_ms(), now = so_time_ms(), failed, slow;
 	char text[100];
 	so_logfile_quiet = logfile_quiet;
+	so_rup_quiet = between_games;
+	so_rup_in_play = game_on;
 	if (so_exi_in_match()) {
 		/* (a match's scene is there before its first poll, and the last poll then is the game
 		 * before's: only a match that has had polls can have stopped) */
@@ -560,6 +630,9 @@ static u32 NetworkThread(void *unused)
 			send_queued_pads();	/* first: they are the game's inputs */
 			t1 = so_time_us();
 			step();
+			so_rkj_service(&c.config);	/* (Ranked's worker: the player's rank, its reports, its rank, its uploads) */
+			if ((u8)(so_rkj_uploads_pending() && !online_state()) != c.uploads_idle)
+				update_main_priority();
 			t2 = so_time_us();
 			update_status();
 			note_hold(0, t1 - t0);
@@ -582,6 +655,7 @@ static u32 NetworkThread(void *unused)
 		save_latest_version();
 		so_exi_desync_service();	/* (its lines; the card's writes are so_client_log_tick's) */
 		so_exi_start_watch();
+		so_rkj_watch(&c.config);
 	}
 	return 0;
 }
@@ -610,6 +684,13 @@ int so_client_init(void)
 	c.init_ms = so_time_ms();
 	SO_PHASE("init config");
 	res = so_config_load(&c.config, &c.user);
+#if !SO_SELFTEST
+	if (c.config.selftest) {
+		/* (the self-test is in the diagnostic kernel only: this one plays as without the line) */
+		so_log("client: selftest=1 ignored: the self-test is in the diagnostic build only (make SO_SELFTEST=1)");
+		c.config.selftest = 0;
+	}
+#endif
 	if (c.config.chat == 1)
 		c.config.chat = (u8)so_quick_chat_setting();	/* (the loader's setting; config.ini's chat= stands if it is not 1) */
 	so_logfile_init(so_diag_log_setting());	/* (lines before this are in no file: the heap's and the config's) */
@@ -620,10 +701,10 @@ int so_client_init(void)
 	so_step_pause_us = (u32)c.config.diag_step_pause_ms * 1000;
 	so_diag_start(&c.config);
 	if (so_config_is_real_mm(&c.config))
-		so_log("client: matchmaking %s:%u, app version %s, delay %u, chat %u", c.config.mm_host,
-			(unsigned)c.config.mm_port, c.config.app_version, (unsigned)c.config.delay, (unsigned)c.config.chat);
+		so_log("client: matchmaking %s, app version %s, delay %u, chat %u", c.config.mm_url,
+			c.config.app_version, (unsigned)c.config.delay, (unsigned)c.config.chat);
 	else
-		so_log("client: TEST matchmaking server %s:%u, chat %u", c.config.mm_host, (unsigned)c.config.mm_port,
+		so_log("client: TEST matchmaking server %s, chat %u", c.config.mm_url[0] ? c.config.mm_url : "(none)",
 			(unsigned)c.config.chat);
 	on_wifi(0);	/* (for the log: a search asks again) */
 
@@ -646,8 +727,10 @@ int so_client_init(void)
 		if (!c.config.prefetch_off)
 			so_pf_init();
 	}
+#if SO_SELFTEST
 	if (c.config.selftest)
 		so_selftest_start(&c.config);
+#endif
 	return 0;
 }
 
@@ -870,11 +953,11 @@ void so_client_find_match(const SoSearch *search)
 {
 	so_mutex_lock(&c.lock);
 	c.game_asked = 1;
-	if (c.state != SO_CLIENT_OFF && search->mode == SO_MODE_RANKED) {
-		/* SlippWii does not play Ranked (Slippi's protected mode; its set
-		 * rules and reporting are not implemented). The menu hides it
-		 * (tools/ppc/online_menu.s); this is the backstop. */
-		so_log("client: Ranked is not available on SlippWii");
+	if (c.state != SO_CLIENT_OFF && search->mode == SO_MODE_RANKED && so_config_ranked_refused(&c.config, &c.user)) {
+		/* Ranked with settings or an account it may not play with (so_config_ranked_refused: a release
+		 * pointed at another matchmaker or carrying a test's setting, a test build not wholly local); the
+		 * admission (so_ranked_job.h) checks the same again. */
+		so_log("client: Ranked is not available on SlippWii (%s)", so_config_ranked_refused(&c.config, &c.user));
 		c.cancel_requested = 1;
 		c.search_requested = 0;
 		set_error("Ranked is not available on SlippWii");
@@ -940,10 +1023,14 @@ int so_client_open_socket(u16 *port)
 void so_client_stop(void)
 {
 	int waited;
+	so_exi_ranked_stop("the kernel's exit");	/* (a live Ranked set: abandoned, before the network goes) */
+	so_rkj_stop();	/* (abandoned attempted once by the worker, ahead of anything else) */
 	stopping = 1;
 	so_event_signal(&c.wake);
-	for (waited = 0; !stopped_io && waited < 500; waited++)
+	for (waited = 0; (!stopped_io || !so_rkj_stop_done()) && waited < 500; waited++) {
+		so_event_signal(&c.wake);
 		so_sleep_us(1000);
+	}
 	so_log("client: stopped for the exit (%s)", stopped_io ? "no SD writes" : "the network thread did not answer");
 }
 

@@ -91,7 +91,7 @@ def build_wii(run_dir, plan, args, ip):
     for b in args.boot_arg:
         opts += [f'--boot-arg={b}']
     if args.next:
-        opts += ['--next'] + ([] if args.wii_old_mm else ['--next-mm'])
+        opts += ['--next']
     ns = rs.parser().parse_args(opts)
     rs.autoplay_codes = lambda *a, **k: None
     rs.build(run_dir, plan, ns, ip)
@@ -312,8 +312,6 @@ def main():
     ap.add_argument('--next', action='store_true',
                     help="Slippi's development Dolphin (what comes after 3.6.4) and, for the Wii, a build that speaks "
                          'that version (run_sweep.py --next)')
-    ap.add_argument('--wii-old-mm', action='store_true',
-                    help='with --next: the Wii queues the old way (ENet, no TLS session); its game is still the next version')
     ap.add_argument('--timeout-min', type=int, default=30)
     ap.add_argument('--capture', action='store_true', help="record the Wii's video output (capture.mkv)")
     ap.add_argument('--skip-build', help="reuse this run directory's build")
@@ -321,6 +319,8 @@ def main():
     ap.add_argument('--boot-arg', action='append', default=[], metavar='OPTION',
                     help='one more option for tools/build_online_boot.py')
     args = ap.parse_args()
+    if rs.lane.LANE != 1:
+        sys.exit(f'lane {rs.lane.LANE}: lobby runs are on lane 1 only (their addresses and ports are fixed)')
     args.next = args.next or rs.slippi_version.next_release()
     if args.mode == 'teams' and args.players < 3:
         args.players = 4
@@ -361,20 +361,19 @@ def main():
     procs = [rs.start('lobby_mm', [MM, 43114, '--external-ip', '10.0.0.1', '--party-size', args.players,
                                    '--items', args.items, '--order', ','.join(seats),
                                    '--seconds', args.timeout_min * 60 + 120, *ext,
-                                   *(['--ws-port', rs.WS_PORT] if args.next else []),
+                                   '--ws-port', rs.WS_PORT,
                                    *(['--stages', args.stages] if args.stages else [])], run_dir),
              rs.start('mm_front', [sys.executable, '-u', HERE / 'udp_front.py', 43113, 43114], run_dir)]
-    dolphin_env = {}
-    if args.next:
-        # Slippi's development Dolphins queue over the WebSocket service (no TLS for them), the Wii through
-        # TLS in front of it; STUN stand-ins for both (run_sweep.py --next has the same)
-        dolphin_env = {'env': dolphin_copy.next_env(f'ws://127.0.0.1:{rs.WS_PORT}/v1/queue')}
-        procs.append(rs.start('stun', [sys.executable, '-u', HERE / 'stun_fake.py', *rs.STUN_PORTS,
-                                       dolphin_copy.NEXT_STUN_PORTS[0]], run_dir))
-        if args.wii_ip:
-            procs.append(rs.start('tls_front', [sys.executable, '-u', HERE / 'tls_front.py', '--dir', run_dir, '--listen',
-                                                rs.TLS_PORT, '--backend', f'127.0.0.1:{rs.WS_PORT}', '--host', rs.NEXT_HOST],
-                                  run_dir))
+    # The Wii queues over the WebSocket service, through TLS in front of it (3.6.4's ENet service is retired
+    # for it); with --next Slippi's development Dolphins do too (no TLS for them). STUN stand-ins for both
+    # (run_sweep.py has the same).
+    dolphin_env = {'env': dolphin_copy.next_env(f'ws://127.0.0.1:{rs.WS_PORT}/v1/queue')} if args.next else {}
+    procs.append(rs.start('stun', [sys.executable, '-u', HERE / 'stun_fake.py', *rs.STUN_PORTS,
+                                   *(dolphin_copy.NEXT_STUN_PORTS[:1] if args.next else [])], run_dir))
+    if args.wii_ip:
+        procs.append(rs.start('tls_front', [sys.executable, '-u', HERE / 'tls_front.py', '--dir', run_dir, '--listen',
+                                            rs.TLS_PORT, '--backend', f'127.0.0.1:{rs.WS_PORT}', '--host', rs.NEXT_HOST],
+                              run_dir))
     if args.net:
         # (lobby_relay.py: each copy at a loopback address for the other copies and, for the Wii, at this
         # PC's address; the Wii at 127.0.0.2 for the copies)

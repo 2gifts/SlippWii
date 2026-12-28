@@ -90,6 +90,15 @@ ui:
 	.string	"Show Ping"		# 0x94
 	.balign	4
 	.float	80			# 0xA0 its column, right of Rumble's
+	.float	70			# 0xA4 the upload line: x, as Slippi's "Press Z" lines
+	.float	152.5			# 0xA8 y: Slippi's chat line, empty while searching
+	.byte	0			# 0xAC its subtext
+	.byte	0			# 0xAD shown
+	.byte	0			# 0xAE frames to its next 0xE6
+	.byte	0			# 0xAF (an empty string: the line hidden)
+	.string	"Uploading replays, then search"	# 0xB0 (30 letters: Slippi's lines wrap past 30)
+	.balign	4
+	.float	130			# 0xD0 label y, Ranked: below Slippi's rank badge (RankInfo.c), in the panel's empty band
 
 # GObj process: think(gobj)
 think:

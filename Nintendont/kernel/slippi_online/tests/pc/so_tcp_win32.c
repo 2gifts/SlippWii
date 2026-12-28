@@ -71,7 +71,7 @@ int so_tcp_open(u32 addr, u16 port, u32 timeout_ms, volatile int *cancel)
 	return 0;
 }
 
-int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms)
+int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms, volatile int *cancel)
 {
 	u32 start = so_time_ms(), done = 0;
 	if (sock == INVALID_SOCKET)
@@ -85,6 +85,8 @@ int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms)
 		}
 		if (WSAGetLastError() != WSAEWOULDBLOCK)
 			return -WSAGetLastError();
+		if (cancel && *cancel)
+			return SO_TCP_CANCELLED;
 		if (so_time_ms() - start >= timeout_ms)
 			return SO_TCP_TIMEOUT;
 		wait_for(sock, 1, 10);

@@ -111,7 +111,7 @@ int so_tcp_open(u32 addr, u16 port, u32 timeout_ms, volatile int *cancel)
 	return 0;
 }
 
-int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms)
+int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms, volatile int *cancel)
 {
 	struct sendto_params *sp;
 	u32 start = so_time_ms(), done = 0;
@@ -135,6 +135,8 @@ int so_tcp_send(const u8 *data, u32 len, u32 timeout_ms)
 		}
 		if (res != 0 && res != E_AGAIN)
 			return res;
+		if (cancel && *cancel)
+			return SO_TCP_CANCELLED;
 		if (so_time_ms() - start >= timeout_ms)
 			return SO_TCP_TIMEOUT;
 		so_sleep_us(STEP_US);

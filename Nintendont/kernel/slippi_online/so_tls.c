@@ -26,8 +26,65 @@ static Tls *tls;	/* on the online heap while a secure stream is open */
 static int is_open, is_secure, last_error;
 static volatile int *cancel_flag;
 static SoTlsStats stats;
-static u8 test_root[65];
-static int test_root_set;
+/* so_tls_limit: every wait on the stream ends by `limit_end`, and a send is called off too */
+static u8 limited, resume_next, chacha_next;
+static u32 limit_end;
+
+/* so_tls_resume's sessions: the last full handshake's with each of two origins (host, port, and whether
+ * a test root was trusted: a session made under one is never offered to the same name under Slippi's
+ * roots alone). On the online heap from the first one kept. */
+#define SESSIONS 2
+typedef struct {
+	char host[64];
+	u16 port;
+	u8 test, used;	/* used: 0 empty, else the higher the newer */
+	br_ssl_session_parameters p;
+} Session;
+static Session *sessions;
+
+static Session *session_for(const char *host, u16 port, const u8 *test_root)
+{
+	u32 i;
+	for (i = 0; sessions && i < SESSIONS; i++)
+		if (sessions[i].used && sessions[i].port == port && sessions[i].test == (test_root != NULL) &&
+		    !strcmp(sessions[i].host, host))
+			return &sessions[i];
+	return NULL;
+}
+
+static void session_drop(Session *s)
+{
+	memset(s, 0, sizeof(*s));	/* (the master secret) */
+}
+
+/* A full handshake's session, kept for the next stream to the same origin (the older of two replaced). */
+static void session_keep(const char *host, u16 port, const u8 *test_root, const br_ssl_session_parameters *p)
+{
+	Session *s = session_for(host, port, test_root);
+	u32 i, newest = 0;
+	if (!p->session_id_len || strlen(host) >= sizeof(s->host))
+		return;
+	if (!sessions && (sessions = (Session *)so_malloc(SESSIONS * sizeof(Session))) != NULL)
+		memset(sessions, 0, SESSIONS * sizeof(Session));
+	if (!sessions)
+		return;
+	for (i = 0; i < SESSIONS; i++)
+		if (sessions[i].used > newest)
+			newest = sessions[i].used;
+	if (!s)
+		s = sessions[0].used <= sessions[1].used ? &sessions[0] : &sessions[1];
+	if (newest >= 250) {	/* (renumbered before the count runs out) */
+		for (i = 0; i < SESSIONS; i++)
+			sessions[i].used = sessions[i].used ? 1 : 0;
+		newest = 1;
+	}
+	session_drop(s);
+	strlcpy(s->host, host, sizeof(s->host));
+	s->port = port;
+	s->test = test_root != NULL;
+	s->p = *p;
+	s->used = (u8)(newest + 1);
+}
 /* "CN=SlippWii Test Root" as a certificate holds it */
 static const unsigned char test_root_dn[] = {
 	0x30, 0x1D, 0x31, 0x1B, 0x30, 0x19, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0C, 0x12,
@@ -35,9 +92,16 @@ static const unsigned char test_root_dn[] = {
 };
 
 /* The seed's pool: whatever unpredictable bytes come by are hashed in, and
- * each handshake takes the pool's hash with the time. */
+ * each handshake takes the pool's hash with the time. The worker's alone (and
+ * the network thread's while the worker is idle): so_tls_random, on the pad
+ * path, never touches it. It takes a seed from it through `handoff` instead,
+ * one way: the worker fills it only while empty, the pad path empties it. */
 static br_sha256_context pool;
 static int pool_ready;
+static u8 handoff[32];
+static volatile int handoff_full;
+
+#define BARRIER() __asm__ __volatile__("" ::: "memory")
 
 void so_tls_add_entropy(const void *data, u32 len)
 {
@@ -53,6 +117,18 @@ void so_tls_add_entropy(const void *data, u32 len)
 		br_sha256_update(&pool, data, len);
 }
 
+/* Worker side of the handoff: a fresh seed for so_tls_random, if it took the last. */
+static void hand_off(void)
+{
+	br_sha256_context copy;
+	if (handoff_full)
+		return;
+	copy = pool;	/* (the handshake's seed was taken before its timing went in) */
+	br_sha256_out(&copy, handoff);
+	BARRIER();
+	handoff_full = 1;
+}
+
 void so_tls_random(u8 *out, u32 len)
 {
 	static br_sha256_context own;
@@ -60,17 +136,24 @@ void so_tls_random(u8 *out, u32 len)
 	static u32 calls;
 	unsigned char digest[32];
 	br_sha256_context copy;
-	u32 mix[3];
+	u32 mix[4];
 	if (!ready) {
-		so_tls_add_entropy(&calls, sizeof(calls));
-		own = pool;
+		br_sha256_init(&own);
 		ready = 1;
+	}
+	if (handoff_full) {
+		BARRIER();
+		br_sha256_update(&own, handoff, sizeof(handoff));
+		memset(handoff, 0, sizeof(handoff));
+		BARRIER();
+		handoff_full = 0;
 	}
 	while (len) {
 		u32 take = len < 16 ? len : 16;	/* (half of each hash is given out) */
 		mix[0] = calls++;
 		mix[1] = so_ticks();
 		mix[2] = so_random();
+		mix[3] = (u32)so_time_us();
 		br_sha256_update(&own, mix, sizeof(mix));
 		copy = own;
 		br_sha256_out(&copy, digest);
@@ -78,13 +161,6 @@ void so_tls_random(u8 *out, u32 len)
 		out += take;
 		len -= take;
 	}
-}
-
-void so_tls_set_test_root(const u8 *point)
-{
-	test_root_set = point != NULL;
-	if (point)
-		memcpy(test_root, point, sizeof(test_root));
 }
 
 static const uint16_t suites[] = {
@@ -96,7 +172,7 @@ static const uint16_t suites[] = {
 	BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 };
 
-static void profile(Tls *t, const char *host)
+static void profile(Tls *t, const char *host, const u8 *test_root, const Session *offer)
 {
 	br_ssl_client_context *cc = &t->cc;
 	br_x509_minimal_context *xc = &t->xc;
@@ -105,21 +181,21 @@ static void profile(Tls *t, const char *host)
 	br_sha256_context copy;
 
 	memcpy(t->anchors, so_tls_roots, sizeof(so_tls_roots));
-	if (test_root_set) {
+	if (test_root) {
 		br_x509_trust_anchor *a = &t->anchors[n++];
 		a->dn.data = (unsigned char *)test_root_dn;
 		a->dn.len = sizeof(test_root_dn);
 		a->flags = BR_X509_TA_CA;
 		a->pkey.key_type = BR_KEYTYPE_EC;
 		a->pkey.key.ec.curve = BR_EC_secp256r1;
-		a->pkey.key.ec.q = test_root;
-		a->pkey.key.ec.qlen = sizeof(test_root);
+		a->pkey.key.ec.q = (unsigned char *)test_root;
+		a->pkey.key.ec.qlen = 65;
 	}
 
 	br_ssl_client_zero(cc);
 	br_ssl_engine_set_versions(&cc->eng, BR_TLS12, BR_TLS12);
 	br_x509_minimal_init(xc, &br_sha256_vtable, t->anchors, n);
-	br_ssl_engine_set_suites(&cc->eng, suites, sizeof(suites) / sizeof(suites[0]));
+	br_ssl_engine_set_suites(&cc->eng, suites, chacha_next ? 2 : sizeof(suites) / sizeof(suites[0]));	/* (ChaCha's first) */
 	br_ssl_engine_set_rsavrfy(&cc->eng, &br_rsa_i31_pkcs1_vrfy);
 	br_ssl_engine_set_ec(&cc->eng, &br_ec_prime_i31);
 	br_ssl_engine_set_ecdsa(&cc->eng, &br_ecdsa_i31_vrfy_asn1);
@@ -140,10 +216,10 @@ static void profile(Tls *t, const char *host)
 	br_ssl_engine_set_x509(&cc->eng, &xc->vtable);
 	br_ssl_engine_set_buffer(&cc->eng, t->iobuf, sizeof(t->iobuf), 0);
 
-	/* The seed: the pool so far, the time, the generator of the session. */
-	mix[0] = so_random();
+	/* The seed: the pool so far, the time (not so_random: the pad path's). */
+	mix[0] = (u32)so_time_us();
 	mix[1] = so_ticks();
-	mix[2] = so_random();
+	mix[2] = (u32)(size_t)host;
 	mix[3] = (u32)(size_t)t;
 	so_tls_add_entropy(mix, sizeof(mix));
 	copy = pool;
@@ -152,7 +228,24 @@ static void profile(Tls *t, const char *host)
 	so_tls_add_entropy(seed, sizeof(seed));	/* (the next seed is another) */
 	memset(seed, 0, sizeof(seed));
 
-	br_ssl_client_reset(cc, host, 0);
+	if (offer)
+		br_ssl_engine_set_session_parameters(&cc->eng, &offer->p);
+	br_ssl_client_reset(cc, host, offer != NULL);
+}
+
+/* A wait of `ms`, cut to what is left of so_tls_limit's time. */
+static u32 wait_ms(u32 ms)
+{
+	s32 left = (s32)(limit_end - so_time_ms());
+	if (!limited)
+		return ms;
+	return left <= 0 ? 0 : (u32)left < ms ? (u32)left : ms;
+}
+
+/* Sends with so_tls_limit's time and cancel when it is set. */
+static int send_raw(const u8 *data, u32 len)
+{
+	return so_tcp_send(data, len, wait_ms(5000), limited ? cancel_flag : NULL);
 }
 
 /* Runs the engine until it can take (BR_SSL_SENDAPP) or has (BR_SSL_RECVAPP)
@@ -161,6 +254,7 @@ static int pump(unsigned want, u32 timeout_ms)
 {
 	br_ssl_engine_context *eng = &tls->cc.eng;
 	u32 start = so_time_ms();
+	timeout_ms = wait_ms(timeout_ms);
 	for (;;) {
 		unsigned state = br_ssl_engine_current_state(eng);
 		unsigned char *buf;
@@ -172,7 +266,7 @@ static int pump(unsigned want, u32 timeout_ms)
 		}
 		if (state & BR_SSL_SENDREC) {
 			buf = br_ssl_engine_sendrec_buf(eng, &len);
-			n = so_tcp_send(buf, (u32)len, 5000);
+			n = send_raw(buf, (u32)len);
 			if (n < 0)
 				return n;
 			stats.sent += (u32)n;
@@ -199,16 +293,20 @@ static int pump(unsigned want, u32 timeout_ms)
 	}
 }
 
-int so_tls_open(const char *host, u32 addr, u16 port, int secure, u32 timeout_ms, volatile int *cancel)
+static void shut(void);
+
+int so_tls_open(const char *host, u32 addr, u16 port, int secure, const u8 *test_root, u32 timeout_ms,
+	volatile int *cancel)
 {
 	u32 start = so_time_ms();
+	Session *offer;
 	int res;
 
-	so_tls_close();
+	shut();
 	memset(&stats, 0, sizeof(stats));
 	last_error = 0;
 	cancel_flag = cancel;
-	res = so_tcp_open(addr, port, timeout_ms, cancel);
+	res = so_tcp_open(addr, port, wait_ms(timeout_ms), cancel);
 	stats.connect_ms = so_time_ms() - start;
 	so_tls_add_entropy(&stats, sizeof(stats));
 	if (res < 0)
@@ -222,19 +320,43 @@ int so_tls_open(const char *host, u32 addr, u16 port, int secure, u32 timeout_ms
 		so_tls_close();
 		return SO_TLS_NO_MEMORY;
 	}
-	profile(tls, host);
+	offer = resume_next ? session_for(host, port, test_root) : NULL;
+	if (offer && chacha_next && (offer->p.cipher_suite | 1) != 0xCCA9)
+		offer = NULL;	/* (an AES-GCM session, a fallback's: a ChaCha-only hello can't resume it, RFC 5246 7.4.1.2) */
+	profile(tls, host, test_root, offer);
+	stats.offered = offer != NULL;
 	start = so_time_ms();
 	res = pump(BR_SSL_SENDAPP, timeout_ms);
 	stats.handshake_ms = so_time_ms() - start;
 	if (res <= 0) {
 		if (!last_error)
 			last_error = br_ssl_engine_last_error(&tls->cc.eng);
+		if (offer)
+			session_drop(offer);	/* (the next one is a full handshake) */
 		so_tls_close();
 		return res < 0 ? res : SO_TCP_TIMEOUT;
 	}
 	stats.suite = tls->cc.eng.session.cipher_suite;
 	stats.version = tls->cc.eng.session.version;
+	/* Resumed when the server answered with the session ID offered (RFC 5246 7.4.1.3); otherwise it
+	 * declined, the handshake was a full one, and its session is kept instead. */
+	stats.resumed = offer && tls->cc.eng.session.session_id_len == offer->p.session_id_len &&
+		!memcmp(tls->cc.eng.session.session_id, offer->p.session_id, offer->p.session_id_len);
+	if (resume_next && !stats.resumed) {
+		br_ssl_session_parameters p;
+		br_ssl_engine_get_session_parameters(&tls->cc.eng, &p);
+		session_keep(host, port, test_root, &p);
+		memset(&p, 0, sizeof(p));
+	}
+	so_tls_add_entropy(&stats, sizeof(stats));	/* (the handshake's timing) */
+	hand_off();
 	return 0;
+}
+
+void so_tls_limit(u32 ms)
+{
+	limited = 1;
+	limit_end = so_time_ms() + ms;
 }
 
 int so_tls_write(const u8 *data, u32 len)
@@ -243,7 +365,7 @@ int so_tls_write(const u8 *data, u32 len)
 	if (!is_open)
 		return SO_TCP_CLOSED;
 	if (!is_secure)
-		return so_tcp_send(data, len, 5000);
+		return send_raw(data, len);
 	while (done < len) {
 		unsigned char *buf;
 		size_t room;
@@ -284,7 +406,7 @@ int so_tls_read(u8 *buf, u32 size, u32 timeout_ms)
 	return (int)len;
 }
 
-void so_tls_close(void)
+static void shut(void)
 {
 	if (tls) {
 		if (so_tcp_is_open() && !(br_ssl_engine_current_state(&tls->cc.eng) & BR_SSL_CLOSED)) {
@@ -294,7 +416,7 @@ void so_tls_close(void)
 			br_ssl_engine_close(&tls->cc.eng);
 			if (br_ssl_engine_current_state(&tls->cc.eng) & BR_SSL_SENDREC) {
 				buf = br_ssl_engine_sendrec_buf(&tls->cc.eng, &len);
-				so_tcp_send(buf, (u32)len, 200);
+				so_tcp_send(buf, (u32)len, wait_ms(200), NULL);
 			}
 		}
 		/* (the keys of the session) */
@@ -304,6 +426,24 @@ void so_tls_close(void)
 	}
 	so_tcp_close();
 	is_open = 0;
+}
+
+void so_tls_resume(void)
+{
+	resume_next = 1;
+}
+
+void so_tls_chacha(void)
+{
+	chacha_next = 1;
+}
+
+void so_tls_close(void)
+{
+	shut();
+	limited = 0;
+	resume_next = 0;
+	chacha_next = 0;
 }
 
 int so_tls_error(void)

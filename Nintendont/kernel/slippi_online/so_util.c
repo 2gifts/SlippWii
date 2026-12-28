@@ -197,6 +197,30 @@ int so_net_is_wifi(int got, u32 link, u32 flags)
 	return (got & 1) && (link == SO_LINK_WIFI_UP || link == SO_LINK_WIFI_DOWN);
 }
 
+int so_encode_connect_code(const char *code, u8 *out, int size)
+{
+	int n = 0;
+	for (; *code; code++) {
+		u16 sj;
+		char ch = *code;
+		if (ch >= 'a' && ch <= 'z')
+			ch = (char)(ch - 'a' + 'A');
+		if (ch >= 'A' && ch <= 'Z')
+			sj = (u16)(0x8260 + (ch - 'A'));
+		else if (ch >= '0' && ch <= '9')
+			sj = (u16)(0x824F + (ch - '0'));
+		else if (ch == '#')
+			sj = 0x8194;
+		else
+			return -1;
+		if (n + 2 > size)
+			return -1;
+		out[n++] = (u8)(sj >> 8);
+		out[n++] = (u8)sj;
+	}
+	return n;
+}
+
 int so_version_cmp(const char *a, const char *b)
 {
 	long x[3], y[3];

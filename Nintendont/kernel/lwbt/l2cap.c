@@ -217,7 +217,7 @@ err_t l2cap_write(struct bd_addr *bdaddr, struct pbuf *p, u16_t len)
  * Parses the received message handles it.
  */
 /*-----------------------------------------------------------------------------------*/
-void l2cap_process_sig(struct pbuf *q, struct l2cap_hdr *l2caphdr, struct bd_addr *bdaddr)
+KERNEL_COLD void l2cap_process_sig(struct pbuf *q, struct l2cap_hdr *l2caphdr, struct bd_addr *bdaddr)
 {
 	struct l2cap_sig_hdr *sighdr;
 	struct l2cap_sig *sig = NULL;
@@ -920,7 +920,7 @@ static u16_t l2cap_cid_alloc(void)
  * any of the L2CAP PCB lists.
  */
 /*-----------------------------------------------------------------------------------*/
-struct l2cap_pcb* l2cap_new(void)
+KERNEL_COLD struct l2cap_pcb* l2cap_new(void)
 {
 	struct l2cap_pcb *pcb;
 
@@ -987,7 +987,7 @@ err_t l2cap_close(struct l2cap_pcb *pcb)
  * Closes all active and listening L2CAP protocol control blocks.
  */
 /*-----------------------------------------------------------------------------------*/
-void l2cap_reset_all(void)
+KERNEL_COLD void l2cap_reset_all(void)
 { 
 	struct l2cap_pcb *pcb, *tpcb;
 	struct l2cap_pcb_listen *lpcb, *tlpcb;
@@ -1026,7 +1026,7 @@ void l2cap_reset_all(void)
  * Assembles the signalling packet and passes it to the lower layer.
  */
 /*-----------------------------------------------------------------------------------*/
-err_t l2cap_signal(struct l2cap_pcb *pcb, u8_t code, u16_t ursp_id, struct bd_addr *remote_bdaddr, struct pbuf *data)
+KERNEL_COLD err_t l2cap_signal(struct l2cap_pcb *pcb, u8_t code, u16_t ursp_id, struct bd_addr *remote_bdaddr, struct pbuf *data)
 {
 	struct l2cap_sig *sig;
 	struct l2cap_sig_hdr *sighdr;
@@ -1171,7 +1171,7 @@ err_t l2ca_connect_req(struct l2cap_pcb *pcb, struct bd_addr *bdaddr, u16_t psm,
  * timeouts. Also specify the function to be called when a confirm has been received.
  */
 /*-----------------------------------------------------------------------------------*/
-err_t l2ca_config_req(struct l2cap_pcb *pcb)
+KERNEL_COLD err_t l2ca_config_req(struct l2cap_pcb *pcb)
 {
 	struct pbuf *p, *q;
 	struct l2cap_cfgopt_hdr *opthdr;
@@ -1249,7 +1249,7 @@ err_t l2ca_config_req(struct l2cap_pcb *pcb)
  * when a confirm is received
  */
 /*-----------------------------------------------------------------------------------*/
-err_t l2ca_disconnect_req(struct l2cap_pcb *pcb, err_t (* l2ca_disconnect_cfm)(void *arg, struct l2cap_pcb *pcb))
+KERNEL_COLD err_t l2ca_disconnect_req(struct l2cap_pcb *pcb, err_t (* l2ca_disconnect_cfm)(void *arg, struct l2cap_pcb *pcb))
 {
 	struct pbuf *data;
 	err_t ret;
@@ -1361,7 +1361,7 @@ err_t l2ca_ping(struct bd_addr *bdaddr, struct l2cap_pcb *tpcb,
  * Confirms the request to establish a lower layer (Baseband) connection.
  */
 /*-----------------------------------------------------------------------------------*/
-void lp_connect_cfm(struct bd_addr *bdaddr, u8_t encrypt_mode, err_t err)
+KERNEL_COLD void lp_connect_cfm(struct bd_addr *bdaddr, u8_t encrypt_mode, err_t err)
 {
 	struct l2cap_pcb *pcb;
 	struct pbuf *data;
@@ -1417,7 +1417,7 @@ void lp_connect_ind(struct bd_addr *bdaddr)
  * timeout event..
  */
 /*-----------------------------------------------------------------------------------*/
-void lp_disconnect_ind(struct bd_addr *bdaddr,u8_t reason)
+KERNEL_COLD void lp_disconnect_ind(struct bd_addr *bdaddr,u8_t reason)
 {
 	struct l2cap_pcb *pcb, *tpcb;
 	err_t ret;
@@ -1491,7 +1491,7 @@ void l2cap_arg(struct l2cap_pcb *pcb, void *arg)
  * connection request.
  */
 /*-----------------------------------------------------------------------------------*/
-err_t l2cap_connect_ind(struct l2cap_pcb *npcb, struct bd_addr *bdaddr, u16_t psm,err_t (* l2ca_connect_ind)(void *arg, struct l2cap_pcb *pcb, err_t err))
+KERNEL_COLD err_t l2cap_connect_ind(struct l2cap_pcb *npcb, struct bd_addr *bdaddr, u16_t psm,err_t (* l2ca_connect_ind)(void *arg, struct l2cap_pcb *pcb, err_t err))
 {
 	struct l2cap_pcb_listen *lpcb;
 

@@ -35,6 +35,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "ff_utf8.h"
 #include "md5.h"
 #include "md5_db.h"
+#include "disc_check.h"
+#include "slippwii.h"
 
 // Dark gray for grayed-out menu items.
 #define DARK_GRAY 0x666666FF
@@ -50,6 +52,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 // MD5 verification state.
 typedef struct _MD5VerifyState_t {
 	bool supported;		// True if MD5 verification is supported.
+	bool use_db;		// True for a 1:1 image: its MD5 is looked up in gcn_md5.txt.
 	bool running;		// True if MD5 calculation is currently in progress.
 	bool cancelled;		// True if MD5 calculation was cancelled.
 	bool calculated;	// True if the MD5 has been calculated.
@@ -72,8 +75,11 @@ typedef struct _MD5VerifyState_t {
 		char *title;
 	} db_entry;
 
-	// MD5 state.
-	md5_state_t state;
+	// MD5 state (disc_check.c: the same reading the digest for Ranked
+	// gets; SlippWii keeps it for later boots when the image is Melee's).
+	DcHash hash;
+	DcIdentity id;		// The file when it was opened.
+	bool id_ok;
 	md5_byte_t digest[16];
 	double time_start;
 	double time_end;
@@ -186,14 +192,14 @@ static void DrawGameInfoScreen(const gameinfo *gi, const MD5VerifyState_t *md5)
 	PrintFormat(DEFAULT_SIZE, DiscFormatColors[disc_format],
 		MENU_POS_X+(10*10), MENU_POS_Y + 20*11, "%s", formats[disc_format]);
 
-	// Is this a 1:1 disc image?
+	// Is this a disc image file?
 	if (md5->supported) {
 		// Print the MD5 status.
 		if (md5->calculated) {
 			// MD5 has been calculated.
 			PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*13,
 				"MD5: %.32s (%0.1fs)", md5->md5_str, md5->time_diff);
-			if (md5->db_status == MD5_DB_OK) {
+			if (md5->use_db && md5->db_status == MD5_DB_OK) {
 				if (md5->db_entry.id6 && md5->db_entry.revision && md5->db_entry.title) {
 					PrintFormat(DEFAULT_SIZE, DiscFormatColors[2], MENU_POS_X, MENU_POS_Y + 20*14,
 						"*** Verified: %s", md5->db_entry.title);
@@ -232,7 +238,7 @@ static void DrawGameInfoScreen(const gameinfo *gi, const MD5VerifyState_t *md5)
 				"MD5: Not calculated (press A to calculate)");
 		}
 
-		if (md5->db_status != MD5_DB_OK) {
+		if (md5->use_db && md5->db_status != MD5_DB_OK) {
 			// MD5 database error.
 			const char *errmsg;
 			switch (md5->db_status) {
@@ -259,11 +265,11 @@ static void DrawGameInfoScreen(const gameinfo *gi, const MD5VerifyState_t *md5)
 				"WARNING: MD5 database error: %s.", errmsg);
 		}
 	} else {
-		// Not a 1:1 disc image.
+		// An extracted game: no file to hash.
 		PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*13,
 			"MD5 verification is disabled for this game because");
 		PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20*14,
-			"it is not a 1:1 full dump.");
+			"it is an extracted game, not a disc image file.");
 	}
 
 	// TODO: There's a request to determine the DSP.
@@ -356,7 +362,8 @@ static void OpenDiscImage(const gameinfo *gi, MD5VerifyState_t *md5)
 	md5->time_start = tv.tv_sec + ((double)tv.tv_usec / 1000000.0f);
 
 	// File is open.
-	md5_init(&md5->state);
+	md5->id_ok = (SlippWii_DiscIdentity(gi->Path, f_gcm, &md5->id) == 0);
+	dc_hash_begin(&md5->hash, (uint32_t)md5->image_size);
 	md5->running = true;
 	md5->cancelled = false;
 }
@@ -376,6 +383,17 @@ static void CloseDiscImage(MD5VerifyState_t *md5)
 }
 
 /**
+ * Read from the disc image (disc_check.h's dc_read_fn).
+ */
+static int ReadDiscImage(void *ctx, uint8_t *buf, uint32_t want, uint32_t *got)
+{
+	UINT read = 0;
+	FRESULT res = f_read((FIL*)ctx, buf, want, &read);
+	*got = read;
+	return (res == FR_OK ? 0 : -1);
+}
+
+/**
  * Process a megabyte of the disc image for MD5 verification.
  * @param gi Game to verify.
  * @param md5 MD5VerifyState_t
@@ -386,42 +404,41 @@ static PDI_RESULT ProcessDiscImage(const gameinfo *gi, MD5VerifyState_t *md5)
 	if (!md5->running)
 		return PDI_FINISHED;
 
-	FIL *const f_gcm = &md5->f_gcm;
+	// Read from the disc image and hash it.
+	const u32 old_mb = md5->image_read / (1024*1024);
+	int res = dc_hash_step(&md5->hash, ReadDiscImage, &md5->f_gcm, md5->buf, MD5_BUF_SZ);
+	md5->image_read = md5->hash.done;
+	const u32 new_mb = md5->image_read / (1024*1024);
 
-	// Read from the disc image.
-	UINT read;
-	FRESULT res = f_read(f_gcm, md5->buf, MD5_BUF_SZ, &read);
-	if (res != FR_OK) {
-		// Read error.
+	if (res == DC_MORE) {
+		// More data to process.
+		return (old_mb == new_mb ? PDI_NOT_DONE : PDI_NOT_DONE_MB);
+	}
+	if (res != DC_DONE) {
+		// Read error, or the file was not the size it had when opened.
 		CloseDiscImage(md5);
 		md5->running = false;
 		md5->gcm_read_error = true;
 		return PDI_ERROR;
 	}
 
-	const u32 old_mb = md5->image_read / (1024*1024);
-	if (read > 0) {
-		// Process the data.
-		md5_append(&md5->state, (const md5_byte_t*)md5->buf, read);
-		md5->image_read += read;
-	}
-	const u32 new_mb = md5->image_read / (1024*1024);
-
-	if (f_eof(f_gcm)) {
+	{
 		// End of file.
 		CloseDiscImage(md5);
 		md5->running = false;
 		md5->calculated = true;
-
-		// Finish the MD5 calculations.
-		md5_finish(&md5->state, md5->digest);
+		memcpy(md5->digest, md5->hash.digest, sizeof(md5->digest));
 
 		// Convert the MD5 to a string.
 		md5_to_str(md5->md5_str, md5->digest);
 
+		// SlippWii: NTSC Melee 1.02's digests are kept, as the boot's check keeps them (slippwii.c).
+		if (md5->id_ok)
+			SlippWii_RememberDisc(gi->Path, &md5->id, md5->digest, md5->hash.sha1);
+
 		// Look up the MD5 in the database.
 		char *db_line = NULL;
-		if (md5->db_status == MD5_DB_OK) {
+		if (md5->use_db && md5->db_status == MD5_DB_OK) {
 			db_line = FindMD5(&md5->md5_db, md5->md5_str);
 		}
 		if (db_line) {
@@ -464,9 +481,6 @@ static PDI_RESULT ProcessDiscImage(const gameinfo *gi, MD5VerifyState_t *md5)
 		md5->time_diff = md5->time_end - md5->time_start;
 		return PDI_FINISHED;
 	}
-
-	// More data to process.
-	return (old_mb == new_mb ? PDI_NOT_DONE : PDI_NOT_DONE_MB);
 }
 
 /**
@@ -479,9 +493,12 @@ void ShowGameInfo(const gameinfo *gi)
 
 	// Initialize the MD5 verification state.
 	memset(&md5, 0, sizeof(md5));
-	// If the selected game is 1:1, allow MD5 verification.
-	md5.supported = ((gi->Flags & GIFLAG_FORMAT_MASK) == GIFLAG_FORMAT_FULL);
-	if (md5.supported) {
+	// Any disc image file can be verified: its MD5 is that of the file as
+	// stored, as Slippi Dolphin computes it (SlippWii, for Ranked). Only a
+	// 1:1 image's MD5 is in the database.
+	md5.supported = ((gi->Flags & GIFLAG_FORMAT_MASK) != GIFLAG_FORMAT_FST);
+	md5.use_db = ((gi->Flags & GIFLAG_FORMAT_MASK) == GIFLAG_FORMAT_FULL);
+	if (md5.use_db) {
 		// 1:1 image. MD5 can be checked.
 		// Load the database.
 		md5.db_status = LoadMD5Database(&md5.md5_db);

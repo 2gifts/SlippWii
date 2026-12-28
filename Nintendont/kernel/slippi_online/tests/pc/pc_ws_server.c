@@ -7,6 +7,10 @@
  * PROXY protocol line ("PROXY TCP4 <source> <dest> <port> <port>\r\n") so
  * that the server still learns where the client is, as a real service
  * behind a load balancer does.
+ *
+ * The upgrade's User-Agent header is kept for each connection (SlippWii is to
+ * name itself "SlippWii/<version>" there: the maintainer's decision for
+ * Ranked); a connection without one is taken all the same.
  */
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -23,6 +27,8 @@ typedef struct {
 	SOCKET s;
 	int open, upgraded;
 	char peer[20];
+	char user_agent[64];	/* the upgrade's User-Agent, printable ASCII, cut to fit; "" without one */
+	int has_user_agent;
 	u8 rx[BUF];
 	u32 have;
 } Conn;
@@ -52,6 +58,11 @@ int ws_server_open(u16 port)
 const char *ws_server_peer(int conn)
 {
 	return conns[conn].peer;
+}
+
+const char *ws_server_user_agent(int conn)
+{
+	return conns[conn].has_user_agent ? conns[conn].user_agent : NULL;
 }
 
 void ws_server_drop(int conn)
@@ -125,6 +136,32 @@ static void base64(const u8 *in, u32 len, char *out)
 	*out = '\0';
 }
 
+/* The User-Agent header among the request's header lines [head, end), its name
+ * in any case, kept as printable ASCII and cut to fit. */
+static void keep_user_agent(Conn *c, const char *head, const char *end)
+{
+	const char *line = strstr(head, "\r\n");
+	while (line && line + 2 < end) {
+		const char *at = line + 2, *eol = strstr(at, "\r\n");
+		if (!eol || eol > end)
+			eol = end;
+		if (eol - at >= 11 && !_strnicmp(at, "User-Agent:", 11)) {
+			u32 n = 0;
+			at += 11;
+			while (at < eol && (*at == ' ' || *at == '\t'))
+				at++;
+			for (; at < eol && n + 1 < sizeof(c->user_agent); at++)
+				c->user_agent[n++] = *at >= 0x20 && *at < 0x7F ? *at : '?';
+			while (n && c->user_agent[n - 1] == ' ')
+				n--;
+			c->user_agent[n] = '\0';
+			c->has_user_agent = 1;
+			return;
+		}
+		line = eol;
+	}
+}
+
 /* The HTTP upgrade (after an optional PROXY line): 1 done, 0 more bytes needed, -1 not one. */
 static int upgrade(Conn *c)
 {
@@ -162,6 +199,7 @@ static int upgrade(Conn *c)
 	while (*key == ' ')
 		key++;
 	line_end = strstr(key, "\r\n");
+	keep_user_agent(c, text, end);
 	br_sha1_init(&sha);
 	br_sha1_update(&sha, key, (size_t)(line_end - key));
 	br_sha1_update(&sha, guid, sizeof(guid) - 1);

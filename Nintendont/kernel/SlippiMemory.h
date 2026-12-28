@@ -2,6 +2,7 @@
 #define __SLIPPI_MEMORY_H__
 
 #include "global.h"
+#include "slippi_online/so_replay_reader.h"
 
 enum
 {
@@ -61,5 +62,14 @@ SlpMemError SlippiMemoryRead(SlpGameReader *reader, u8 *buf, u32 bufLen, u64 rea
 
 // Will restore a read position 
 u64 SlippiRestoreReadPos();
+
+// Ranked's replay reader: the ring's view, and game starts latched into `starts` from now on
+// (SlippiMemory.c; slippi_online/so_replay_reader.h)
+void SlippiMemoryView(SoRing *ring, SoRrStarts *starts, u32 guard);
+
+// Ranked's look at each write that starts a game (its 0x35 and, in the same write, its 0x36), on the
+// writer's thread: slippi_online/so_exi.c sets it. NULL: none.
+typedef void (*SlipMemStartHook)(const u8 *buf, u32 len);
+void SlippiMemoryOnStart(SlipMemStartHook hook);
 
 #endif

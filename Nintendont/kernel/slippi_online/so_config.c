@@ -3,7 +3,9 @@
  */
 #include "so_config.h"
 #include "so_alloc.h"
+#include "so_http.h"
 #include "so_json.h"
+#include "so_mm.h"
 #include "so_platform.h"
 #include "so_util.h"
 #include "string.h"
@@ -15,8 +17,6 @@ void so_config_defaults(SoConfig *config)
 	config->rollback_poll_early_us = 5500;
 	config->rollback_poll_deep_us = 2500;
 	strlcpy(config->user_path, SO_USER_PATH, sizeof(config->user_path));
-	strlcpy(config->mm_host, SO_MM_HOST_DEFAULT, sizeof(config->mm_host));
-	config->mm_port = SO_MM_PORT_DEFAULT;
 	strlcpy(config->mm_url, SO_MM_URL_DEFAULT, sizeof(config->mm_url));
 	strlcpy(config->stun_hosts, SO_STUN_HOSTS_DEFAULT, sizeof(config->stun_hosts));
 	strlcpy(config->app_version, SO_APP_VERSION_DEFAULT, sizeof(config->app_version));
@@ -82,18 +82,71 @@ static int parse_hex(const char *value, u8 *out, int size)
 	return 0;
 }
 
+/* (in any case: a name is the same host, and a test's settings must never be honoured for it) */
+static int names_slippi(const char *s)
+{
+	static const char want[] = "slippi.gg";
+	for (; *s; s++) {
+		int i;
+		for (i = 0; want[i]; i++) {
+			char c = s[i];
+			if (c >= 'A' && c <= 'Z')
+				c = (char)(c + ('a' - 'A'));
+			if (c != want[i])
+				break;
+		}
+		if (!want[i])
+			return 1;
+	}
+	return 0;
+}
+
 /* Applies one setting; returns < 0 for a bad value or unknown key. */
 static int apply(SoConfig *c, const char *key, const char *value)
 {
 	long v;
+	/* (Ranked's services: a test build's only; a release does not know these keys) */
+	if (so_config_test_build()) {
+		if (!strcmp(key, "test_api_addr"))
+			return so_parse_ipv4(value, &c->test_api_addr);
+		if (!strcmp(key, "ranked_api_url"))
+			return copy_value(c->ranked_api_url, sizeof(c->ranked_api_url), value);
+		if (!strcmp(key, "ranked_users_url"))
+			return copy_value(c->ranked_users_url, sizeof(c->ranked_users_url), value);
+		if (!strcmp(key, "test_ranked_watch_s")) {
+			if (parse_ranged(value, 1, 255, &v) < 0)
+				return -1;
+			c->test_ranked_watch_s = (u8)v;
+			return 0;
+		}
+		if (!strcmp(key, "test_ranked_no_capture")) {
+			if (parse_ranged(value, 0, 1, &v) < 0)
+				return -1;
+			c->test_ranked_no_capture = (u8)v;
+			return 0;
+		}
+		if (!strcmp(key, "test_ranked_discard")) {
+			if (parse_ranged(value, 0, 1, &v) < 0)
+				return -1;
+			c->test_ranked_discard = (u8)v;
+			return 0;
+		}
+		if (!strcmp(key, "test_quality_frame")) {
+			if (parse_ranged(value, 0, 65535, &v) < 0)
+				return -1;
+			c->test_quality_frame = (u16)v;
+			return 0;
+		}
+	}
 	if (!strcmp(key, "user_path"))
 		return copy_value(c->user_path, sizeof(c->user_path), value);
 	if (!strcmp(key, "mm_host")) {
-		/* The ENet service's address: naming one chooses that service, whatever the build's own
-		 * is (an mm_url line after it chooses again). So a test that names its server, as every
-		 * test does, cannot end up at Slippi's new one in a build made for it. */
-		c->mm_url[0] = 0;
-		return copy_value(c->mm_host, sizeof(c->mm_host), value);
+		/* Slippi 3.6.4's ENet service, retired. A config that names it is a stale one or a
+		 * test's: Slippi's own host still means Slippi's service; any other leaves none, so the
+		 * search fails (so_client.c) instead of reaching Slippi's with a test's account (an
+		 * mm_url line after it chooses again). */
+		strlcpy(c->mm_url, names_slippi(value) ? SO_MM_URL_DEFAULT : "", sizeof(c->mm_url));
+		return 0;
 	}
 	if (!strcmp(key, "mm_url"))
 		return copy_value(c->mm_url, sizeof(c->mm_url), value);
@@ -124,7 +177,6 @@ static int apply(SoConfig *c, const char *key, const char *value)
 		c->field = v; \
 		return 0; \
 	}
-	RANGED("mm_port", mm_port, 1, 65535)
 	RANGED("test_client_name", client_name_mode, 0, 2)
 	RANGED("local_port", local_port, 0, 65535)
 	RANGED("delay", delay, 1, 9)
@@ -269,28 +321,9 @@ int so_config_next(const SoConfig *config)
 	return so_version_cmp(config->app_version, "3.6.4") > 0;
 }
 
-/* (in any case: a name is the same host, and a test's settings must never be honoured for it) */
-static int names_slippi(const char *s)
-{
-	static const char want[] = "slippi.gg";
-	for (; *s; s++) {
-		int i;
-		for (i = 0; want[i]; i++) {
-			char c = s[i];
-			if (c >= 'A' && c <= 'Z')
-				c = (char)(c + ('a' - 'A'));
-			if (c != want[i])
-				break;
-		}
-		if (!want[i])
-			return 1;
-	}
-	return 0;
-}
-
 int so_config_is_real_mm(const SoConfig *config)
 {
-	return names_slippi(config->mm_url[0] ? config->mm_url : config->mm_host);
+	return names_slippi(config->mm_url);
 }
 
 int so_config_finish(SoConfig *config)
@@ -306,12 +339,138 @@ int so_config_finish(SoConfig *config)
 	return changed;
 }
 
+/* Loopback (127/8) or private (10/8, 172.16/12, 192.168/16): an address on the test network. */
+static int local_addr(u32 a)
+{
+	return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8;
+}
+
+/* "a.b.c.d:port,..." with every entry such an address ("" too: no STUN). */
+static int local_endpoints(const char *list)
+{
+	char one[24];
+	while (*list) {
+		const char *comma = strchr(list, ',');
+		u32 n = comma ? (u32)(comma - list) : (u32)strlen(list), addr;
+		u16 port;
+		if (n >= sizeof(one))
+			return 0;
+		memcpy(one, list, n);
+		one[n] = '\0';
+		if (so_parse_endpoint(one, &addr, &port) < 0 || !local_addr(addr))
+			return 0;
+		list += n + (comma ? 1 : 0);
+	}
+	return 1;
+}
+
+const char *so_config_not_local(const SoConfig *config)
+{
+	char host[sizeof(config->mm_url)], path[sizeof(config->mm_url)];
+	int secure;
+	u16 port;
+	if (so_config_is_real_mm(config))
+		return "mm (Slippi's)";
+	/* (no service at all, as a config that named 3.6.4's retired mm_host leaves: no local test's) */
+	if (!config->mm_url[0] ||
+	    so_mm_parse_url(config->mm_url, &secure, host, sizeof(host), &port, path, sizeof(path)) < 0 ||
+	    strchr(host, '@'))
+		return "mm_url";
+	/* (the name is then for the certificate only, never looked up: so_client.c, begin_search) */
+	if (!config->test_mm_addr || !local_addr(config->test_mm_addr))
+		return "test_mm_addr";
+	if (secure && !config->test_tls_root_set)
+		return "test_tls_root";
+	if (!local_endpoints(config->stun_hosts))
+		return "stun_hosts";
+	if (config->log_host && !local_addr(config->log_host))
+		return "log_host";
+	return NULL;
+}
+
+/* An https URL to a host that is not Slippi's (a test service's). */
+static int test_https(const char *url)
+{
+	char host[64], target[64];
+	u16 port;
+	return url[0] && so_http_split_url(url, host, sizeof(host), &port, target, sizeof(target)) == 0 &&
+		!names_slippi(host);
+}
+
+const char *so_config_ranked_not_local(const SoConfig *config)
+{
+	const char *bad;
+	if (!so_config_test_build())
+		return "a release";
+	if ((bad = so_config_not_local(config)) != NULL)
+		return bad;
+	if (!config->test_api_addr || !local_addr(config->test_api_addr))
+		return "test_api_addr";
+	if (!test_https(config->ranked_api_url))
+		return "ranked_api_url";
+	if (!test_https(config->ranked_users_url))
+		return "ranked_users_url";
+	if (!config->test_tls_root_set)
+		return "test_tls_root";
+	return NULL;
+}
+
+int so_user_is_dummy(const SoUser *user)
+{
+	return !strncmp(user->uid, "local-test-uid-", 15) && !strncmp(user->play_key, "dummy-play-key-", 15);
+}
+
+const char *so_config_ranked_refused(const SoConfig *config, const SoUser *user)
+{
+	const char *bad;
+	if (so_config_test_build()) {
+		if ((bad = so_config_ranked_not_local(config)) != NULL)
+			return bad;
+		return so_user_is_dummy(user) ? NULL : "not a test's account";
+	}
+	if (!so_config_is_real_mm(config))
+		return "mm_url";
+	if (config->test_mm_addr)
+		return "test_mm_addr";
+	if (config->test_tls_root_set)
+		return "test_tls_root";
+	if (!user->uid[0] || !user->play_key[0])
+		return "no account";
+	if (so_user_is_dummy(user))
+		return "a test's account";
+	return NULL;
+}
+
+void so_config_ranked_dest(const SoConfig *config, SoRankedDest *dest)
+{
+	if (so_config_test_build()) {
+		dest->url = config->ranked_api_url;
+		dest->users_url = config->ranked_users_url;
+		dest->addr = config->test_api_addr;
+		dest->test_root = config->test_tls_root_set ? config->test_tls_root : NULL;
+	} else {
+		dest->url = SO_RANKED_API_URL;
+		dest->users_url = SO_RANKED_USERS_URL;
+		dest->addr = 0;
+		dest->test_root = NULL;
+	}
+}
+
 /* Test builds only (slippi-wii tools/sweep writes it, then restores the
  * empty default): settings compiled in, applied over config.ini, so an
  * automated test needs nothing on the SD card. */
 static const char test_overrides[] =
 #include "so_test_config.inc"
 ;
+
+int so_config_test_build(void)
+{
+#ifdef SO_RANKED_HOST_TEST
+	return 1;	/* (tests/pc/build.sh's Ranked PC client; never the kernel's Makefile) */
+#else
+	return test_overrides[0] != '\0';
+#endif
+}
 
 #define FILE_MAX 2048
 

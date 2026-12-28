@@ -6,7 +6,13 @@ frame that differs, and in which values, is where the desync began.
     python tools/slp_compare.py WII.slp DOLPHIN.slp [--context N]
 
 Dolphin rolls back, so its replay can hold a frame more than once: the last
-copy is the final one. Values that only describe the local controller (the
+copy is the final one. A game one side ended by a disconnect (its Game End
+method 7, before the other's last frame: Slippi's quality rule ends a Ranked
+match so) is compared up to the rollback limit before that end: past it its
+last frames hold its guesses of the other's inputs, never corrected, and the
+other side's frames after it are its own (it may even play on alone: a
+rollback's load in the disconnect's frame undoes Slippi's end of the game,
+StartEngineLoop.asm; tools/sweep/score_ranked.py says so). Values that only describe the local controller (the
 physical buttons and raw stick) are listed apart: they may differ by design.
 """
 import argparse
@@ -55,6 +61,7 @@ ITEM_SCRATCH = [
 # plus damage, stocks and the RNG, which drive everything after)
 CORE = {'random seed', 'action state', 'x', 'y', 'facing', 'percent', 'character', 'shield', 'stocks',
         'airborne', 'ground id', 'jumps left', 'misc (hitstun)'}
+ROLLBACK_MAX_FRAMES = 7  # (how far a side runs past the other's newest input: Slippi's limit)
 NAMES = {0x37: 'pre-frame', 0x38: 'post-frame', 0x3A: 'frame start', 0x3B: 'item'}
 
 
@@ -72,11 +79,26 @@ def read_events(path):
         o = 2 + 3 * k
         sizes[raw[o]] = struct.unpack('>H', raw[o + 1:o + 3])[0]
     pos, events = 1 + raw[1], []
-    while pos < len(raw) and raw[pos] in sizes:
+    # (a recording never closed, its length 0, can stop inside an event: Slippi Dolphin's own of a game that
+    # played on past its disconnect, run 20261215-122402-L4; up to the last whole one)
+    while pos < len(raw) and raw[pos] in sizes and pos + 1 + sizes[raw[pos]] <= len(raw):
         c = raw[pos]
         events.append((c, b'\0' + raw[pos + 1:pos + 1 + sizes[c]]))	# index = spec offset
         pos += 1 + sizes[c]
     return events
+
+
+def finalized(path):
+    """Whether the recording was closed: its raw length written (0 while it is being written)."""
+    d = open(path, 'rb').read()
+    i = d.find(b'raw[$U#l')
+    return i >= 0 and struct.unpack('>I', d[i + 8:i + 12])[0] != 0
+
+
+def end_method(path):
+    """The Game End's method (2 game, 1 time, 7 a quit or a disconnect), or None."""
+    end = next((p for c, p in reversed(read_events(path)) if c == 0x39), None)
+    return end[1] if end is not None and len(end) > 1 else None
 
 
 def index(path):
@@ -149,9 +171,37 @@ def main():
     frames_b = sorted({k[0] for k in b})
     print(f'Wii:     frames {frames_a[0]}..{frames_a[-1]} ({args.wii})')
     print(f'Dolphin: frames {frames_b[0]}..{frames_b[-1]} ({args.dolphin})')
+    last = min(frames_a[-1], frames_b[-1])
+    first_end = args.wii if frames_a[-1] < frames_b[-1] else args.dolphin
+    if frames_a[-1] != frames_b[-1] and end_method(first_end) == 7:
+        last -= ROLLBACK_MAX_FRAMES
+        print(f'note: {"the Wii" if first_end == args.wii else "Dolphin"} ended first, by a disconnect (method 7; '
+              f'last frames {frames_a[-1]} and {frames_b[-1]}): compared up to frame {last}, where neither side had to '
+              f'guess the other\'s inputs')
+    elif frames_a[-1] == frames_b[-1] and 7 in (end_method(args.wii), end_method(args.dolphin)):
+        # (both cut at the same frame, each by its own verdict or the other's: each side's last frames still hold
+        # its guesses of the other's inputs, never corrected; run 20261216-154619-L4 game 2 differed only in its
+        # last frame, Dolphin's guess of the Wii's stick)
+        last -= ROLLBACK_MAX_FRAMES
+        print(f'note: both ended at frame {frames_a[-1]} by a disconnect (method 7): compared up to frame {last}, '
+              f'where neither side had to guess the other\'s inputs')
+    if 7 in (end_method(args.wii), end_method(args.dolphin)):
+        # A game cut by a disconnect: the side that played on recorded its guesses of the inputs it never received
+        # (repeats of the last one, then neutral), never corrected. Confirmed inputs are the same on both sides, so
+        # the first frame whose inputs differ is the first guess: compared up to the frame before it (run
+        # 20261217-034407 game 3: Dolphin had the Wii's inputs only to frame 594, both states the same there; the
+        # Wii, which left at 602, stopped 7 frames later than the bound above assumed)
+        # Only within twice the rollback limit of the first side's end: inputs differing earlier are no guess.
+        tail = min(frames_a[-1], frames_b[-1]) - 2 * ROLLBACK_MAX_FRAMES
+        for key in sorted(k for k in set(a) & set(b) if tail < k[0] <= last and k[1] == 0x37):
+            if diff(a[key], b[key], PRE_INPUTS):
+                print(f'note: the inputs first differ at frame {key[0]} {who(key)}, a guess never corrected: '
+                      f'compared up to frame {key[0] - 1}')
+                last = key[0] - 1
+                break
     local, inputs, scratch, soft_diffs, soft_count = {}, {}, {}, {}, [0]
     first = None
-    for key in sorted(set(a) & set(b)):
+    for key in sorted(k for k in set(a) & set(b) if k[0] <= last):
         tables = {0x37: PRE, 0x38: POST, 0x3A: FRAME_START, 0x3B: ITEM}[key[1]]
         d = diff(a[key], b[key], tables)
         if key[1] == 0x37:
@@ -188,8 +238,8 @@ def main():
                 print(f'  frame {key[0]} {who(key)}: {name}: Wii {fmt_value(va)}, Dolphin {fmt_value(vb)}')
         if first is not None and key[0] > first:
             break
-    only_a = sorted({k for k in a if k not in b and k[0] <= min(frames_a[-1], frames_b[-1])})
-    only_b = sorted({k for k in b if k not in a and k[0] <= min(frames_a[-1], frames_b[-1])})
+    only_a = sorted({k for k in a if k not in b and k[0] <= last})
+    only_b = sorted({k for k in b if k not in a and k[0] <= last})
     if first is None:
         print('MATCH: every frame both replays have is the same')
     else:

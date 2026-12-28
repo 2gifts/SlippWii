@@ -123,6 +123,14 @@ typedef unsigned long long u64;
 #define STORES_AT 0x50000		/* 4 KB copies to the end of the 16 MB */
 #define STORES ((0x1000000 - STORES_AT) >> 12)
 #define RECS 4096
+/* (a marker build, tests only: code that runs once a game or only to log, built for size, for the room the
+ * marker's "rb sh"/"rb ss" take; every per-frame path stays as the player's engine has it. Any other build,
+ * a release's too, is compiled exactly as before.) */
+#if defined(RB_MARKER) && !defined(RB_HOST)
+#define RULER_COLD __attribute__((optimize("Os")))	/* (with tools/rollback/savres.s) */
+#else
+#define RULER_COLD
+#endif
 #define NONE 0xFFFF
 #define CAPS 8
 
@@ -326,7 +334,7 @@ typedef struct {
 	char *p, *end;
 } Out;
 
-static void put_c(Out *o, char c)
+RULER_COLD static void put_c(Out *o, char c)
 {
 	if (o->p < o->end)
 		*o->p++ = c;
@@ -336,7 +344,7 @@ static void put_c(Out *o, char c)
  * packed in an immediate, C4('c','p','u','=') */
 #define C4(a, b, c, d) (((u32)(a) << 24) | ((u32)(b) << 16) | ((u32)(c) << 8) | (u32)(d))
 
-static void put4(Out *o, u32 w)
+RULER_COLD static void put4(Out *o, u32 w)
 {
 	int i;
 	for (i = 24; i >= 0; i -= 8)
@@ -344,7 +352,7 @@ static void put4(Out *o, u32 w)
 			put_c(o, (char)((w >> i) & 0xFF));
 }
 
-static void put_u(Out *o, u32 v)
+RULER_COLD static void put_u(Out *o, u32 v)
 {
 	char d[10];
 	int n = 0;
@@ -356,7 +364,7 @@ static void put_u(Out *o, u32 v)
 		put_c(o, d[--n]);
 }
 
-static void put_x(Out *o, u32 v)
+RULER_COLD static void put_x(Out *o, u32 v)
 {
 	int i;
 	for (i = 28; i >= 0; i -= 4) {
@@ -366,7 +374,7 @@ static void put_x(Out *o, u32 v)
 }
 
 /* " name=avg/max" */
-static void put_stat(Out *o, u32 name, u32 sum, u32 n, u32 max)
+RULER_COLD static void put_stat(Out *o, u32 name, u32 sum, u32 n, u32 max)
 {
 	put4(o, name);
 	put_c(o, '=');
@@ -376,7 +384,7 @@ static void put_stat(Out *o, u32 name, u32 sum, u32 n, u32 max)
 }
 
 /* 0xDA kind 4: two text fields, 48 and 64 bytes */
-static void send(const char *a, const char *b)
+RULER_COLD static void send(const char *a, const char *b)
 {
 	u8 raw[0x80 + 32];
 	u8 *buf = (u8 *)(((__UINTPTR_TYPE__)raw + 31) & ~(__UINTPTR_TYPE__)31);
@@ -394,7 +402,7 @@ static void send(const char *a, const char *b)
 
 /* 0xD9 [version, state]: 0 asks whether to roll back this game (the
  * answer), 1 says ready, 2 failed */
-static int tell_kernel(int state)
+RULER_COLD static int tell_kernel(int state)
 {
 	u8 raw[64];
 	u8 *buf = (u8 *)(((__UINTPTR_TYPE__)raw + 31) & ~(__UINTPTR_TYPE__)31);
@@ -521,7 +529,7 @@ static int mem2_mapped(void)
 /* The page table on: build it (the C bits clear), then hand MEM1 above 2 MB
  * from the BATs to it. Also classifies every page (T_CLASS) and keeps the
  * region list with the heap's bounds (T_LIST). Interrupts off throughout. */
-static void mmu_on(Engine *e, Data *d)
+RULER_COLD static void mmu_on(Engine *e, Data *d)
 {
 	u32 msr = irq_off(), p, lower, *list;
 	e->bat0u = rd_bat(0);
@@ -574,7 +582,7 @@ static void mmu_on(Engine *e, Data *d)
 	irq_restore(msr);
 }
 
-static void mmu_off(Engine *e)
+RULER_COLD static void mmu_off(Engine *e)
 {
 	u32 msr = irq_off();
 	bg_finish();
@@ -1173,7 +1181,7 @@ static void vd_line(u32 kind, const u32 *v, u32 nv, u32 n, const u32 *w);
 
 /* The base: every saved page, at the game's first frame. The page table must
  * be on. Returns 0 when it does not fit. */
-static int make_base(Engine *e)
+RULER_COLD static int make_base(Engine *e)
 {
 	u32 msr, p, i, n = 0;
 	u16 *track = t16(T_TRACK), *base = t16(T_BASE), *head = t16(T_HEAD);
@@ -3356,6 +3364,32 @@ void rb_heaps_reset(Engine *e)
 }
 #endif
 
+#if (defined(RB_TRACE) || defined(RB_MARKER)) && !defined(RB_HOST)
+#define TR_LOGIC_FRAMES 0x80479D58u
+/* What's on screen, from the outside: the frame's number in blocks at the top of its frame
+ * buffer, which a capture of the video output can read (tools/sweep/decode_marker.py). */
+#define TR_MARK_TOP 32
+#define TR_MARK_LINES 16
+#define TR_MARK_LEFT 24	/* in 2-pixel words */
+#define TR_MARK_BLOCK 14
+#define TR_WHITE 0xEB80EB80u
+#define TR_BLACK 0x10801080u
+
+__attribute__((optimize("Os"))) static void tr_marker(u32 idx, u32 frame)
+{
+	u32 low = frame & 255, gray = low ^ (low >> 1), y, b, x;
+	u32 base = 0xC0000000u | (rd32(VI_XFB(idx)) & 0x3FFFFFFFu);
+	for (y = 0; y < TR_MARK_LINES; y++) {
+		volatile u32 *line = (volatile u32 *)(base + (TR_MARK_TOP + y) * 1280 + TR_MARK_LEFT * 4);
+		for (b = 0; b < 10; b++) {
+			u32 v = b == 0 ? TR_WHITE : b == 1 ? TR_BLACK : gray >> (9 - b) & 1 ? TR_WHITE : TR_BLACK;
+			for (x = 0; x < TR_MARK_BLOCK; x++)
+				*line++ = v;
+		}
+	}
+}
+#endif
+
 #ifdef RB_TRACE
 /* ---- RB_TRACE: what the player sees and hears ------------------------------------
  *
@@ -3392,7 +3426,6 @@ void rb_heaps_reset(Engine *e)
 #define TR_EVENTS 6900
 #define TR_STAMPS 32
 #define TR_STAMP_DUMPS 24
-#define TR_LOGIC_FRAMES 0x80479D58u
 #define TR_AX_DSP_READY 0x804D753Cu	/* __AXOutDspReady: 2 at an AI interrupt: the DSP is a frame behind */
 #define TR_VI_LINE 0xCC00202Cu		/* VCT: the retrace interrupt comes at the field's last line */
 #define TR_XFB_NEXT VI_XFB_NEXT
@@ -3578,29 +3611,6 @@ static void tr_copy(void)
 		t->pending_t[i] = t->poll_t;
 		t->pending_cpu[i] = ((u32)timebase() - t->poll_t) / 61;
 		tr_stamp('X');
-	}
-}
-
-/* What's on screen, from the outside: the frame's number in blocks at the top of its frame
- * buffer, which a capture of the video output can read (tools/sweep/decode_marker.py). */
-#define TR_MARK_TOP 32
-#define TR_MARK_LINES 16
-#define TR_MARK_LEFT 24	/* in 2-pixel words */
-#define TR_MARK_BLOCK 14
-#define TR_WHITE 0xEB80EB80u
-#define TR_BLACK 0x10801080u
-
-static void tr_marker(u32 idx, u32 frame)
-{
-	u32 low = frame & 255, gray = low ^ (low >> 1), y, b, x;
-	u32 base = 0xC0000000u | (rd32(VI_XFB(idx)) & 0x3FFFFFFFu);
-	for (y = 0; y < TR_MARK_LINES; y++) {
-		volatile u32 *line = (volatile u32 *)(base + (TR_MARK_TOP + y) * 1280 + TR_MARK_LEFT * 4);
-		for (b = 0; b < 10; b++) {
-			u32 v = b == 0 ? TR_WHITE : b == 1 ? TR_BLACK : gray >> (9 - b) & 1 ? TR_WHITE : TR_BLACK;
-			for (x = 0; x < TR_MARK_BLOCK; x++)
-				*line++ = v;
-		}
 	}
 }
 
@@ -3795,11 +3805,47 @@ static void tr_report(void)
 	}
 }
 #else
-void rb_trace_hook(Engine *e, u32 kind, u32 arg)
+/* (RB_MARKER, build_online_boot.py --rollback-marker: only the frame's number on the picture, in the
+ * engine a player has, for a capture of the video output. The trace build no longer fits the codes'
+ * region, and its engine is built for size.) */
+RULER_COLD void rb_trace_hook(Engine *e, u32 kind, u32 arg)
 {
+#if defined(RB_MARKER) && !defined(RB_HOST)
+	u32 *q = t32(T_PROF);	/* (the trace's place: 4 frames copied and not yet drawn, how many in, out) */
+	if (!e->active || !e->scratch_ok)
+		return;
+	if (kind == 1)
+		q[q[4]++ & 3] = rd32(TR_LOGIC_FRAMES);	/* as tr_copy: the frame a copy to a frame buffer holds */
+	else if (kind == 2 && arg <= 2 && q[5] != q[4]) {
+		/* (ruler: the candidate's count, 66a672e8 and 2a621ee) Exactly what the screen got, at every new
+		 * frame: the refreshes the frame before stayed up (more than 1: shown again) and how far the
+		 * frame moved on (more than 1: frames never shown). q[6] the retrace and q[7] the frame of the
+		 * last one, q[11] frames shown this game; q[8], q[9] held and skipped in the first 300, q[10],
+		 * q[12] after; q[13] the first of those after (frames shown): "rb sh". q[17], q[18] held and
+		 * skipped from the game's frame 84 to the 300th frame shown: "rb ss" (the counts only: the
+		 * candidate's list of the first 8 doesn't fit). */
+		u32 f = q[q[5]++ & 3], rc = rd32(RETRACE_COUNT), g = rc - q[6], d = f - q[7], late = q[11] >= 300;
+		tr_marker(arg, f);
+		if (q[11]++ && g < 60 && d < 60) {
+			if (g > 1)
+				q[late ? 10 : 8] += g - 1;
+			if (d > 1)
+				q[late ? 12 : 9] += d - 1;
+			if (!late && e->game_frames >= 83 && (g > 1 || d > 1)) {
+				q[17] += g > 1 ? g - 1 : 0;
+				q[18] += d > 1 ? d - 1 : 0;
+			}
+			if (late && (g > 1 || d > 1) && !q[13])
+				q[13] = q[11];
+		}
+		q[6] = rc;
+		q[7] = f;
+	}
+#else
 	(void)e;
 	(void)kind;
 	(void)arg;
+#endif
 }
 #endif
 
@@ -3988,7 +4034,7 @@ u32 rb_load_check(Engine *e, u32 *args)
 
 /* ---- each frame ------------------------------------------------------------------ */
 
-static void reset(Engine *e)
+RULER_COLD static void reset(Engine *e)
 {
 	e->n = e->cpu_sum = e->cpu_max = e->draw_sum = e->draw_max = 0;
 	{
@@ -4090,7 +4136,7 @@ static void count_frame(Engine *e)
  *   rb n=<frames> cpu=<avg>/<max> drw=<avg>/<max> base=<ticks>
  *   | cap=<n> pg=<avg>/<max> t=<avg>/<max> | ld=<n> pg= t= dep=<max> miss= err=
  */
-static void report(Engine *e)
+RULER_COLD static void report(Engine *e)	/* (a marker build: for room; it runs at a game's end) */
 {
 	char a[48], b[64];
 	Out o;
@@ -4317,6 +4363,43 @@ static void report(Engine *e)
 		put_x(&o, e->direct_step);	/* (direct_track's step: began << 4 | ended) */
 		*o.p = 0;
 		send(a, b);
+#if defined(RB_MARKER) && !defined(RB_HOST)
+		{	/* (ruler: the candidate's "rb sh" and "rb ss", 66a672e8 and 2a621ee: the farm's stutter count) */
+			const u32 *q = t32(T_PROF);
+			o.p = a;
+			o.end = a + 47;
+			put4(&o, C4('r', 'b', ' ', 's'));	/* frames shown again/skipped: the first 300, after; the first after */
+			put_c(&o, 'h');
+			put_c(&o, ' ');
+			put_u(&o, q[8]);
+			put_c(&o, '/');
+			put_u(&o, q[9]);
+			put_c(&o, ' ');
+			put_u(&o, q[10]);
+			put_c(&o, '/');
+			put_u(&o, q[12]);
+			put_c(&o, ' ');
+			put_u(&o, q[13]);
+			put_c(&o, ' ');	/* (the timing step again, ended/began: the farm reads it here first) */
+			put_u(&o, e->direct_step & 15);
+			put_c(&o, '/');
+			put_u(&o, e->direct_step >> 4);
+			*o.p = 0;
+			b[0] = 0;
+			send(a, b);
+			o.p = a;	/* from the game's frame 84 to the 300th shown: "rb ss held/skipped | frame:held/skipped" */
+			o.end = a + 47;
+			put4(&o, C4('r', 'b', ' ', 's'));
+			put_c(&o, 's');
+			put_c(&o, ' ');
+			put_u(&o, q[17]);
+			put_c(&o, '/');
+			put_u(&o, q[18]);
+			*o.p = 0;
+			b[0] = 0;
+			send(a, b);
+		}
+#endif
 #if defined(RB_DIRECT_LOG) && !defined(RB_NO_DX)
 		{
 			u32 *log = t32(T_DIRECT_LOG), i, k;

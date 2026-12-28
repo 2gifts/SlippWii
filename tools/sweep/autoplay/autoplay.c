@@ -12,6 +12,12 @@
  *   0x803F0B24 CSS icons (0x1C each; bounds l, r, u, d at +0x0C..+0x18)
  *   0x804D6CAE SSS: the hovered stage icon
  *   0x804D6643 Slippi: name entry mode (r13 - 0x505D; 1 = connect code)
+ *
+ * Built with -DAP_RANKED (build_autoplay.py, a plan whose "mode" is "ranked"; test builds only): the
+ * Ranked bot. It chooses Ranked on the Online Play menu, plays the set's GameSetup scene (strikes,
+ * bans, the stage pick, character and colour) with the buttons a player uses, and plays each game to
+ * the end its plan names: a win, a loss by real stock losses, or a tie on the timer. What only Direct,
+ * Teams and the test modes use is left out of it, for room in the boot codes.
  */
 typedef unsigned char u8;
 typedef signed char s8;
@@ -68,7 +74,23 @@ typedef struct {
 	s8 jx, jy;		/* 0xC4 the stick's unsteadiness this frame */
 	u8 team;		/* 0xC6 (build_autoplay.py) Teams: the team to pick with Slippi's button: 0 red, 1 blue, 2 green */
 	u8 grabby;		/* 0xC7 (build_autoplay.py) the bot grabs: goes to its opponent, grabs, pummels, throws, mashes */
+	u8 ranked;		/* 0xC8 (build_autoplay.py) the Online Play option is Ranked (0): an explicit choice, as mode 0 is Direct */
+	u8 gs_step;		/* 0xC9 GameSetup: the step the next three are for (0xFF: none yet) */
+	u8 gs_mask;		/* 0xCA GameSetup: the selectors this bot chose in it (bit 7: colour changed) */
+	u8 gs_moves;		/* 0xCB GameSetup: the selector moves in it */
+	u8 outcome[16];		/* 0xCC (build_autoplay.py) 2 bits a game, game n at bits 2(n % 4) of byte n / 4:
+				 * 0 the random bot, 1 win, 2 lose (its stocks lost), 3 tie (on the timer, timer_s) */
+	u8 dwell[16];		/* 0xDC (build_autoplay.py) 2 bits a game, as outcome: its GameSetup's steps taken at
+				 * once (0), or each after a player's pause (game_setup): 1 a later game's, 2 the
+				 * first game's strikes */
+	u32 gs_at;		/* 0xEC GameSetup: the scene's poll this bot's current step came at */
+	u8 ledge[16];		/* 0xF0 (build_autoplay.py) 2 bits a game, as outcome: over the ledge grab limit near the
+				 * timer's end, bit 0 this bot's player, bit 1 its opponent (ledge_over; a tie's game) */
 } Bot;
+/* build_autoplay.py writes these offsets, and glue.s's bot_data holds 0x100 bytes */
+typedef char bot_layout_check[(__builtin_offsetof(Bot, ranked) == 0xC8 && __builtin_offsetof(Bot, outcome) == 0xCC
+                               && __builtin_offsetof(Bot, dwell) == 0xDC && __builtin_offsetof(Bot, ledge) == 0xF0
+                               && sizeof(Bot) <= 0x100) ? 1 : -1];
 
 #define B_LEFT 0x0001
 #define B_RIGHT 0x0002
@@ -89,7 +111,9 @@ void flush_code(u32 address, u32 bytes);
 
 static u32 rd32(u32 a) { return *(volatile u32 *)a; }
 static u8 rd8(u32 a) { return *(volatile u8 *)a; }
+#ifndef AP_RANKED
 static u16 rd16(u32 a) { return *(volatile u16 *)a; }
+#endif
 static float rdf(u32 a) { return *(volatile float *)a; }
 
 static int valid_ptr(u32 p)
@@ -144,6 +168,7 @@ static int pulse(Bot *b, u32 period, u32 phase)
 
 static void main_menu(Bot *b, Pad *o)
 {
+#ifndef AP_RANKED
 	if (b->seed == 0xEC) {
 		/* test mode (tools/latency_probe): stay on the main menu, the d-pad up and down by
 		 * turns, each held 6 polls: presses for the probe to follow, outside any game */
@@ -190,9 +215,10 @@ static void main_menu(Bot *b, Pad *o)
 			o->button = B_A;
 		return;
 	}
+#endif
 	if (rd8(0x804A04F0) == 8) {	/* Slippi's Online Play submenu */
-		if (b->scene_polls % 30 == 0)
-			*(volatile u16 *)0x804A04F2 = b->mode ? b->mode : 2;	/* Direct, unless the plan names another */
+		if (b->scene_polls % 30 == 0)	/* Ranked (option 0) by its own flag; else Direct, unless the plan names another */
+			*(volatile u16 *)0x804A04F2 = b->ranked ? 0 : b->mode ? b->mode : 2;
 		if (pulse(b, 30, 15))
 			o->button = B_A;
 	} else if (pulse(b, 40, 20)) {
@@ -200,6 +226,7 @@ static void main_menu(Bot *b, Pad *o)
 	}
 }
 
+#ifndef AP_RANKED
 static void name_entry(Bot *b, Pad *o)
 {
 	/* R: fetch a suggestion from the direct-code history; Z: take it (the
@@ -229,9 +256,11 @@ static u32 team_now(void)
 	v = rd8(at + 8);
 	return v >= 1 && v <= 3 ? v : 0;
 }
+#endif
 
 static void css(Bot *b, Pad *o)
 {
+#ifndef AP_RANKED
 	if (b->seed == 0xEE) {
 		/* test mode (tools/css_delay/): A once a second on the CSS,
 		 * nothing else (the test puts the hand on the delay buttons) */
@@ -239,6 +268,7 @@ static void css(Bot *b, Pad *o)
 			o->button = B_A;
 		return;
 	}
+#endif
 	if (b->plan_len && b->round >= b->plan_len)
 		return;	/* the plan is played: wait here (a sweep ends on the menus) */
 	u8 icon = b->plan_len ? b->plan[b->round % b->plan_len][0] : 0;
@@ -249,6 +279,7 @@ static void css(Bot *b, Pad *o)
 	u32 door = rd8(0x804D6CF5) <= 1 ? 0 : port;
 	if (b->scene_polls < 40)
 		return;
+#ifndef AP_RANKED
 	if (b->team && b->step == 0 && valid_ptr(cursor) && team_now() && team_now() != (u32)b->team + 1) {
 		/* Slippi's team button (its InitTeamToggleButton.asm: the hand within x -23.5..-17.5,
 		 * y -5..-2.5, and A pressed that frame, is the next team: red, blue, green), pressed
@@ -264,6 +295,7 @@ static void css(Bot *b, Pad *o)
 			o->button = B_A;
 		return;
 	}
+#endif
 	if (b->step == 0 && valid_ptr(cursor)) {
 		u32 e = 0x803F0B24u + icon * 0x1C;
 		float x = (rdf(e + 0x0C) + rdf(e + 0x10)) * b->half;
@@ -302,11 +334,31 @@ static void css(Bot *b, Pad *o)
 			b->scene_polls = 20;	/* back to placing the cursor soon */
 			return;
 		}
+#ifdef AP_RANKED
+		/* A set's end brings the CSS back while Slippi Dolphin still holds its netplay port: a
+		 * search started in the first seconds fails to create its client and the CSS waits on
+		 * "Press Z to clear error" (PC against PC, 2026-12-13). So the first START waits 6 s,
+		 * and Z clears an error, only while the CSS shows one: the matchmaking state of Slippi's
+		 * CSS data (CSSDT_BUF_ADDR's table, its MSRB first; MSRB_CONNECTION_STATE 5, error). Z also
+		 * ends a search under way or a match just made: a Z every 30 s whatever the state dropped
+		 * matches it came on (runs 20261215-194906-L2, J1214-001's s61). */
+		if (b->scene_polls < 360)
+			return;
+		{
+			u32 cssdt = rd32(0x80005614), msrb = valid_ptr(cssdt) ? rd32(cssdt) : 0;
+			if (valid_ptr(msrb) && rd8(msrb) == 5) {
+				if (pulse(b, 45, 20))
+					o->button = B_Z;
+				return;
+			}
+		}
+#endif
 		if (pulse(b, 45, 0))
 			o->button = B_START;
 	}
 }
 
+#ifndef AP_RANKED
 /* The stage select cursor's JObj: the owner of the process running its
  * think function (fn_8025A310), found in Melee's process lists
  * (HSD_GObj_GObjProcHead at 0x804D7840; proc: next +4, gobj +0x10,
@@ -362,18 +414,20 @@ static void sss(Bot *b, Pad *o)
 		*(volatile float *)(b->cursor + 0x3C) = rdf(icon + 0x60);
 	}
 }
+#endif
 
 /* A game's timer (0x8046B6C8, u32 seconds; 0x8046B6CC, u16 frames of the second):
  * both sides change it in the same second of the game, so they stay in step. */
-static void short_timer(Bot *b, u32 bit)
+static void short_timer(Bot *b, u32 on)
 {
-	if (b->timer_s && (b->timer_rounds & bit) && rd32(0x8046B6C8) == 479) {
+	if (b->timer_s && on && rd32(0x8046B6C8) == 479) {
 		u32 frames = *(volatile u16 *)0x8046B6CC;
 		if (frames >= 15 && frames <= 45)
 			*(volatile u32 *)0x8046B6C8 = b->timer_s;
 	}
 }
 
+#ifndef AP_RANKED
 /* The ledge grab count a player's stats keep (PlayerBlock_GetCliffhangerStat):
  * Slippi's limit is 45, and a game on the timer is lost over it. */
 static void ledge_grabs(Bot *b, u32 bit)
@@ -394,6 +448,7 @@ static void no_text_fix(Bot *b, u32 bit)
 		flush_code(0x803A6B98u, 4);
 	}
 }
+#endif
 
 /* The inputs for one more frame of a game */
 static void next_frame(Bot *b)
@@ -455,6 +510,88 @@ static u32 fighter_of(u32 port)
 	return valid_ptr(d) ? d : 0;
 }
 
+#ifdef AP_RANKED
+/* A game's end as the plan names it (Bot.outcome) */
+#define OUT_WIN 1
+#define OUT_LOSE 2
+#define OUT_TIE 3
+
+/* The fighter this console plays (the online data's local player index, else the bot's port), or 0 */
+static u32 my_fighter(Bot *b)
+{
+	u32 odb = rd32(0x804DB6A0 - 0x49E4), mine = valid_ptr(odb) ? rd8(odb) : b->port;
+	return mine < 4 ? fighter_of(mine) : 0;
+}
+
+/* Bot.ledge: Ranked's ledge grab limit (45; a game on the timer is lost by the sole player over it:
+ * SinglesDetermineWinner) for a tie's game, idle to its timer: the cliffhanger stat (PlayerBlock_GetCliffhangerStat,
+ * 0x80453710 + port * 0xE90) of this bot's player, its opponent's or both set to 50 in its last 4 s. Set, not earned:
+ * nobody grabs a ledge. Written at each poll from then on; both sides' bots write the same port. Slippi Dolphin
+ * reads no controller while it runs frames again (SkipNewInputFetchOnRollback): a side that rolls back every frame
+ * (the `person` stick's wiggle mispredicted) loads a state from before each write and never keeps one (the
+ * stand-in, 137058 rollbacks in 141337 frames: run 20261216-234114 reported ties). So from 8 s left both bots'
+ * sticks stay still (returned nonzero: `calm`): predicted right, no rollback, and the write from 4 s left stays. */
+static u32 ledge_over(Bot *b, u32 g)
+{
+	u32 who = g < PLAN_MAX ? (b->ledge[g >> 2] >> ((g & 3) * 2)) & 3 : 0;
+	u32 odb, mine, t;
+	if (!who)
+		return 0;
+	odb = rd32(0x804DB6A0 - 0x49E4), mine = valid_ptr(odb) ? rd8(odb) : b->port, t = rd32(0x8046B6C8);
+	if (mine <= 1 && t <= 4) {
+		if (who & 1)
+			*(volatile u32 *)(0x80453710u + mine * 0xE90u) = 50;
+		if (who & 2)
+			*(volatile u32 *)(0x80453710u + (1 - mine) * 0xE90u) = 50;
+	}
+	return t <= 8;
+}
+
+/* OUT_LOSE: its stocks lost as a player loses them, off the stage's side: on the ground, the stick to
+ * the nearer side and jumps (a fresh X every other frame: a walk would stop at the edge); in the air
+ * the stick to that side, and below the stage's floor a fast fall (the stick down every other frame,
+ * so it is a fresh flick). Facing out, it never catches the ledge. No pause, no L+R+A+Start. */
+static void lose_stocks(Bot *b, Pad *o, s32 f)
+{
+	u32 me = my_fighter(b);
+	s32 x, y;
+	if (!me)
+		return;
+	x = (s32)rdf(me + 0xB0);
+	y = (s32)rdf(me + 0xB4);
+	o->sx = x >= 0 ? 127 : -127;
+	if (rd32(me + 0xE0) == 0) {	/* (the fighter's ground or air state: 0 on the ground) */
+		if (f & 1)
+			o->button = B_X;
+	} else if (y < -20 && (f & 1)) {
+		o->sy = -127;
+	}
+}
+
+/* OUT_WIN: the random bot's inputs, less what could take it off the stage: no jump (X, Y, the stick
+ * up), no special (B), a walk at most (a walk stops at the edge, a dash does not), and back toward the
+ * middle once 25 units out (Dream Land's wind). Its opponent only runs off, so nothing knocks it out. */
+static void stay_on(Bot *b, Pad *o)
+{
+	u32 me = my_fighter(b);
+	o->button &= B_A | B_Z | B_L | B_R;
+	if (o->sy > 0)
+		o->sy = 0;
+	if (o->sx > 50)
+		o->sx = 50;
+	if (o->sx < -50)
+		o->sx = -50;
+	if (me) {
+		s32 x = (s32)rdf(me + 0xB0);
+		if (x > 25)
+			o->sx = -50;
+		else if (x < -25)
+			o->sx = 50;
+	}
+}
+#endif
+
+#ifndef AP_RANKED
 /* grabby: grabs, and what follows one, again and again. A grab is where rollbacks are thickest in a
  * real game (the one held mashes: a new input every frame, every prediction wrong) and where the
  * plain bot hardly ever is (it presses Z once in 16 actions, wherever it stands). A field report:
@@ -521,6 +658,7 @@ static void grabby(Bot *b, s32 f, Pad *o)
 			o->button = B_X;
 	}
 }
+#endif
 
 static s8 stick_plus(s8 stick, s8 by)
 {
@@ -541,14 +679,25 @@ static void in_game(Bot *b, Pad *o)
 	if (f < 0 || f > (s32)b->scene_polls + 120)
 		f = (s32)b->scene_polls;
 	u32 bit = b->round <= 8 ? 1u << (b->round ? b->round - 1 : 0) : 0;	/* (a game the count missed: as the first) */
-	short_timer(b, bit);
+#ifdef AP_RANKED
+	u32 g = b->round ? b->round - 1u : 0, outcome = g < PLAN_MAX ? (b->outcome[g >> 2] >> ((g & 3) * 2)) & 3 : 0;
+	u32 tie = outcome == OUT_TIE;	/* (a tie: a game left to the timer, nobody KO'd, as an idle round's) */
+#else
+	u32 tie = 0;
+#endif
+	short_timer(b, tie || (b->timer_rounds & bit));
+#ifdef AP_RANKED
+	u32 calm = ledge_over(b, g);
+#else
+	u32 calm = 0;
 	ledge_grabs(b, bit);
 	no_text_fix(b, bit);
-	if (b->idle_rounds & bit) {
+#endif
+	if (tie || (b->idle_rounds & bit)) {
 		/* (with `person`: the stick wiggles inside the deadzone, a new input every frame
 		 * that moves nobody, so every prediction is wrong and every frame rolls back:
 		 * a stage's own events, a Stadium transformation, inside rollbacks) */
-		if (b->person && f >= 60)
+		if (b->person && f >= 60 && !calm)
 			o->sx = (s8)((f % 7) * 3 - 9);	/* (never the last frame's) */
 		return;
 	}
@@ -568,10 +717,17 @@ static void in_game(Bot *b, Pad *o)
 	}
 	if (f < 60)
 		return;
+#ifdef AP_RANKED
+	if (outcome == OUT_LOSE) {
+		lose_stocks(b, o, f);
+		return;
+	}
+#else
 	if (b->grabby) {
 		grabby(b, f, o);
 		return;
 	}
+#endif
 	if (b->played < 60) {
 		b->played = 60;
 		b->rng = 0x9E3779B9u ^ b->seed ^ ((u32)b->round << 8);
@@ -599,6 +755,10 @@ static void in_game(Bot *b, Pad *o)
 	o->cy = b->cy;
 	o->l = b->tl;
 	o->r = b->tr;
+#ifdef AP_RANKED
+	if (outcome == OUT_WIN)
+		stay_on(b, o);
+#endif
 }
 
 static void results(Bot *b, Pad *o)
@@ -606,6 +766,115 @@ static void results(Bot *b, Pad *o)
 	if (pulse(b, 30, 15))
 		o->button = (b->scene_polls / 30) & 1 ? B_START : B_A;
 }
+
+#ifdef AP_RANKED
+/* Ranked's GameSetup scene (online major 8, minor 5): slippi-ssbm-c a8623c8 Scenes/Ranked/GameSetup.c,
+ * as built into Slippi 3.7.0's GameSetup.dat (sha256 7b3869a1..., tools/slippi_files.py pins it). Its
+ * state is one static, `data` (GameSetup_Data, 176 bytes); its input handler, InputsThink, is a GObj
+ * process that starts
+ *     stwu r1,-24(r1); stw r30,16(r1); lis r30,data@ha; stw r31,20(r1); lwz r31,data@l(r30); lbz r9,32(r31)
+ * (the file's code at +0x608; read in its disassembly, with the offsets below: state.is_disconnect at
+ * 32, steps at 36, step_idx at 20, a step 56 bytes, match_state at 160). Found by that process, the
+ * static's address read from the two instructions, and the struct checked before it is used: anything
+ * else and this does nothing, and the scene's own timers end each step (GameSetup.c UpdateTimer). */
+static u32 find_setup(void)
+{
+	u32 heads = rd32(0x804D7840), i;
+	if (!valid_ptr(heads))
+		return 0;
+	for (i = 0; i < 32; i++) {
+		u32 p = rd32(heads + i * 4), n;
+		for (n = 0; valid_ptr(p) && n < 256; n++, p = rd32(p + 4)) {
+			u32 f = rd32(p + 0x14), at, d, steps, count;
+			if (!valid_ptr(f) || rd32(f) != 0x9421FFE8u || rd32(f + 4) != 0x93C10010u || rd32(f + 8) >> 16 != 0x3FC0u
+			    || rd32(f + 16) >> 16 != 0x83FEu || rd32(f + 20) != 0x893F0020u)
+				continue;
+			at = (rd32(f + 8) << 16) + (u32)(s32)(short)rd32(f + 16);
+			d = valid_ptr(at) ? rd32(at) : 0;
+			if (!valid_ptr(d))
+				continue;
+			steps = rd32(d + 36);
+			count = rd32(d + 40);
+			if ((rd32(d) == 1 || rd32(d) == 2) && valid_ptr(steps) && (count == 4 || count == 5) && rd32(d + 20) < count
+			    && valid_ptr(rd32(d + 160)))
+				return at;
+		}
+	}
+	return 0;
+}
+
+/* The pause before GameSetup's step `step` of the game to come: the first game's three strikes 3, 4 and
+ * 2 s, a later game's four steps 3, 4, 3 and 3 s (60 polls a second), none in a game the plan leaves
+ * instant (a tiebreak's too: build_autoplay.py). The seconds a step, 4 bits each, in an immediate (the
+ * code has no constant data). */
+static u32 dwell_polls(const Bot *b, u32 step)
+{
+	u32 kind = b->round < 64 ? b->dwell[b->round >> 2] >> (b->round & 3) * 2 & 3 : 0;
+	u32 secs = kind == 2 ? 0x0243 : kind == 1 ? 0x3343 : 0;
+	return step < 4 ? (secs >> step * 4 & 15) * 60 : 0;
+}
+
+/* The bot's choices in GameSetup, made with the buttons a player uses (A, B unused, X for a colour,
+ * the d-pad right to move), one press every 20 polls, held 3 (the scene reads presses by their edge).
+ * Its plan's stage byte for the game: the strike selector to keep (low 4 bits: 0 Fountain, 1 Dream
+ * Land, 2 Yoshi's, 3 Final Destination, 4 Battlefield) and the counterpick selector to choose (high
+ * 4 bits: 0 Fountain, 1 Dream Land, 2 Yoshi's, 3 Battlefield, 4 Final Destination, 5 Stadium), 15:
+ * none (GameSetup.c InitAllSelectorJobjs' orders). A strike or ban takes the first selectors that are
+ * not the one to keep; a pick moves to its selector, or after a full turn of moves (it is banned or
+ * Dave's rule took it) takes where it is. A character step keeps the character (OK); a colour step
+ * (the same character and colour in game 1) changes the colour (X), then OK. In a game its plan
+ * marks (dwell), each of this bot's steps waits first, as a player does (dwell_polls). */
+static void game_setup(Bot *b, Pad *o)
+{
+	u32 at, d, st, t = b->scene_polls % 20, type, want;
+	s32 sel;
+	if (t >= 3)
+		return;
+	if (t) {
+		o->button = b->buttons;	/* (the press made at t 0, held) */
+		return;
+	}
+	b->buttons = 0;
+	if (!b->cursor)
+		b->cursor = find_setup();
+	at = b->cursor;
+	d = at ? rd32(at) : 0;
+	if (!valid_ptr(d) || b->scene_polls < 60)
+		return;
+	if (rd8(d + 32)) {	/* disconnected: A takes it back to the CSS (HandleDisconnectInputs) */
+		b->buttons = B_A;
+	} else if (!rd8(d + 24)) {	/* (24: the set-up complete, waiting for the opponent) */
+		u32 idx = rd32(d + 20);
+		st = rd32(d + 36) + idx * 56;
+		if (rd8(st) != rd8(rd32(d + 160) + 3))	/* the step's player is not this one (match_state local_player_idx) */
+			return;
+		if (idx != b->gs_step) {
+			b->gs_step = (u8)idx;
+			b->gs_mask = b->gs_moves = 0;
+			b->gs_at = b->scene_polls;
+		}
+		if (b->scene_polls - b->gs_at < dwell_polls(b, idx))
+			return;	/* (a player's pause before the step) */
+		type = rd32(st + 4);
+		sel = (s32)rd32(d + 4);	/* state.selector_idx: -1 once the selections are made (the OK and Redo buttons) */
+		want = b->round < b->plan_len ? b->plan[b->round][1] : 0xFF;	/* (round: games started; this set-up is for the next) */
+		want = rd32(st + 44) == 6 ? want >> 4 : want & 15;
+		if (type == 4) {	/* a colour: X, then OK */
+			b->buttons = (b->gs_moves++ & 1) ? B_A : B_X;
+		} else if (type == 3 || sel < 0) {	/* a character, or the buttons: OK (btn_hover_idx 0) */
+			b->buttons = rd32(d + 16) ? B_RIGHT : B_A;
+		} else if (type == 1 ? sel == (s32)want || (b->gs_mask >> sel & 1)
+				     : sel != (s32)want && b->gs_moves < 7) {
+			b->buttons = B_RIGHT;
+			b->gs_moves++;
+		} else {
+			b->buttons = B_A;
+			b->gs_mask |= 1 << sel;
+		}
+	}
+	o->button = b->buttons;
+}
+#endif
 
 void autoplay_poll(Pad *status, Bot *b)
 {
@@ -629,6 +898,7 @@ void autoplay_poll(Pad *status, Bot *b)
 		b->hold = 0;
 		b->scan_t = 0;
 		b->cursor = 0;
+		b->gs_step = 0xFF;
 	} else {
 		b->scene_polls++;
 	}
@@ -637,6 +907,16 @@ void autoplay_poll(Pad *status, Bot *b)
 	o.l = o.r = o.aa = o.ab = 0;
 	o.err = 0;
 	o.pad = 0;
+#ifdef AP_RANKED
+	/* (Ranked has no name entry and no stage select: its GameSetup scene chooses the stage) */
+	if (major == 1) {
+		main_menu(b, &o);
+	} else if (major == 8 && minor == 0) {
+		css(b, &o);
+	} else if (major == 8 && minor == 5) {
+		game_setup(b, &o);
+	} else if (major == 8 && minor == 2) {
+#else
 	if (rd8(0x804D6643) != 1)
 		b->entry_polls = 0;
 	if (major == 1) {
@@ -652,6 +932,7 @@ void autoplay_poll(Pad *status, Bot *b)
 	} else if (major == 8 && minor == 1) {
 		sss(b, &o);
 	} else if (major == 8 && minor == 2) {
+#endif
 		in_game(b, &o);
 	} else if (major == 8 && minor == 3) {
 		results(b, &o);

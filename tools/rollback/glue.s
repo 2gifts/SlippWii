@@ -445,7 +445,13 @@ irq_off:
 	blr
 	.globl	irq_restore
 irq_restore:
-	mtmsr	r3
+	# Only its EE bit. With interrupts let in between (input_wait, refresh_wait), one that uses the floating
+	# point leaves it off (MSR's FP) for the OS to give it back at its next use (OSSwitchFPUContext): the old
+	# MSR's FP put it on again with the interrupt's registers in it, the game's lost: a desync and two panics
+	# (a NaN in a character's collision, mpcoll.c 1193) in 8 games, 2026-12-26.
+	mfmsr	r4
+	rlwimi	r4, r3, 0, 16, 16
+	mtmsr	r4
 	blr
 
 # flush_code(address, bytes)

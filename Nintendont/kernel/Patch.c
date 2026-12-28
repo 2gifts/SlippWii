@@ -58,29 +58,13 @@ vu32 DisableEXIPatch = 0;
 extern vu32 TRIGame;
 
 #define PRS_DOL     0x131C0000
-#define PRS_EXTRACT 0x131C0020
 
 #define PATCH_STATE_NONE  0
 #define PATCH_STATE_LOAD  1
 #define PATCH_STATE_PATCH 2
 #define PATCH_STATE_DONE  4
 
-#define PSO_STATE_NONE    0
-#define PSO_STATE_LOAD    1
-#define PSO_STATE_PSR     2
-#define PSO_STATE_NOENTRY 4
-#define PSO_STATE_SWITCH  8
-
-#define SONICRIDERS_BASE_NTSCU	0x4FBD00
-#define SONICRIDERS_BASE_NTSCJ	0x4FBD00
-#define SONICRIDERS_BASE_PAL	0x4FBDC0
-
-#define SONICRIDERS_HOOK_NTSCU	0x555214
-#define SONICRIDERS_HOOK_NTSCJ	0x5551A8
-#define SONICRIDERS_HOOK_PAL	0x5554E8
-
 u32 PatchState = PATCH_STATE_NONE;
-u32 PSOHack    = PSO_STATE_NONE;
 u32 ELFLoading = 0;
 u32 DOLSize    = 0;
 u32 DOLMinOff  = 0;
@@ -88,13 +72,8 @@ u32 DOLMaxOff  = 0;
 vu32 TRI_BackupAvailable = 0;
 vu32 GameEntry = 0, FirstLine = 0;
 u32 AppLoaderSize = 0;
-u32 MAT2patched = 0;
-u32 NeedRelPatches = 0;
-u32 NeedConstantRelPatches = 0;
 
 static char cheatPath[255];
-extern u32 prs_decompress(void* source,void* dest);
-extern u32 prs_decompress_size(void* source);
 
 static FuncPattern curFunc;
 
@@ -109,7 +88,6 @@ void ReadSpeed_Quicker(u32 pace, u32 seek_ms);
 extern u32 RealDiscCMD;
 extern u32 drcAddress;
 extern u32 drcAddressAligned;
-u32 IsN64Emu = 0;
 
 /* ----------------------------------------------------------------------------
  * Functions, macro definitions, and variable declarations specific to dealing
@@ -1035,191 +1013,9 @@ static inline bool PatchProcessorInterface( u32 BufAt0, u32 Buffer )
 	return false;
 }
 
-// HACK: PSO 0x80001800 move to 0x931C1800
-void PatchPatchBuffer(char *dst)
-{
-	int i;
-
-	u32 LISReg = -1;
-	u32 LISOff = -1;
-
-	for (i = 0;; i += 4)
-	{
-		u32 op = read32((u32)dst + i);
-
-		if ((op & 0xFC1FFFFF) == 0x3C008000)	// lis rX, 0x8000
-		{
-			LISReg = (op & 0x3E00000) >> 21;
-			LISOff = (u32)dst + i;
-		}
-
-		if ((op & 0xFC000000) == 0x38000000)	// li rX, x
-		{
-			u32 src = (op >> 16) & 0x1F;
-			u32 dst = (op >> 21) & 0x1F;
-			if ((src != LISReg) && (dst == LISReg))
-			{
-				LISReg = -1;
-				LISOff = (u32)dst + i;
-			}
-		}
-
-		if ((op & 0xFC00FFFF) == 0x38001800) // addi rX, rY, 0x1800 (patch buffer)
-		{
-			u32 src = (op >> 16) & 0x1F;
-			if (src == LISReg)
-			{
-				write32((u32)LISOff, (LISReg << 21) | 0x3C00931C);	// Patch to: lis rX, 0x931C
-				dbgprintf("Patch:[%08X] %08X: lis r%u, 0x931C\r\n", (u32)LISOff, read32( (u32)LISOff), LISReg );
-				LISReg = -1;
-			}
-			u32 dst = (op >> 21) & 0x1F;
-			if (dst == LISReg)
-				LISReg = -1;
-		}
-		if (op == 0x4E800020)	// blr
-			break;
-	}
-}
-
-static bool IsPokemonDemo()
-{
-	if( (DOLSize == 4101476 && DOLMinOff == 0x3100 && DOLMaxOff == 0x4CCFE0 &&
-		read32(0x27EA58) == 0x504F4BE9 && read32(0x27EA5C) == 0x4D4F4E20) || //Colosseum EUR
-		(DOLSize == 4336100 && DOLMinOff == 0x3100 && DOLMaxOff == 0x4F14C0 &&
-		read32(0x2F89DC) == 0x504F4B65 && read32(0x2F89E0) == 0x4D4F4E20) || //Pokemon XD USA
-		(DOLSize == 4548516 && DOLMinOff == 0x3100 && DOLMaxOff == 0x520D20 &&
-		read32(0x2F3AE4) == 0x504F4B65 && read32(0x2F3AE8) == 0x4D4F4E20) )  //Pokemon XD EUR
-	{
-		dbgprintf("Patch:Detected Pokemon Demo, using memset patches\r\n");
-		return true;
-	}
-	return false;
-}
-
-static bool DemoNeedsPaperMarioDMA()
-{
-	if( (DOLSize == 3983396 && DOLMinOff == 0x3100 && DOLMaxOff == 0x41E4E0 &&
-		read32(0x2BB458) == 0x50415045 && read32(0x2BB45C) == 0x52435241) || //Paper Mario RPG JAP
-		(DOLSize == 3984836 && DOLMinOff == 0x3100 && DOLMaxOff == 0x41EA80 &&
-		read32(0x2BB818) == 0x50415045 && read32(0x2BB81C) == 0x52435241) || //Paper Mario 2 USA
-		(DOLSize == 4019876 && DOLMinOff == 0x3100 && DOLMaxOff == 0x429140 &&
-		read32(0x2BF4C0) == 0x50415045 && read32(0x2BF4C4) == 0x52435241) || //Paper Mario TTYD USA
-		(DOLSize == 4068836 && DOLMinOff == 0x3100 && DOLMaxOff == 0x4359C0 &&
-		read32(0x2CAF00) == 0x50415045 && read32(0x2CAF04) == 0x52435241) )  //Paper Mario TTYD EUR
-	{
-		dbgprintf("Patch:Known Problematic Demo, using ARStartDMA_PM\r\n");
-		return true;
-	}
-	return false;
-}
-
-static bool DemoNeedsPostRequest()
-{
-	if( (DOLSize == 4107972 && DOLMinOff == 0x3100 && DOLMaxOff == 0x412760 &&
-		read32(0x3768E0) == 0x53756E73 && read32(0x3768E4) == 0x68696E65) || //Sunshine JAP
-		(DOLSize == 4123684 && DOLMinOff == 0x3100 && DOLMaxOff == 0x416460 &&
-		read32(0x3A61AC) == 0x53756E73 && read32(0x3A61B0) == 0x68696E65) || //Sunshine EUR
-		(DOLSize == 4124068 && DOLMinOff == 0x3100 && DOLMaxOff == 0x4165E0 &&
-		read32(0x3A632C) == 0x53756E73 && read32(0x3A6330) == 0x68696E65) || //Sunshine USA
-		(DOLSize == 3731268 && DOLMinOff == 0x3100 && DOLMaxOff == 0x4CD360 &&
-		read32(0x377900) == 0x4D616E73 && read32(0x377904) == 0x696F6E00) || //Luigis Mansion EUR
-		(DOLSize == 3808868 && DOLMinOff == 0x3100 && DOLMaxOff == 0x4DFE80 &&
-		read32(0x38AAD0) == 0x4D616E73 && read32(0x38AAD4) == 0x696F6E00) || //Luigis Mansion USA
-		(DOLSize == 3102820 && DOLMinOff == 0x3100 && DOLMaxOff == 0x3EC180 &&
-		read32(0x2AA53C) == 0x50696B6D && read32(0x2AA540) == 0x696E2064) || //Pikmin EUR
-		(DOLSize == 3110372 && DOLMinOff == 0x3100 && DOLMaxOff == 0x3EE780 &&
-		read32(0x2AC2BC) == 0x50696B6D && read32(0x2AC2C0) == 0x696E2064) || //Pikmin USA
-		(DOLSize == 3141732 && DOLMinOff == 0x3100 && DOLMaxOff == 0x3F59A0 &&
-		read32(0x2B28DC) == 0x50696B6D && read32(0x2B28E0) == 0x696E2064) )  //Pikmin JAP
-	{
-		dbgprintf("Patch:Known Problematic Demo, using ARQPostRequest\r\n");
-		return true;
-	}
-	return false;
-}
-
-static bool DemoNeedsHookPatch()
-{
-	if( (DOLSize == 2044804 && DOLMinOff == 0x3100 && DOLMaxOff == 0x2EE600 &&
-		read32(0x1A9CA8) == 0x4A4F4520 && read32(0x1A9CAC) == 0x4D555354) || //Viewtiful Joe USA
-		(DOLSize == 2044804 && DOLMinOff == 0x3100 && DOLMaxOff == 0x2EE600 &&
-		read32(0x1A9CE8) == 0x4A4F4520 && read32(0x1A9CEC) == 0x4D555354) || //Viewtiful Joe JAP
-		(DOLSize == 2556708 && DOLMinOff == 0x3100 && DOLMaxOff == 0x3732A0 &&
-		read32(0x20A1D0) == 0x4A4F4520 && read32(0x20A1D4) == 0x4D555354) || //Viewtiful Joe EUR
-		(DOLSize == 2176260 && DOLMinOff == 0x3100 && DOLMaxOff == 0x2D99A0 &&
-		read32(0x1CF268) == 0x62696F68 && read32(0x1CF26C) == 0x617A6172) || //Biohazard 4 JAP
-		(DOLSize == 2177508 && DOLMinOff == 0x3100 && DOLMaxOff == 0x2FDCE0 &&
-		read32(0x1D2A00) == 0x62696F68 && read32(0x1D2A04) == 0x617A6172) || //Resident Evil 4 USA
-		(DOLSize == 1118820 && DOLMinOff == 0x3100 && DOLMaxOff == 0x3C4C40 &&
-		read32(0x0E1CD0) == 0x4D617269 && read32(0x0E1CD4) == 0x6F426173) || //Mario Baseball USA
-		(DOLSize == 1854724 && DOLMinOff == 0x3100 && DOLMaxOff == 0x2097E0 &&
-		read32(0x11A1A8) == 0x47414D45 && read32(0x11A1AC) == 0x2F496E66) )  //One Piece Treasure Battle JAP
-	{
-		dbgprintf("Patch:Known Problematic Demo, using ARStartDMA_Hook\r\n");
-		return true;
-	}
-	return false;
-}
-
 static bool GameNeedsHook()
 {
-	if( (TITLE_ID) == 0x473258 )	// Sonic Gems Collection
-		return (DOLSize != 1440644 && DOLSize != 1440100 && DOLSize != 1439812); //Everything except Sonic Fighters
-
-	return( (TITLE_ID) == 0x474234 ||	// Burnout 2
-			(TITLE_ID) == 0x47564A ||	// Viewtiful Joe
-			(TITLE_ID) == 0x474145 ||	// Doubutsu no Mori e+
-			(TITLE_ID) == 0x474146 ||	// Animal Crossing
-			(TITLE_ID) == 0x475852 ||	// Mega Man X Command Mission
-			(TITLE_ID) == 0x474832 ||	// NFS: HP2
-			(TITLE_ID) == 0x474156 ||	// Avatar Last Airbender
-			(TITLE_ID) == 0x47484E ||	// Hunter the Reckoning
-			(TITLE_ID) == 0x473442 ||	// Resident Evil 4
-			(TITLE_ID) == 0x474856 ||	// Disneys Hide and Sneak
-			(TITLE_ID) == 0x474353 ||	// Street Racing Syndicate
-			(TITLE_ID) == 0x474241 ||	// NBA 2k2
-			(TITLE_ID) == 0x47414D ||	// Army Men Sarges War
-			(TITLE_ID) == 0x474D4C ||	// ESPN MLS Extra Time 2002
-			(TITLE_ID) == 0x474D5A ||	// Monster 4x4: Masters Of Metal
-			(TITLE_ID) == 0x47504C ||	// Piglet's Big Game
-			(TITLE_ID) == 0x475951 ||	// Mario Superstar Baseball
-			(TITLE_ID) == 0x47534F ||	// Sonic Mega Collection
-			(TITLE_ID) == 0x474244 ||	// BloodRayne
-			(TITLE_ID) == 0x475438 ||	// Big Mutha Truckers
-			(TITLE_ID) == 0x47444D ||	// Disney Magical Mirror Starring Mickey Mouse
-			(TITLE_ID) == 0x475153 ||	// Tales of Symphonia
-			(TITLE_ID) == 0x474645 ||	// Fire Emblem
-			(TITLE_ID) == 0x47414C ||	// Super Smash Bros. Melee
-			(GAME_ID) == 0x474F544A ||	// One Piece - Treasure Battle
-			(GAME_ID) == 0x4747504A ||	// SD Gundam Gashapon Wars
-			DemoNeedsHookPatch() );
-}
-
-static inline bool PADSwitchRequired()
-{
-	return( (TITLE_ID) == 0x47434F ||	// Call of Duty
-			(TITLE_ID) == 0x475449 ||	// Tiger Woods PGA Tour 2003
-			(TITLE_ID) == 0x475734 );	// Tiger Woods PGA Tour 2004
-}
-
-static inline bool PADForceConnected()
-{
-	return( (TITLE_ID) == 0x474C5A ); // 007 From Russia With Love
-}
-
-static inline bool GameRelTimerPatches()
-{
-	return( (TITLE_ID) == 0x474842 || // The Hobbit
-			(TITLE_ID) == 0x475536 || // Nicktoons Battle for Volcano Island
-			(TITLE_ID) == 0x474E4F || // Nicktoons Unite
-			(TITLE_ID) == 0x475941 || // Nickelodeon Barnyard
-			(TITLE_ID) == 0x474F32 ); // Blood Omen 2
-}
-
-static inline bool GameRelConstantTimerPatches()
-{
-	return( (TITLE_ID) == 0x474F32 ); // Blood Omen 2
+	return (TITLE_ID) == 0x47414C;	// Super Smash Bros. Melee
 }
 
 void MPattern(u8 *Data, u32 Length, FuncPattern *FunctionPattern)
@@ -1356,41 +1152,6 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 	u32 screenValue = ConfigGetMeleeCodeValue(codeConfig->items[MELEE_CODES_SCREEN_OPTION_ID]->identifier);
 	u8 isMeleeWidescreen = screenValue == MELEE_CODES_WIDE_VALUE || screenValue == MELEE_CODES_WIDE_SHUTTERS_VALUE;
 
-	// PSO 1&2 / III
-	u32 isPSO = 0;
-	if (((TITLE_ID) == 0x44504F) || ((TITLE_ID) == 0x47504F) || ((TITLE_ID) == 0x475053))
-	{
-		isPSO = 1;
-		if((PSOHack & PSO_STATE_SWITCH) && DiscOffset > 0)
-		{
-			dbgprintf("PSO:psov3.dol\r\n");
-			PSOHack = PSO_STATE_LOAD | PSO_STATE_NOENTRY;
-		}
-		if( (Length == 0x318E0 && read32((u32)Buffer+0x318B0) == 0x4CBEBC20) || //PSO PAL/NTSC
-			(Length == 0x31B60 && read32((u32)Buffer+0x31B28) == 0x4CBEBC20) || //PSO JAP
-			(Length == 0x339A0 && read32((u32)Buffer+0x33960) == 0x4CBEBC20) || //PSO Plus JAP v1.05
-			(Length == 0x33FC0 && read32((u32)Buffer+0x33F78) == 0x4CBEBC20) || //PSO 3 JAP
-			(Length == 0x34B60 && read32((u32)Buffer+0x34B28) == 0x4CBEBC20))   //PSO Demo JAP
-		{
-			dbgprintf("PSO:switcher.dol\r\n");
-			PSOHack = PSO_STATE_LOAD | PSO_STATE_SWITCH;
-		}
-		else if(Length == 0x1B8A0 && read32((u32)Buffer+0x12E0C) == 0x7FA4E378) //All PSO Versions?
-		{
-			dbgprintf("PSO:switcherD.dol\r\n");
-			PSOHack = PSO_STATE_LOAD | PSO_STATE_SWITCH;
-		}
-		else if((Length == 0x19580 && read32((u32)Buffer+0x19560) == 0xC8BFAF78) || //PSO Plus NTSC v1.00
-				(Length == 0x19EA0 && read32((u32)Buffer+0x19E80) == 0x24C7E996) || //PSO 3 PAL
-				(Length == 0x1A2C0 && read32((u32)Buffer+0x1A2A0) == 0xE2BEE1FF) || //PSO 3 NTSC
-				(Length == 0x1A5C0 && read32((u32)Buffer+0x1A5A0) == 0x4CA7BEBC) || //PSO Plus JAP v1.05
-				(Length == 0x1A960 && read32((u32)Buffer+0x1A940) == 0x09F8FF13))   //PSO 3 JAP
-		{
-			dbgprintf("PSO:switcher.prs\r\n");
-			PSOHack = PSO_STATE_LOAD | PSO_STATE_PSR | PSO_STATE_SWITCH;
-		}
-	}
-
 	if ((TITLE_ID) == 0x474E48)  //NHL Hitz = Possible Datel
 	{
 		if ((Length >= 0x19850)
@@ -1427,18 +1188,8 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 
 	if ((PatchState & 0x3) == PATCH_STATE_NONE)
 	{
-		if (Length == 0x100 || (PSOHack & PSO_STATE_LOAD))
+		if (Length == 0x100)
 		{
-			PSOHack &= (~PSO_STATE_LOAD);
-			void *tmpbuf = NULL;
-			if(PSOHack & PSO_STATE_PSR)
-			{
-				u32 tmpsize = prs_decompress_size(Buffer);
-				dbgprintf("PSO:Decompressing PRS with size %08x\r\n",tmpsize);
-				tmpbuf = malloc(tmpsize); //not too big
-				prs_decompress(Buffer,tmpbuf);
-				Buffer = tmpbuf; //better than writing the stuff below again
-			}
 			if( read32( (u32)Buffer ) == 0x100 && (((dolhdr*)Buffer)->entrypoint & 0xFE000000) == 0x80000000 )
 			{
 				ELFLoading = 0;
@@ -1481,31 +1232,14 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 				DOLMinOff -= 0x80000000;
 				DOLMaxOff -= 0x80000000;
 
-				//if (PSOHack == PSO_STATE_LOAD)
-				//{
-				//	DOLMinOff = (u32)Buffer;
-				//	DOLMaxOff = (u32)Buffer + DOLSize;
-				//}
 //#ifdef DEBUG_DI
 				dbgprintf("DIP:DOL Size:%d MinOff:0x%08X MaxOff:0x%08X\r\n", DOLSize, DOLMinOff, DOLMaxOff );
 //#endif
 				/* Hack Position */
 				GameEntry = dol->entrypoint;
-				if (!(PSOHack & PSO_STATE_NOENTRY))
-					dol->entrypoint = PATCH_OFFSET_ENTRY + 0x80000000;
-				else
-					PSOHack &= (~PSO_STATE_NOENTRY);
+				dol->entrypoint = PATCH_OFFSET_ENTRY + 0x80000000;
 				dbgprintf("DIP:DOL EntryPoint::0x%08X, GameEntry::0x%08X\r\n", dol->entrypoint, GameEntry);
 				PatchState |= PATCH_STATE_LOAD;
-			}
-			if(PSOHack & PSO_STATE_PSR)
-			{
-				free(tmpbuf);
-				/* Let it patch on PPC side */
-				write32(PRS_DOL, PATCH_OFFSET_ENTRY + 0x80000000);
-				sync_after_write((void*)PRS_DOL, 0x20);
-				PSOHack &= (~PSO_STATE_PSR);
-				return;
 			}
 		}
 		else if (read32((u32)Buffer) == 0x7F454C46 && ((Elf32_Ehdr*)Buffer)->e_phnum)
@@ -1573,67 +1307,14 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 			write32((u32)Buffer, NewVal);
 			dbgprintf("DIP:App Switcher Size:%d MinOff:0x%08X MaxOff:0x%08X\r\n", DOLSize, DOLMinOff, DOLMaxOff);
 			PatchState |= PATCH_STATE_LOAD;
-			/* Make sure to backup ingame settings */
-			TRIBackupSettings();
 		}
 	}
 
-	/* No Application patches, check for general patches */
+	/* No Application patches: nothing to do for this file */
 	if (!(PatchState & PATCH_STATE_PATCH))
-	{
-		/* Fixes Segaboot Boot Caution 51 */
-		if( TRIGame == TRI_SB && Length == 0x1C0 && *((vu8*)Buffer+0x0F) == 0x06 )
-		{
-			*((vu8*)Buffer+0x0F) = 0x07;
-			dbgprintf("TRI:Patched boot.id Video Mode\r\n");
-		} /* Modify Sonic Riders _Main.rel not crash on certain mem copies */
-		else if( (GAME_ID) == 0x47584545 && (u32)Buffer == SONICRIDERS_BASE_NTSCU
-			&& Length == 0x80000 && read32(SONICRIDERS_HOOK_NTSCU) == 0x7CFF3B78 )
-		{
-			PatchBL(PatchCopy(SonicRidersCopy, SonicRidersCopy_size), SONICRIDERS_HOOK_NTSCU);
-			dbgprintf("Patch:Patched Sonic Riders _Main.rel NTSC-U\r\n");
-		}
-		else if( (GAME_ID) == 0x4758454A && (u32)Buffer == SONICRIDERS_BASE_NTSCJ
-			&& Length == 0x80000 && read32(SONICRIDERS_HOOK_NTSCJ) == 0x7CFF3B78 )
-		{
-			PatchBL(PatchCopy(SonicRidersCopy, SonicRidersCopy_size), SONICRIDERS_HOOK_NTSCJ);
-			dbgprintf("Patch:Patched Sonic Riders _Main.rel NTSC-J\r\n");
-		}
-		else if( (GAME_ID) == 0x47584550 && (u32)Buffer == SONICRIDERS_BASE_PAL
-			&& Length == 0x80000 && read32(SONICRIDERS_HOOK_PAL) == 0x7CFF3B78 )
-		{
-			PatchBL(PatchCopy(SonicRidersCopy, SonicRidersCopy_size), SONICRIDERS_HOOK_PAL);
-			dbgprintf("Patch:Patched Sonic Riders _Main.rel PAL\r\n");
-		} /* Agressive Timer Patches for Nintendo Puzzle Collection */
-		else if( (GAME_ID) == 0x47505A4A && useipl == 0 )
-		{
-			u32 t;
-			for(t = 0; t < Length; t+=4) //make sure its patched at all times
-				PatchTimers(read32((u32)Buffer+t), (u32)Buffer+t, true);
-		} /* Patch .rel file on boot */
-		else if(NeedRelPatches)
-		{
-			u32 t;
-			for(t = 0; t < Length; t+=4)
-			{
-				//only look for .rel code to patch, no floats
-				if(PatchTimers(read32((u32)Buffer+t), (u32)Buffer+t, false))
-				{
-					//some games constantly reload .rel files
-					if(!NeedConstantRelPatches)
-						NeedRelPatches = 0;
-				}
-			}
-			if(NeedRelPatches == 0)
-				dbgprintf("Patch:Patched .rel Timers\r\n");
-		}
-		/* Checked files, back to normal handling */
 		return;
-	}
 
 	/* Application ready to get patched */
-	u32 DSPHandlerNeeded = 1;
-	IsN64Emu = 0;
 	piReg = 0;
 
 	sync_after_write(Buffer, Length);
@@ -1659,128 +1340,6 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 	/* Datels own timer */
 	u32 DatelTimerAddr = Datel ? PatchCopy(DatelTimer, DatelTimer_size) : 0;
 
-	// NOTE: Ignore TRI Arcade setup (prune this code sometime)
-	//TRISetupGames();
-
-	if(TRIGame == TRI_NONE)
-	{
-		if(( TITLE_ID == 0x475858 ) || ( TITLE_ID == 0x474336 ) // Colosseum and XD
-			|| ( GAME_ID == 0x5043534A && Length == 0x479900 ) // Colosseum Bonus
-			|| IsPokemonDemo() )
-		{
-			dbgprintf("Patch:[Pokemon memset] applied\r\n");
-
-			// patch memset to jump to test function
-			write32(0x00005420, 0x4BFFAC68);
-
-			// patch in test < 0x3000 function
-			write32(0x00000088, 0x3CC08000);
-			write32(0x0000008C, 0x60C63000);
-			write32(0x00000090, 0x7C033000);
-			write32(0x00000094, 0x41800008);
-			write32(0x00000098, 0x480053A5);
-			write32(0x0000009C, 0x48005388);
-		}
-		else if( TITLE_ID == 0x47465A && read32(0x5608) == 0x3C804C00 )
-		{
-			dbgprintf("Patch:[F-Zero GX Low Mem] applied\r\n");
-			// dont write "rfi" into 0x1000, 0x1100, 0x1200 and 0x1300
-			if( (read32(0) & 0xFF) == 0x4A )	// JAP
-				memset32( (void*)0x5630, 0x60000000, 0x10 );
-			else								// EUR/USA
-				memset32( (void*)0x5634, 0x60000000, 0x10 );
-		}
-		else if(DOLMaxOff == 0x141FE0 && read32(0xF278C) == 0x2F6D616A) //Majoras Mask NTSC-U
-		{
-			dbgprintf("Patch:[Majoras Mask NTSC-U] applied\r\n");
-			//save up regs
-			u32 majora_save = PatchCopy(MajoraSaveRegs, MajoraSaveRegs_size);
-			PatchB(majora_save, 0x1CDD4);
-			PatchB(0x1CDD8, majora_save+MajoraSaveRegs_size-4);
-			//frees r28 and secures r10 for us
-			write32(0x1CE8C, 0x60000000);
-			write32(0x1CE90, 0x839D0000);
-			write32(0x1CE94, 0x7D3C4AAE);
-			//do audio streaming injection
-			u32 majora_as = PatchCopy(MajoraAudioStream, MajoraAudioStream_size);
-			PatchB(majora_as, 0x1CEA4);
-			PatchB(0x1CEA8, majora_as+MajoraAudioStream_size-4);
-			//load up regs (and jump back)
-			PatchB(PatchCopy(MajoraLoadRegs, MajoraLoadRegs_size), 0x1CF98);
-			DSPHandlerNeeded = 0;
-			IsN64Emu = 1;
-		}
-		else if(DOLMaxOff == 0x1467C0 && read32(0xF624C) == 0x2F6D616A) //Majoras Mask NTSC-J
-		{
-			dbgprintf("Patch:[Majoras Mask NTSC-J] applied\r\n");
-			//save up regs
-			u32 majora_save = PatchCopy(MajoraSaveRegs, MajoraSaveRegs_size);
-			PatchB(majora_save, 0x1D448);
-			PatchB(0x1D44C, majora_save+MajoraSaveRegs_size-4);
-			//frees r28 and secures r10 for us
-			write32(0x1D500, 0x60000000);
-			write32(0x1D504, 0x839D0000);
-			write32(0x1D508, 0x7D3C4AAE);
-			//do audio streaming injection
-			u32 majora_as = PatchCopy(MajoraAudioStream, MajoraAudioStream_size);
-			PatchB(majora_as, 0x1D518);
-			PatchB(0x1D51C, majora_as+MajoraAudioStream_size-4);
-			//load up regs (and jump back)
-			PatchB(PatchCopy(MajoraLoadRegs, MajoraLoadRegs_size), 0x1D60C);
-			DSPHandlerNeeded = 0;
-			IsN64Emu = 1;
-		}
-		else if(DOLMaxOff == 0x130C40 && read32(0xE16D8) == 0x2F6D616A) //Majoras Mask PAL
-		{
-			dbgprintf("Patch:[Majoras Mask PAL] applied\r\n");
-			//save up regs
-			u32 majora_save = PatchCopy(MajoraSaveRegs, MajoraSaveRegs_size);
-			PatchB(majora_save, 0x1D6B4);
-			PatchB(0x1D6B8, majora_save+MajoraSaveRegs_size-4);
-			//frees r28 and secures r10 for us
-			write32(0x1D76C, 0x60000000);
-			write32(0x1D770, 0x839D0000);
-			write32(0x1D774, 0x7D3C4AAE);
-			//do audio streaming injection
-			u32 majora_as = PatchCopy(MajoraAudioStream, MajoraAudioStream_size);
-			PatchB(majora_as, 0x1D784);
-			PatchB(0x1D788, majora_as+MajoraAudioStream_size-4);
-			//load up regs (and jump back)
-			PatchB(PatchCopy(MajoraLoadRegs, MajoraLoadRegs_size), 0x1D878);
-			DSPHandlerNeeded = 0;
-			IsN64Emu = 1;
-		}
-		else if(DOLMaxOff == 0x138920 && read32(0x1373E8) == 0x5A454C44) //Ocarina of Time NTSC-U
-		{
-			dbgprintf("Patch:[Ocarina of Time NTSC-U]\r\n");
-			IsN64Emu = 1;
-		}
-		else if(DOLMaxOff == 0x136420 && read32(0x134EE8) == 0x5A454C44) //Ocarina of Time NTSC-J
-		{
-			dbgprintf("Patch:[Ocarina of Time NTSC-J]\r\n");
-			IsN64Emu = 1;
-		}
-		else if(DOLMaxOff == 0x182760 && read32(0x181200) == 0x5A454C44) //Ocarina of Time PAL
-		{
-			dbgprintf("Patch:[Ocarina of Time PAL]\r\n");
-			IsN64Emu = 1;
-		}
-		else if(DOLMaxOff == 0x136BC0 && read32(0x1356B8) == 0x5A454C44) //OOT Bonus Disc NTSC-U
-		{
-			dbgprintf("Patch:[OOT Bonus Disc NTSC-U]\r\n");
-			IsN64Emu = 1;
-		}
-		else if(DOLMaxOff == 0x18C660 && read32(0x18B178) == 0x5A454C44) //OOT Bonus Disc NTSC-J
-		{
-			dbgprintf("Patch:[OOT Bonus Disc NTSC-J]\r\n");
-			IsN64Emu = 1;
-		}
-		else if(DOLMaxOff == 0x159800 && read32(0x1582F0) == 0x5A454C44) //OOT Bonus Disc PAL
-		{
-			dbgprintf("Patch:[OOT Bonus Disc PAL]\r\n");
-			IsN64Emu = 1;
-		}
-	}
 	DisableEXIPatch = false;
 
 
@@ -1821,13 +1380,9 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 	for(patitr = 0; patitr < PCODE_MAX; ++patitr)
 	{
 		/* only handle used patterns */
-		if(AllFPatterns[patitr].patmode == PCODE_TRI && TRIGame == TRI_NONE)
-			continue;
 		if(AllFPatterns[patitr].patmode == PCODE_EXI && DisableEXIPatch)
 			continue;
 		if (AllFPatterns[patitr].patmode == PCODE_DATEL && Datel == 0)
-			continue;
-		if (AllFPatterns[patitr].patmode == PCODE_PSO && isPSO == 0)
 			continue;
 		if (AllFPatterns[patitr].patmode == PCODE_SI && DisableSIPatch)
 			continue;
@@ -1934,13 +1489,6 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 						write32A( (u32)Buffer+i+0x14C, 0x3C60C000, 0x3C60CC00, 1 );
 						write32A( (u32)Buffer+i+0x150, 0x38630014, 0x38636800, 1 );
 						write32A( (u32)Buffer+i+0x154, 0x80830000, 0x80830014, 1 );
-						if(TRIGame)
-						{
-							// EXI Device 2 Control Register (Trifroce)
-							write32A( (u32)Buffer+i+0x188, 0x3C60C000, 0x3C60CC00, 1 );
-							write32A( (u32)Buffer+i+0x18C, 0x38630018, 0x38636800, 1 );
-							write32A( (u32)Buffer+i+0x190, 0x80830000, 0x80830028, 1 );
-						}
 					}
 					if (!Datel) // Multiples in Datel discs
 						PatchCount |= FPATCH_OSDispatchIntr;
@@ -2509,17 +2057,9 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 						} break;
 						case FCODE_AIResetStreamCount:	// Audiostreaming hack
 						{
-							switch( TITLE_ID )
-							{
-								case 0x474544:	// Eternal Darkness
-								break;
-								default:
-								{
-									printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
-									write32( FOffset + 0xB4, 0x60000000 );
-									write32( FOffset + 0xC0, 0x60000000 );
-								} break;
-							}
+							printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
+							write32( FOffset + 0xB4, 0x60000000 );
+							write32( FOffset + 0xC0, 0x60000000 );
 						} break;
 						case FCODE_GXInitTlutObj:	// GXInitTlutObj
 						{
@@ -2536,20 +2076,7 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 						case FCODE_GXLoadTlut:
 						{
 							if(read32(FOffset + 0x40) == 0x801E0004)
-							{
-								if(TITLE_ID == 0x47424F) //Burnout
-								{
-									u32 GXLoadTlutAddr = PatchCopy(GXLoadTlut, GXLoadTlut_size);
-									PatchBL(GXLoadTlutAddr, FOffset + 0x40);
-									if(read32(FOffset + 0x6C) == 0x801E0004)
-										PatchBL(GXLoadTlutAddr, FOffset + 0x6C);
-									else if(read32(FOffset + 0x70) == 0x801E0004)
-										PatchBL(GXLoadTlutAddr, FOffset + 0x70);
-									printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
-								}
-								else
-									dbgprintf("Patch:[GXLoadTlut] skipped (0x%08X)\r\n", FOffset);
-							}
+								dbgprintf("Patch:[GXLoadTlut] skipped (0x%08X)\r\n", FOffset);
 							else
 								CurPatterns[j].Found = 0; // False hit
 						} break;
@@ -2668,11 +2195,6 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 						} break;
 						case FCODE___GXSetVAT:
 						{
-							if((GAME_ID) == 0x475A4D50) //dont know why needed
-							{
-								dbgprintf("Patch:[__GXSetVAT] skipped (0x%08X)\r\n", FOffset);
-								break;
-							}
 							u32 BaseReg = 0, L1 = 0, L2 = 0, L3 = 0, RegLoc = 0;
 							if((read32(FOffset) & 0xFE000000) == 0x80000000)
 							{
@@ -2875,67 +2397,11 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 								printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset + PatchOffset);
 								break;
 							}
-							else if( (TITLE_ID) == 0x47384D ||	// Paper Mario
-									 (TITLE_ID) == 0x474154 ||	// ATV Quad Power Racing 2
-									 (TITLE_ID) == 0x47504E ||	// P.N.03
-									 (TITLE_ID) == 0x474D4F ||	// Micro Machines
-									 (TITLE_ID) == 0x475355 ||	// Superman: Shadow of Apokolips
-									 (TITLE_ID) == 0x474859 ||	// Disney's The Haunted Mansion
-									 DemoNeedsPaperMarioDMA())
-							{
-								memcpy( (void*)FOffset, ARStartDMA_PM, ARStartDMA_PM_size );
-							}
-							else if( (TITLE_ID) == 0x474759 ||	// Tom Clancy's Ghost Recon 2
-									 (TITLE_ID) == 0x473633 )	// Tom Clancy's Rainbow Six 3
-							{
-								memcpy( (void*)FOffset, ARStartDMA_TC, ARStartDMA_TC_size );
-							}
 							else
 							{
 								memcpy( (void*)FOffset, ARStartDMA, ARStartDMA_size );
 							}
 							printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
-						} break;
-						case FCODE_DVDSendCMDEncrypted:
-						{
-							if(read32(FOffset + 0x90) == 0x90E30008 && read32(FOffset + 0x94) == 0x90C3000C
-								&& read32(FOffset + 0x98) == 0x90A30010)
-							{
-								/* Replace it with unencrypted version to look like normal GC DI */
-								memcpy((void*)FOffset, DVDSendCMDEncrypted, DVDSendCMDEncrypted_size);
-								printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
-							}
-							else
-								CurPatterns[j].Found = 0; // False hit
-						} break;
-						case FCODE_IsTriforceType3:
-						{
-							if(read32(FOffset + 0x290) == 0x5460063F && read32(FOffset + 0x2C8) == 0x2C030000)
-							{
-								/* Fake 0x29 DI CMD version to prevent freezes on newer triforce games */
-								write32( FOffset + 0x290, 0x2C040000 ); //fake compare result to continue
-								write32( FOffset + 0x2C4, 0x38600000 ); //dont change type, just return ok
-								printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
-							}
-							else
-								CurPatterns[j].Found = 0; // False hit
-						} break;
-						case FCODE_GCAMSendCommand:
-						{
-							if(read32(FOffset + 0x2C) == 0x38C40080)
-							{
-								u32 GCAMSendCommandAddr = PatchCopy(GCAMSendCommand, sizeof(GCAMSendCommand));
-								printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
-								/* Data I/O */
-								W16(GCAMSendCommandAddr+0x0E, R16(FOffset+0x1E));
-								W16(GCAMSendCommandAddr+0x12, R16(FOffset+0x22));
-								/* Callback */
-								W16(GCAMSendCommandAddr+0x92, R16(FOffset+0x26));
-								W16(GCAMSendCommandAddr+0x96, R16(FOffset+0x2A));
-								PatchB(GCAMSendCommandAddr, FOffset);
-							}
-							else
-								CurPatterns[j].Found = 0; // False hit
 						} break;
 						case FCODE___fwrite:	// patch_fwrite_Log
 						case FCODE___fwrite_D:	// patch_fwrite_LogB
@@ -3178,15 +2644,8 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 							if(useipl == 1) break;
 							if(read32(FOffset + 0xF8) == 0x2C000000)
 							{
-								if(DSPHandlerNeeded)
-								{
-									PatchBL( PatchCopy(__DSPHandler, __DSPHandler_size), (FOffset + 0xF8) );
-									printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
-								}
-								else
-								{
-									dbgprintf("Patch:[__DSPHandler] skipped (0x%08X)\r\n", FOffset);
-								}
+								PatchBL( PatchCopy(__DSPHandler, __DSPHandler_size), (FOffset + 0xF8) );
+								printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
 							}
 							else
 								CurPatterns[j].Found = 0;
@@ -3196,50 +2655,8 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 							if(useipl == 1) break;
 							if(read32(FOffset + 0x14C) == 0x2C000000)
 							{
-								if(DSPHandlerNeeded)
-								{
-									PatchBL( PatchCopy(__DSPHandler, __DSPHandler_size), (FOffset + 0x14C) );
-									printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
-								}
-								else
-								{
-									dbgprintf("Patch:[__DSPHandler] skipped (0x%08X)\r\n", FOffset);
-								}
-							}
-							else
-								CurPatterns[j].Found = 0;
-						} break;
-						case FCODE_PatchPatchBuffer:
-						{
-							PatchPatchBuffer( (char*)FOffset );
-						} break;
-						case FCODE_PrsLoad:
-						{
-							// HACK: PSO patch prs after dol conversion
-							u32 OrigAddr = FOffset + 0x1A0;
-							u32 Orig = read32(OrigAddr);
-							if (Orig == 0x480000CD)
-							{
-								u32 BaseAddr = (Orig & 0x3FFFFFC);
-								if (BaseAddr & 0x2000000) BaseAddr |= 0xFC000000;
-								u32 NewAddr = (((s32)BaseAddr) + OrigAddr) | 0x80000000;
-								dbgprintf("PSO:Extract Addr:0x%08X\r\n", NewAddr);
-								write32(PRS_EXTRACT, NewAddr);
-								sync_after_write((void*)PRS_EXTRACT, 0x20);
-								printpatchfound("SwitcherPrs", NULL, OrigAddr);
-								PatchBL(PatchCopy(SwitcherPrs, SwitcherPrs_size), OrigAddr);
-							}
-							else
-								CurPatterns[j].Found = 0;
-						} break;
-						case FCODE_PsoDolEntryMod:
-						{
-							// HACK: PSO patch To Fake Entry
-							u32 OrigAddr = FOffset + ((CurPatterns[j].Length == 0xC0) ? 0xAC : 0x23C);
-							if ((read32(OrigAddr - 8) == 0x4C00012C) && (read32(OrigAddr) == 0x4E800021))  // isync and blrl
-							{
-								printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, OrigAddr);
-								PatchBL(PATCH_OFFSET_ENTRY, OrigAddr);
+								PatchBL( PatchCopy(__DSPHandler, __DSPHandler_size), (FOffset + 0x14C) );
+								printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset);
 							}
 							else
 								CurPatterns[j].Found = 0;
@@ -3268,25 +2685,14 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 						} break;
 						default:
 						{
+							/* (other games' fixes: Melee takes neither) */
 							if( CurPatterns[j].Patch == (u8*)ARQPostRequest )
 							{
-								if ((  (TITLE_ID) != 0x474D53  // Super Mario Sunshine
-									&& (TITLE_ID) != 0x474C4D  // Luigis Mansion
-									&& (TITLE_ID) != 0x475049  // Pikmin
-									&& (TITLE_ID) != 0x474C56  // Chronicles of Narnia
-									&& !DemoNeedsPostRequest())
-									|| useipl == 1)
-								{
-									dbgprintf("Patch:[ARQPostRequest] skipped (0x%08X)\r\n", FOffset);
-									break;
-								}
+								dbgprintf("Patch:[ARQPostRequest] skipped (0x%08X)\r\n", FOffset);
+								break;
 							}
 							if( CurPatterns[j].Patch == DVDGetDriveStatus )
-							{
-								if( (TITLE_ID) != 0x474754 &&	// Chibi-Robo!
-									(TITLE_ID) != 0x475041 )	// Pok駑on Channel
-									break;
-							}
+								break;
 							if( (CurPatterns[j].Length >> 16) == (FCODES  >> 16) )
 							{
 								dbgprintf("Patch:Unhandled dead case:%08X\r\n", CurPatterns[j].Length );
@@ -3662,52 +3068,6 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 	#endif
 	PatchState = PATCH_STATE_DONE;
 
-	//Sonic R NTSC Old Debug Prints
-	/*if(read32(0x7D49C) == 0x9421FF90 && read32(0x7D5A8) == 0x9421FF90)
-	{
-		memcpy((void*)0x7D49C, OSReportDM, sizeof(OSReportDM));
-		sync_after_write((void*)0x7D49C, sizeof(OSReportDM));
-		memcpy((void*)0x7D5A8, OSReportDM, sizeof(OSReportDM));
-		sync_after_write((void*)0x7D5A8, sizeof(OSReportDM));
-
-	}*/
-	/*if(GAME_ID == 0x47365145) //Megaman Collection
-	{
-		memcpy((void*)0x5A110, OSReportDM, sizeof(OSReportDM));
-		sync_after_write((void*)0x5A110, sizeof(OSReportDM));
-
-		memcpy((void*)0x820FC, OSReportDM, sizeof(OSReportDM));
-		sync_after_write((void*)0x820FC, sizeof(OSReportDM));
-
-		#ifdef DEBUG_PATCH
-		dbgprintf("Patch:Patched Megaman Collection\r\n");
-		#endif
-	}
-	if(GAME_ID == 0x47585845) // Pokemon XD
-	{
-		memcpy((void*)0x2A65CC, OSReportDM, sizeof(OSReportDM));
-		sync_after_write((void*)0x2A65CC, sizeof(OSReportDM));
-	}
-	if(GAME_ID == 0x47435345) // Street Racing Syndicate
-	{
-		//UnkReport
-		memcpy((void*)0x16884, OSReportDM, sizeof(OSReportDM));
-		sync_after_write((void*)0x16884, sizeof(OSReportDM));
-		//debug switch
-		write32(0x330E68, 0);
-		//OSReport
-		memcpy((void*)0x235A4, OSReportDM, sizeof(OSReportDM));
-		sync_after_write((void*)0x235A4, sizeof(OSReportDM));
-		//failed expermiments, someday I'll figure it out...
-		//write32(0xF4B4,0x38600000);
-		write32(0x1F6434,0x38600000);
-		write32(0x1F6454,0x60000000);
-		write32(0x1F6464,0x60000000);
-		write32(0x1F646C,0x38800000);
-		write32(0x2583E8,0x38600000);
-		write32(0x2583EC,0x4E800020);
-		dbgprintf("Patch:Patched Street Racing Syndicate NTSC-U\r\n");
-	}*/
 	if(useipl == 1)
 	{
 		//Force no audio resampling to avoid crashing
@@ -3744,255 +3104,9 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 			dbgprintf("Patch:Patched Gamecube MPAL IPL v1.1\r\n");
 		}
 	}
-	else if( TITLE_ID == 0x474256 )	// Batman Vengeance
-	{
-		// Skip Usage of EXI Channel 2
-		if(write32A(0x0018B5DC, 0x60000000, 0x4801D6E1, 0))
-		{
-			dbgprintf("Patch:Patched Batman Vengeance NTSC-U\r\n");
-		}
-		else if(write32A(0x0015092C, 0x60000000, 0x4801D599, 0))
-		{
-			dbgprintf("Patch:Patched Batman Vengeance PAL\r\n");
-		}
-	}
-	else if( TITLE_ID == 0x474336 )	// Pokemon Colosseum
-	{
-		// Memory Card inserted hack
-		if( DisableEXIPatch == 0 )
-		{
-			if(write32A(0x000B0D88, 0x38600001, 0x4801C0B1, 0))
-			{
-				dbgprintf("Patch:Patched Pokemon Colosseum NTSC-J MemCard Emu\r\n");
-			}
-			else if(write32A(0x000B30DC, 0x38600001, 0x4801C2ED, 0))
-			{
-				dbgprintf("Patch:Patched Pokemon Colosseum NTSC-U MemCard Emu\r\n");
-			}
-			else if(write32A(0x000B66DC, 0x38600001, 0x4801C2ED, 0))
-			{
-				dbgprintf("Patch:Patched Pokemon Colosseum PAL MemCard Emu\r\n");
-			}
-		}
-		// Controller Invert Bug
-		if(read32(0x000F6030) == 0x7C0000D0 && read32(0x000F603C) == 0x7C0000D0)
-		{
-			write32(0x000F6030, 0x7C0000F8); //neg->not
-			write32(0x000F603C, 0x7C0000F8); //neg->not
-			dbgprintf("Patch:Patched Pokemon Colosseum NTSC-J Controller Bug\r\n");
-		}
-		else if(read32(0x000F8368) == 0x7C0000D0 && read32(0x000F8374) == 0x7C0000D0)
-		{
-			write32(0x000F8368, 0x7C0000F8); //neg->not
-			write32(0x000F8374, 0x7C0000F8); //neg->not
-			dbgprintf("Patch:Patched Pokemon Colosseum NTSC-U Controller Bug\r\n");
-		}
-		else if(read32(0x000FB9F8) == 0x7C0000D0 && read32(0x000FBA04) == 0x7C0000D0)
-		{
-			write32(0x000FB9F8, 0x7C0000F8); //neg->not
-			write32(0x000FBA04, 0x7C0000F8); //neg->not
-			dbgprintf("Patch:Patched Pokemon Colosseum PAL Controller Bug\r\n");
-		}
-	}
-	else if( GAME_ID == 0x5043534A ) // Colosseum Bonus
-	{
-		// Memory Card inserted hack
-		if( DisableEXIPatch == 0 && write32A(0x000B0474, 0x38600001, 0x4801C0B5, 0) )
-			dbgprintf("Patch:Patched Pokemon Colosseum Bonus NTSC-J MemCard Emu\r\n");
-		// Controller Invert Bug
-		if(read32(0x000F5784) == 0x7C0000D0 && read32(0x000F5790) == 0x7C0000D0)
-		{
-			write32(0x000F5784, 0x7C0000F8); //neg->not
-			write32(0x000F5790, 0x7C0000F8); //neg->not
-			dbgprintf("Patch:Patched Pokemon Colosseum Bonus NTSC-J Controller Bug\r\n");
-		}
-	}
-	else if( TITLE_ID == 0x475858 )	// Pokemon XD
-	{
-		// Controller Invert Bug
-		if(read32(0x00100DA0) == 0x7CC000D0 && read32(0x00100DAC) == 0x7CC000D0)
-		{
-			write32(0x00100DA0, 0x7C0600F8); //neg->not
-			write32(0x00100DAC, 0x7C0600F8); //neg->not
-			dbgprintf("Patch:Patched Pokemon XD NTSC-J Controller Bug\r\n");
-		}
-		else if(read32(0x00104A1C) == 0x7CC000D0 && read32(0x00104A28) == 0x7CC000D0)
-		{
-			write32(0x00104A1C, 0x7C0600F8); //neg->not
-			write32(0x00104A28, 0x7C0600F8); //neg->not
-			dbgprintf("Patch:Patched Pokemon XD NTSC-U Controller Bug\r\n");
-		}
-		else if(read32(0x0010607C) == 0x7CC000D0 && read32(0x00106088) == 0x7CC000D0)
-		{
-			write32(0x0010607C, 0x7C0600F8); //neg->not
-			write32(0x00106088, 0x7C0600F8); //neg->not
-			dbgprintf("Patch:Patched Pokemon XD PAL Controller Bug\r\n");
-		}
-	}
-	else if( TITLE_ID == 0x475A4C )	// GZL=Wind Waker
-	{
-		//Anti FrameDrop Panic
-		/* NTSC-U Final */
-		if(read32(0x00221A28) == 0x40820034 && read32(0x00256424) == 0x41820068)
-		{
-			//	write32( 0x03945B0, 0x8039408C );	// Test menu
-			write32(0x00221A28, 0x48000034);
-			write32(0x00256424, 0x48000068);
-			dbgprintf("Patch:Patched WW NTSC-U\r\n");
-		}
-		/* NTSC-U Demo */
-		if(read32(0x0021D33C) == 0x40820034 && read32(0x00251EF8) == 0x41820068)
-		{
-			write32(0x0021D33C, 0x48000034);
-			write32(0x00251EF8, 0x48000068);
-			dbgprintf("Patch:Patched WW NTSC-U Demo\r\n");
-		}
-		/* PAL Final */
-		if(read32(0x001F1FE0) == 0x40820034 && read32(0x0025B5C4) == 0x41820068)
-		{
-			write32(0x001F1FE0, 0x48000034);
-			write32(0x0025B5C4, 0x48000068);
-			dbgprintf("Patch:Patched WW PAL\r\n");
-		}
-		/* NTSC-J Final */
-		if(read32(0x0021EDD4) == 0x40820034 && read32(0x00253BCC) == 0x41820068)
-		{
-			write32(0x0021EDD4, 0x48000034);
-			write32(0x00253BCC, 0x48000068);
-			dbgprintf("Patch:Patched WW NTSC-J\r\n");
-		}
-		/*if( ConfigGetConfig( NIN_CFG_OSREPORT ) )
-		{
-			*(vu32*)(0x00006858) = 0x60000000;		//OSReport disabled patch
-			PatchB( 0x00006950, 0x003191BC );
-		}*/
-	}
-	else if( TITLE_ID == 0x475832 )	// X-Men Legends 2
-	{
-		//Fix a Bad Jump in the code
-		if(write32A(0x0018A764, 0x4182021C, 0x41820018, 0))
-		{
-			dbgprintf("Patch:Patched X-Men Legends 2 NTSC-U\r\n");
-		}
-	}
-	else if( TITLE_ID == 0x474159 ) // Midway Arcarde Treasures 2
-	{
-		//Skip over __AXOutInit calling AIStartDMA
-		if(MAT2patched == 0 && write32A(0x906D0, 0x60000000, 0x4BFFB6D9, 0))
-		{
-			//needs patch on first bootup, no idea why
-			MAT2patched = 1;
-			//UnkReport
-			//PatchB(0x7C964,0x92F50);
-			//call AIStartDMA after NGC_SoundInit
-			PatchB(0x8BDA8,0x4F1B8);
-			dbgprintf("Patch:Patched Midway Arcade Treasures 2 NTSC-U\r\n");
-		}
-	}
-	else if( TITLE_ID == 0x475051 ) // Powerpuff Girls
-	{
-		// Audio Stream force DMA to get Video Sound
-		if(read32(0xF33D8) == 0x4E800020 && read32(0xF3494) == 0x4E800020)
-		{
-			//UnkReport
-			//memcpy((void*)0xDF870, OSReportDM, sizeof(OSReportDM));
-			//sync_after_write((void*)0xDF870, sizeof(OSReportDM));
-			//OSReport
-			//memcpy((void*)0xE84D4, OSReportDM, sizeof(OSReportDM));
-			//sync_after_write((void*)0xE84D4, sizeof(OSReportDM));
-			//Call AXInit after DVDPrepareStreamAbsAsync
-			PatchB(0xF9E80, 0xF33D8);
-			//Call AXQuit after DVDCancelStreamAsync
-			PatchB(0xF9EB4, 0xF3494);
-			dbgprintf("Patch:Patched Powerpuff Girls NTSC-U\r\n");
-		}
-		else if(read32(0xF3EC0) == 0x4E800020 && read32(0xF3F7C) == 0x4E800020)
-		{
-			//Call AXInit after DVDPrepareStreamAbsAsync
-			PatchB(0xFB340, 0xF3EC0);
-			//Call AXQuit after DVDCancelStreamAsync
-			PatchB(0xFB3B0, 0xF3F7C);
-			dbgprintf("Patch:Patched Powerpuff Girls PAL\r\n");
-		}
-	}
-	else if( TITLE_ID == 0x47505A ) // Nintendo Puzzle Collection
-	{
-		if(read32(0x6A28) == 0x7C7F282E && read32(0x6AF8) == 0x7C1F002E)
-		{
-			//Dont load compressed game .rel files but the uncompressed
-			//ones to patch the timers without any further hooks
-			write32(0x6A28, 0x38600000);
-			write32(0x6AF8, 0x38000000);
-			dbgprintf("Patch:Patched Nintendo Puzzle Collection NTSC-J\r\n");
-		}
-	}
-	else if( TITLE_ID == 0x44504F ) //PSO Demo JAP
-	{
-		//skip modem detection error to let demo boot up
-		if(write32A(0x194F40, 0x4182002C, 0x4082002C, 0))
-		{
-			dbgprintf("Patch:Patched Phantasy Star Online Demo NTSC-J\r\n");
-		}
-	}
-	else if( GAME_ID == 0x33303145 )
-	{
-		if(read32(0x110F898) == 0x3C630C00 && read32(0x110F8A0) == 0x6403C000)
-		{
-			//UnkReport
-			//memcpy((void*)0x110F100, OSReportDM, sizeof(OSReportDM));
-			//sync_after_write((void*)0x110F100, sizeof(OSReportDM));
-			//UnkReport2
-			//write32(0x110F1C8, 0x7C832378); // mr  r3,r4
-			//write32(0x110F1CC, 0x7CA42B78); // mr  r4,r5
-			//memcpy((void*)0x110F1D0, OSReportDM, sizeof(OSReportDM));
-			//sync_after_write((void*)0x110F1D0, sizeof(OSReportDM));
-			//DI Regs get set up weirdly so PatchFuncInterface misses this
-			write32(0x110F898, 0x60000000); // nop this line out, not needed
-			write32(0x110F8A0, 0x6403D302); // Patch to: oris r3, r0, 0xD302
-			dbgprintf("Patch:Patched GameCube Service Disc NTSC-U\r\n");
-		}
-	}
 	if(videoPatches)
 	{
-		bool video60hzPatch = false;
-		if( ConfigGetConfig(NIN_CFG_FORCE_PROG) )
-			video60hzPatch = true; //480p 60hz
-		else if( ConfigGetVideoMode() & NIN_VID_FORCE )
-		{
-			u8 NinForceMode = ConfigGetVideoMode() & NIN_VID_FORCE_MASK;
-			if(NinForceMode == NIN_VID_FORCE_PAL60 || NinForceMode == NIN_VID_FORCE_NTSC
-					|| NinForceMode == NIN_VID_FORCE_MPAL)
-				video60hzPatch = true; //480i 60hz
-		}
-		if( TITLE_ID == 0x47454F ) // Capcom vs. SNK 2 EO
-		{
-			//fix for force progressive
-			if(write32A(0x11224, 0x60000000, 0xB0010010, 0))
-			{
-				dbgprintf("Patch:Patched Capcom vs. SNK 2 EO NTSC-J\r\n");
-			}
-			else if(write32A(0x1137C, 0x60000000, 0xB0010010, 0))
-			{
-				dbgprintf("Patch:Patched Capcom vs. SNK 2 EO NTSC-U\r\n");
-			}
-		}
-		else if( TITLE_ID == 0x475038 ) // Pac-Man World 3
-		{
-			//fix for force progressive
-			if(write32A(0x28D2A8, 0x48000010, 0x41820010, 0))
-			{
-				dbgprintf("Patch:Patched Pac-Man World 3 NTSC-U\r\n");
-			}
-		}
-		else if( TITLE_ID == 0x475134 ) // SpongeBob SquarePants CFTKK
-		{
-			//fix for force progressive
-			if(write32A(0x23007C, 0x48000010, 0x41820010, 0))
-			{
-				dbgprintf("Patch:Patched SpongeBob SquarePants CFTKK NTSC-U\r\n");
-			}
-		}
-		else if( TITLE_ID == 0x47414C ) // Super Smash Bros Melee
+		if( TITLE_ID == 0x47414C ) // Super Smash Bros Melee
 		{
 			//fix for video mode breaking
 			if(write32A(0x365DB0, 0x38A00280, 0xA0A7000E, 0))
@@ -4008,71 +3122,6 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 				dbgprintf("Patch:Patched Super Smash Bros Melee v1.02\r\n");
 			}
 		}
-		else if( TITLE_ID == 0x475747 ) // Swingerz Golf
-		{
-			//while getTiming supports all video modes
-			//the NTSC-U game code itself does not, so patch it
-			if(read32(0x1E148) == 0x3C60801F)
-			{
-				PatchB(0x1E128, 0x1E148);
-				dbgprintf("Patch:Patched Swingerz Golf NTSC-U\r\n");
-			}
-		}
-		else if( GAME_ID == 0x474C4D50 ) // Luigis Mansion PAL
-		{
-			if(video60hzPatch && read32(0x7A44) == 0x880D00CC)
-			{
-				//start in PAL60
-				write32(0x7A44, 0x38000001);
-				dbgprintf("Patch:Patched Luigis Mansion PAL\r\n");
-			}
-		}
-		else if( GAME_ID == 0x474B4450 ) // Doshin the Giant PAL
-		{
-			if(video60hzPatch && read32(0x15D04) == 0x38C00010 && read32(0x97F8C) == 0x7FE3FB78)
-			{
-				//start in PAL60 (cheat from Ralf@gc-forever)
-				write32(0x15D04, 0x38C00000);
-				write32(0x97F8C, 0x38600005);
-				dbgprintf("Patch:Patched Doshin the Giant PAL\r\n");
-			}
-		}
-		else if( GAME_ID == 0x474D5050 ) // Mario Party 4 PAL
-		{
-			if(video60hzPatch && read32(0x57F0) == 0x3863AE34)
-			{
-				//start in PAL60 (cheat from Ralf@gc-forever)
-				write32(0x57F0, 0x3863AE70);
-				dbgprintf("Patch:Patched Mario Party 4 PAL\r\n");
-			}
-		}
-		else if( GAME_ID == 0x47503550 ) // Mario Party 5 PAL
-		{
-			if(video60hzPatch && read32(0x58E4) == 0x3863FEB4)
-			{
-				//start in PAL60 (cheat from Ralf@gc-forever)
-				write32(0x58E4, 0x3863FEF0);
-				dbgprintf("Patch:Patched Mario Party 5 PAL\r\n");
-			}
-		}
-		else if( GAME_ID == 0x47503650 ) // Mario Party 6 PAL
-		{
-			if(video60hzPatch && read32(0x5964) == 0x3863C4C4)
-			{
-				//start in PAL60 (cheat from Ralf@gc-forever)
-				write32(0x5964, 0x3863C500);
-				dbgprintf("Patch:Patched Mario Party 6 PAL\r\n");
-			}
-		}
-		else if( GAME_ID == 0x47503750 ) // Mario Party 7 PAL
-		{
-			if(video60hzPatch && read32(0x5964) == 0x3863BFC4)
-			{
-				//start in PAL60 (cheat from Ralf@gc-forever)
-				write32(0x5964, 0x3863C000);
-				dbgprintf("Patch:Patched Mario Party 7 PAL\r\n");
-			}
-		}
 	}
 	PatchStaticTimers();
 
@@ -4080,8 +3129,7 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 
 	UseReadLimit = 1;
 	// Datel discs require read speed. (Related to Stop motor/Read Header?)
-	// Triforce titles, and the N64 Emu work better without read speed
-	if((RealDiscCMD != 0 && !Datel) || TRIGame != TRI_NONE || IsN64Emu)
+	if(RealDiscCMD != 0 && !Datel)
 		UseReadLimit = 0;
 	if (MeleeVersion && so_client_online_game())
 		ReadSpeed_Quicker(so_client_config()->test_read_pace, so_client_config()->test_read_seek_ms);
@@ -4140,24 +3188,15 @@ void PatchGame()
 	EXISetTimings(TITLE_ID, GAME_ID & 0xFF);
 
 	// Init Cache if its a new ISO
-	if(TRIGame != TRI_SB)
-		ISOSetupCache();
+	ISOSetupCache();
 
 	// Reset SI status
 	SIInit();
 	u32 SiInitSet = 0;
 
-	// Reset Triforce
-	
-	// I think we can skip this if TRI Arcade setup is disabled
-	//TRIReset();
-
-	// Didn't look for why PMW2 requires this.  ToDo
-	if ((TITLE_ID) == 0x475032 || TRIGame) // PacMan World 2 and Triforce hack
-		SiInitSet = 1;
 	write32(0x13003060, SiInitSet); //Clear SI Inited == 0
-	write32(0x13003064, PADSwitchRequired() && (useipl == 0));
-	write32(0x13003068, PADForceConnected() && (useipl == 0));
+	write32(0x13003064, 0);	// (PAD switch and forced connection: other games' only)
+	write32(0x13003068, 0);
 	write32(0x1300306C, drcAddress); //Set on kernel boot
 	write32(0x13003070, drcAddressAligned); //Set on kernel boot
 	sync_after_write((void*)0x13003060, 0x20);
@@ -4173,21 +3212,12 @@ void PatchGame()
 	/* Secure Low Mem */
 	Patch31A0();
 	write32( FLUSH_LEN, FullLength >> 5 );
-	u32 Command2 = DOLMinOff;
-	// ToDo.  HACK: Why doesn't Nightfire Deep Descent level like this??
-	if ((TITLE_ID) != 0x474f37)  // 007 Nightfire
-		Command2 |= 0x80000000;
+	u32 Command2 = DOLMinOff | 0x80000000;
 	write32( FLUSH_ADDR, Command2 );
 	dbgprintf("Jumping to 0x%08X\n", GameEntry);
 	sync_after_write((void*)0x1000, 0x2000); //low patches
 	write32( RESET_STATUS, GameEntry );
 	sync_after_write((void*)RESET_STATUS, 0x20);
-
-	// single rel patch required for some games
-	NeedRelPatches = GameRelTimerPatches();
-
-	// constant patching required in even fewer cases
-	NeedConstantRelPatches = GameRelConstantTimerPatches();
 
 	// in case we patched ipl remove status
 	useipl = 0;

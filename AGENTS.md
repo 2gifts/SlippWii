@@ -7,7 +7,7 @@ For AI coding agents working on SlippWii, and for people who want the short vers
 
 SlippWii is Slippi Online on a real Wii: Slippi Nintendont, plus a network client in the Nintendont
 kernel that acts as Melee's "Slippi device" the way Slippi Dolphin does on a PC, plus a savestate
-engine in the game for rollback. A Wii plays Direct, Unranked, Teams and Party against Slippi
+engine in the game for rollback. A Wii plays Ranked, Unranked, Direct, Teams and Party against Slippi
 Dolphin. The aim is what an official Slippi port to the Wii would be, and it has two goals:
 
 1. **Online feels exactly like offline on a tournament console** (Slippi Nintendont, polling drift
@@ -34,13 +34,14 @@ These are outcomes for the player. A change that breaks one is not taken, whatev
 - **Nothing changes the feel without the player being able to know why.** A rule the player can
   be told ("above 85 ms of ping, 8 ms more") is fine; a hidden one that makes one game differ from
   the next is not.
-- **Slippi's features only.** No new modes, menus or settings. No Ranked. Wired only. One
+- **Slippi's features only.** No new modes, menus or settings. Ranked follows Slippi Dolphin
+  exactly, and who may play it is decided by Slippi's server alone. Wired only. One
   exception, by the maintainer's choice: Lucky Stats uploads (`loader/source/luckystats.c`), off and
   silent unless the player puts a key on the card, and never while Melee runs.
 - **Compatible with the current Slippi release**: the same protocol, game files and behaviour as
   Slippi Dolphin.
 - **Players' privacy**: a play key is never logged, printed or sent anywhere but Slippi's
-  matchmaking; problem reports mask addresses and connect codes (`so_logfile.c`).
+  own services (matchmaking, and Ranked's reports); problem reports mask addresses and connect codes (`so_logfile.c`).
 
 ## Everything else is open
 

@@ -201,8 +201,24 @@ int so_disc_read(u32 offset, void *buf, u32 len)
 	memcpy(buf, disc + offset, len);
 	return 0;
 }
-void so_fs_lock(void) {}
-void so_fs_unlock(void) {}
+/* so_set_my_priority: the calling thread's (one: the tests'), and how often it changed */
+int host_priority = 0x30, host_priority_changes;
+int so_set_my_priority(int priority)
+{
+	host_priority = priority;
+	host_priority_changes++;
+	return 0;
+}
+
+/* so_fs_lock's holds, counted (host_platform.h): a hold taken inside another is a bug in its caller */
+int host_fs_holds, host_fs_depth, host_fs_nested;
+void so_fs_lock(void)
+{
+	host_fs_holds++;
+	if (host_fs_depth++)
+		host_fs_nested++;
+}
+void so_fs_unlock(void) { host_fs_depth--; }
 void *so_file_open(const char *path, int *error) { (void)path; *error = 4; return NULL; }
 int so_file_read_at(void *file, u32 offset, u8 *out, u32 size, u8 *bounce, u32 bounce_size)
 {
@@ -261,3 +277,42 @@ size_t so_test_strlcpy(char *dest, const char *src, size_t size)
 	}
 	return n;
 }
+
+/* so_disc.c: the loader's block and the boot, as the tests set them (test_disc.c) */
+#include "so_disc.h"
+u8 host_disc_block[DISC_HANDOFF_SIZE];
+SoDiscBoot host_disc_boot;
+
+void so_platform_disc_handoff(u8 block[DISC_HANDOFF_SIZE], SoDiscBoot *boot)
+{
+	memcpy(block, host_disc_block, DISC_HANDOFF_SIZE);
+	*boot = host_disc_boot;
+}
+
+int host_fs_wanted;
+int so_fs_wanted(void) { return host_fs_wanted; }
+
+int host_pool_fail, host_pool_lends, host_pool_returns;
+u32 host_pool_size = 4653056;
+static u8 *host_pool;
+static u32 host_pool_have;
+int so_ranked_pool_lend(u8 **mem, u32 *size)
+{
+	if (host_pool_fail)
+		return host_pool_fail;
+	if (host_pool_have != host_pool_size) {
+		free(host_pool);
+		host_pool = (u8 *)malloc(host_pool_size);
+		host_pool_have = host_pool_size;
+	}
+	memset(host_pool, 0xA5, host_pool_size);	/* (whatever the disc cache left there) */
+	*mem = host_pool;
+	*size = host_pool_size;
+	host_pool_lends++;
+	return 0;
+}
+void so_ranked_pool_return(void)
+{
+	host_pool_returns++;
+}
+

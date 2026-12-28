@@ -91,11 +91,31 @@ void so_exi_start_watch(void);
 u32 so_exi_poll_count(void);
 /* How long ago the last one was, in ms (0xFFFFFFFF: there has been none) */
 u32 so_exi_poll_age_ms(void);
+/* ms since the game last made progress: a command from its main thread (not a heartbeat, an early pad
+ * or a poll of a frame already polled: those come from interrupts) or a replay write; 0xFFFFFFFF none
+ * yet. Ranked's hung-game watchdog (so_ranked_job.h so_rkj_watch). */
+u32 so_exi_progress_age_ms(void);
 /* 1 while the game is in an online match's scene (a word of its memory) */
 /* A game's frames have begun and its end is not logged yet (the scene of a match lasts past it) */
 int so_exi_game_running(void);
 /* Every player has picked: the game's files are about to load (until its first poll) */
 int so_exi_game_coming(void);
 int so_exi_in_match(void);
+
+/* ---- Ranked (so_exi_ranked.h; docs/RANKED_PLAN.md tasks 12-15) ---------------------------------
+ * The device's Ranked state, on the online heap from the first call (a failed allocation is NULL,
+ * and Ranked must then not be admitted). Task 16's admission calls it, then so_xr_assign with the
+ * client lock held, and so_xr_upload once the set's capture has begun (so_rup_begin_set): each
+ * queued 0xBD then takes its ticket (so_rup_note_bd), read back with so_xr_ticket. The worker drains
+ * the outbox (so_ranked_next/done) and runs the rank lookup (so_rank_tick/answer), all with the
+ * client lock held around each call. Until a set is assigned nothing here changes the device. */
+struct SoXr *so_exi_ranked(void);
+/* A replay write that begins with a game's 0x35 and its 0x36 (SlippiMemoryOnStart, set at the first
+ * so_exi_ranked: on the kernel's main loop): in a Ranked set its Game Start starts that play. */
+void so_exi_replay_start(const u8 *buf, u32 len);
+/* A confirmed local stop with a live Ranked set (the kernel's exit, Melee's crash or panic):
+ * abandoned is queued once and the opponent is disconnected (Dolphin's ~CEXISlippi). The worker
+ * gets the one attempt within the exit's budget. Nothing outside a live set. */
+void so_exi_ranked_stop(const char *why);
 
 #endif

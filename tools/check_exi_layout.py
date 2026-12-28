@@ -38,7 +38,14 @@ PAIRS = (
     ('MSRB_SIZE_364', 'MSRB_SIZE', False),
     ('MSRB_SIZE_NEXT', 'MSRB_SIZE', True),
     ('MSRB_IS_BOT', 'MSRB_IS_BOT', True),
+    # (the ODB's fields a panic's line reads: log_panic_where)
+    ('ODB_FRAME', 'ODB_FRAME', None),
+    ('ODB_FINALIZED_FRAME', 'ODB_FINALIZED_FRAME', None),
+    ('ODB_SAVESTATE_FRAME', 'ODB_SAVESTATE_FRAME', None),
+    ('ODB_ROLLBACK_IS_ACTIVE', 'ODB_ROLLBACK_IS_ACTIVE', None),
+    ('ODB_ROLLBACK_END_FRAME', 'ODB_ROLLBACK_END_FRAME', None),
 )
+R13 = 0x804DB6A0  # (Melee's small data base: where OFST_R13_ODB_ADDR counts from)
 
 
 def kernel_defines():
@@ -66,6 +73,11 @@ def main():
                 wrong.append(f"{name} is {ours[name]} in {SO_EXI.name}; Slippi's {'next version' if which else '3.6.4'} "
                              f'has {slippi} = {theirs[which][slippi]}')
             checked += 1
+    for which in (False, True):
+        # (the kernel's ODB_ADDR: the word r13 + OFST_R13_ODB_ADDR, by its MEM1 address)
+        if theirs[which] is not None and ours.get('ODB_ADDR') != R13 + theirs[which]['OFST_R13_ODB_ADDR'] - 0x80000000:
+            wrong.append(f"ODB_ADDR is not r13 + OFST_R13_ODB_ADDR of Slippi's {'next version' if which else '3.6.4'}")
+        checked += theirs[which] is not None
     if wrong:
         sys.exit('the EXI layouts are not Slippi\'s:\n  ' + '\n  '.join(wrong))
     print(f"so_exi.c: {checked} offsets and sizes are Slippi's own"

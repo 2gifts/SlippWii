@@ -6,6 +6,9 @@
  * the log (and the PC log sink).
  *
  * It refuses Slippi's real server unless selftest_allow_real_mm=1.
+ *
+ * Built only into the diagnostic kernel (make SO_SELFTEST=1, docs/TESTING.md)
+ * and the PC test programs: a player's kernel ignores selftest=1.
  */
 #ifndef SO_SELFTEST_H
 #define SO_SELFTEST_H
@@ -21,9 +24,5 @@ int so_selftest_result(void);
  * and the fake checksum of a frame; shared with the PC test tools. */
 void so_test_pad(int player_idx, s32 frame, u8 out[8]);
 u32 so_test_checksum(s32 frame);
-
-/* "ABCD#123" -> full-width Shift-JIS, as the name entry screen sends a
- * connect code. Returns the byte count, or -1 for an invalid character. */
-int so_encode_connect_code(const char *code, u8 *out, int size);
 
 #endif

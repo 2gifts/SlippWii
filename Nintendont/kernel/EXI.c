@@ -35,6 +35,14 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 #include "ff_utf8.h"
 
+// Where a DMA may point and the kernel may read: MEM1 (the game's 24 MiB) or MEM2
+static inline int exi_readable(u32 addr, u32 size)
+{
+	if (addr < 0x01800000)
+		return size <= 0x01800000 - addr;
+	return addr >= 0x10000000 && addr < 0x14000000 && size <= 0x14000000 - addr;
+}
+
 #define EXI_IRQ_INSTANT		0	// as soon as possible
 #define EXI_IRQ_DEFAULT		1900	// about 1000 times a second
 #define EXI_IRQ_SLOW		3800	// about 500 times a second
@@ -875,8 +883,19 @@ void EXIUpdateRegistersNEW( void )
 								// not replay data. Some carry more than the DMA
 								// length (slippi_online/so_exi.h).
 								u32 need = so_exi_request_size(ptr[0]);
-								if (need > len)
-									sync_before_read((void *)ptr, need);
+								if (need > len) {
+									// (0xC2's end mode is one byte past its one-byte DMA)
+									static u8 tail[32] ALIGNED(32);
+									if (exi_readable((u32)ptr, need)) {
+										sync_before_read((void *)ptr, need);
+									} else if (need <= sizeof(tail)) {
+										// its end past readable memory: the
+										// DMA's own bytes, then zeros
+										memset(tail, 0, sizeof(tail));
+										memcpy(tail, ptr, len);
+										ptr = tail;
+									}
+								}
 								so_exi_write(ptr, len);
 								slippi_online_irq = 1;
 							} else {

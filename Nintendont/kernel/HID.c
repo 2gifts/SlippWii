@@ -97,7 +97,7 @@ extern char __hid_change_stack_addr, __hid_change_stack_size;
 #define HID_CFG_SIZE HID_STATUS+8
 #define HID_CFG_FILE 0x13003460
 
-void HIDInit( void )
+KERNEL_COLD void HIDInit( void )
 {
 	HIDHandle = IOS_Open("/dev/usb/hid", 0 );
 	if(HIDHandle < 0) return; //should never happen
@@ -126,7 +126,7 @@ void HIDInit( void )
 	mdelay(100);
 }
 
-s32 HIDOpen( u32 LoaderRequest )
+KERNEL_COLD s32 HIDOpen( u32 LoaderRequest )
 {
 	s32 ret = -1;
 	dbgprintf("HIDOpen()\r\n");
@@ -628,7 +628,7 @@ static s32 HIDInterruptMessage(u8 *Data, u32 Length, u32 Endpoint, s32 asyncqueu
 		return IOS_IoctlvAsync(HIDHandle, InterruptMessage, 2-endpoint_dir, endpoint_dir, msg->vec, asyncqueue, asyncmsg);
 	return IOS_Ioctlv(HIDHandle, InterruptMessage, 2-endpoint_dir, endpoint_dir, msg->vec);
 }
-void HIDGCInit()
+KERNEL_COLD void HIDGCInit()
 {
 	s32 ret = HIDInterruptMessage(gcbuf, 1, bEndpointAddressOut, 0, NULL);
 	if( ret < 0 )
@@ -639,7 +639,7 @@ void HIDGCInit()
 		Shutdown();
 	}
 }
-void HIDPS3Init()
+KERNEL_COLD void HIDPS3Init()
 {
 	u8 *buf = (u8*)malloca( 0x20, 32 );
 	memset32( buf, 0, 0x20 );
@@ -766,7 +766,7 @@ void HIDPS3Rumble( u32 Enable )
 	}
 }
 
-u32 ConfigGetValue( char *Data, const char *EntryName, u32 Entry )
+KERNEL_COLD u32 ConfigGetValue( char *Data, const char *EntryName, u32 Entry )
 {
 	char entryname[128];
 	_sprintf( entryname, "\n%s=", EntryName );
@@ -848,7 +848,7 @@ u32 ConfigGetValue( char *Data, const char *EntryName, u32 Entry )
 	return ret;
 }
 
-u32 ConfigGetDecValue( char *Data, const char *EntryName, u32 Entry )
+KERNEL_COLD u32 ConfigGetDecValue( char *Data, const char *EntryName, u32 Entry )
 {
 	char entryname[128];
 	_sprintf( entryname, "\n%s=", EntryName );

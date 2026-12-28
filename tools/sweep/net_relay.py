@@ -24,6 +24,10 @@ when A's (its newest pad's frame) reaches the relay, "D A ..." when one is hande
 A player sends its pad once for each frame it runs, so this is each player's frames by the
 clock and the opponent's newest input it had at each: what match_quality.py scores.
 
+Every ENet DISCONNECT that reaches the relay is said: "relay: disconnect B->A data N (seq S)", ", dropped"
+when the connection loses it. Its data is why (Slippi: 1, the match quality rule ended a Ranked match;
+0 for any other leaving): score_ranked.py counts them. A sent with an ack is sent again until acked.
+
 --spikes MS,EVERY_S holds a direction up now and then, as home connections do (Wi-Fi, a busy link):
 on average every EVERY_S seconds in each direction (at random), nothing passes for 0.5..1x MS; what was
 held then arrives at once, in order.
@@ -74,6 +78,13 @@ def commands(datagram):
         out.append((pos, cmd, size, n))
         pos += size + n
     return out
+
+
+def disconnects(datagram):
+    """[(reliable sequence number, data)] of the ENet DISCONNECT commands in a datagram (protocol.h
+    ENetProtocolDisconnect: the command header, then a 32-bit data in network order)."""
+    return [struct.unpack('>HI', datagram[pos + 2:pos + 8]) for pos, cmd, size, n in commands(datagram)
+            if cmd == 4 and pos + 8 <= len(datagram)]
 
 
 def pad_messages(datagram):
@@ -284,7 +295,11 @@ def main():
                 for f in slippi_frames(data, SLIPPI_PAD_ACK):
                     if f in other.handed:
                         other.turnaround.append((time.perf_counter() - other.handed.pop(f)) * 1000)
-                if args.loss and rng.random() * 100 < args.loss:
+                lost = bool(args.loss) and rng.random() * 100 < args.loss
+                for seq, value in disconnects(data):
+                    print(f"relay: disconnect {'B->A' if d is to_a else 'A->B'} data {value} (seq {seq})"
+                          + (', dropped' if lost else ''), flush=True)
+                if lost:
                     d.dropped += 1
                     continue
                 delay = (args.delay + rng.random() * args.jitter + (args.skew if d is to_a else 0)) / 1000

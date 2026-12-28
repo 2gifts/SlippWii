@@ -12,6 +12,7 @@
  *   0x83 connection selected                           reliable, channel 0
  *   0x84 chat         s32 message id, u8 player        reliable, channel 0
  *   0x85 game prep step, 0x86 synced game state        reliable, channel 0
+ *                     (Ranked only: their bytes and checks in so_np_ranked.h)
  *
  * Every peer connects to every other peer at the same time (that is what
  * hole-punches the NATs), so a peer can end up with two connections to one
@@ -27,6 +28,7 @@
 #include "global.h"
 #include "so_mm.h"
 #include "so_pads.h"
+#include "so_np_ranked.h"
 
 #define SO_REMOTE_MAX 3
 
@@ -57,27 +59,12 @@ typedef struct {
 } SoSelections;
 
 typedef struct {
-	u8 step_idx;
-	u8 char_selection;
-	u8 char_color_selection;
-	u8 stage_selections[2];
-} SoGamePrepStep;
-
-typedef struct {
-	char match_id[96];
-	u32 game_index;
-	u32 tiebreak_index;
-	u32 seconds_remaining;
-	u8 stocks_remaining[4];
-	u16 current_health[4];
-} SoSyncedState;
-
-typedef struct {
 	u32 pad_packets_sent, pad_packets_received, pad_packets_stale, pad_packets_bad;
 	u32 acks_sent, acks_received;
 	u32 resends;	/* pad packets sent without a new pad */
 	u32 test_dropped;
 	u32 drop_reports;	/* (Slippi 3.6.5) reports that a player dropped, from the others */
+	u32 ranked_rejects;	/* 0x85/0x86 dropped by so_np_ranked.c's checks */
 } SoNpStats;
 
 int so_np_init(void);
@@ -169,10 +156,23 @@ int so_np_take_chat(u8 *player_idx);
 void so_np_send_connection_selected(void);
 int so_np_connection_selected(void);
 
+/* ---- Ranked (so_np_ranked.h) ----------------------------------------------- */
+
+/* SendGamePrepStep: a step of ours, to the opponent. */
 void so_np_send_game_prep_step(const SoGamePrepStep *s);
+/* GetGamePrepResults: the opponent's step `step_idx` (SO_NP_PREP_FOUND, it
+ * stays for the next read), not yet (SO_NP_PREP_WAIT), or SO_NP_PREP_FAULT:
+ * the opponent sent a step that contradicts one it sent, or out of order.
+ * Steps are kept from their arrival until the next game starts, whatever
+ * else happens before (a late game report included). */
 int so_np_game_prep_results(u8 step_idx, SoGamePrepStep *out);
+/* SendSyncedGameState: ours, sent as the game ends by method 7; from then
+ * until the next game starts, this game is being recovered. */
 void so_np_send_synced_state(const SoSyncedState *s);
-const SoSyncedState *so_np_remote_synced_state(int remote);
+/* The opponent's, as it came (1), or none held (0). */
+int so_np_remote_synced_state(int remote, SoSyncedState *out);
+/* GetDesyncRecoveryState */
+void so_np_desync_recovery(SoDesyncRecovery *out);
 
 /* Disconnects every opponent and tells them why. */
 void so_np_force_disconnect(u32 reason);

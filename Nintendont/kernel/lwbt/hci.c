@@ -128,7 +128,7 @@ err_t hci_close(struct hci_link *link)
  * Closes all active link control blocks.
  */
 /*-----------------------------------------------------------------------------------*/
-void hci_reset_all(void)
+KERNEL_COLD void hci_reset_all(void)
 {
 	struct hci_link *link,*tlink;
 	struct hci_inq_res *ires,*tires;
@@ -254,7 +254,7 @@ struct pbuf* hci_cmd_ass(struct pbuf *p,u8_t ocf,u8_t ogf,u8_t len)
 	return p;
 }
 
-err_t hci_reset(void)
+KERNEL_COLD err_t hci_reset(void)
 {
 	struct pbuf *p = NULL;
 
@@ -271,7 +271,7 @@ err_t hci_reset(void)
 	return ERR_OK;
 }
 
-err_t hci_read_buffer_size(void)
+KERNEL_COLD err_t hci_read_buffer_size(void)
 {
 	struct pbuf *p = NULL;
 
@@ -288,7 +288,7 @@ err_t hci_read_buffer_size(void)
 	return ERR_OK;
 }
 
-err_t hci_read_bd_addr(void)
+KERNEL_COLD err_t hci_read_bd_addr(void)
 {
 	struct pbuf *p = NULL;
 
@@ -305,7 +305,7 @@ err_t hci_read_bd_addr(void)
 	return ERR_OK;
 }
 
-err_t hci_read_local_version(void)
+KERNEL_COLD err_t hci_read_local_version(void)
 {
 	struct pbuf *p = NULL;
 
@@ -322,7 +322,7 @@ err_t hci_read_local_version(void)
 	return ERR_OK;
 }
 
-err_t hci_read_local_features(void)
+KERNEL_COLD err_t hci_read_local_features(void)
 {
 	struct pbuf *p = NULL;
 
@@ -339,7 +339,7 @@ err_t hci_read_local_features(void)
 	return ERR_OK;
 }
 
-err_t hci_read_stored_link_key()
+KERNEL_COLD err_t hci_read_stored_link_key()
 {
 	struct pbuf *p = NULL;
 	struct hci_link_key *tmpres;
@@ -427,7 +427,7 @@ err_t hci_set_event_filter(u8_t filter_type,u8_t filter_cond_type,u8_t *cond)
 	return ERR_OK;
 }
 
-err_t hci_write_page_timeout(u16_t timeout)
+KERNEL_COLD err_t hci_write_page_timeout(u16_t timeout)
 {
 	struct pbuf *p = NULL;
 
@@ -445,7 +445,7 @@ err_t hci_write_page_timeout(u16_t timeout)
 	return ERR_OK;
 }
 
-err_t hci_write_scan_enable(u8_t scan_enable)
+KERNEL_COLD err_t hci_write_scan_enable(u8_t scan_enable)
 {
 	struct pbuf *p = NULL;
 
@@ -550,7 +550,7 @@ err_t hci_exit_periodic_inquiry()
 	return ERR_OK;
 }
 
-err_t hci_accecpt_conn_request(struct bd_addr *bdaddr,u8_t role)
+KERNEL_COLD err_t hci_accecpt_conn_request(struct bd_addr *bdaddr,u8_t role)
 {
 	struct pbuf *p = NULL;
 
@@ -594,7 +594,7 @@ err_t hci_set_event_mask(u64_t ev_mask)
 	return ERR_OK;
 }
 
-err_t hci_write_local_name(u8_t *name,u8_t len)
+KERNEL_COLD err_t hci_write_local_name(u8_t *name,u8_t len)
 {
 	struct pbuf *p = NULL;
 
@@ -614,7 +614,7 @@ err_t hci_write_local_name(u8_t *name,u8_t len)
 	return ERR_OK;
 }
 
-err_t hci_write_pin_type(u8_t type)
+KERNEL_COLD err_t hci_write_pin_type(u8_t type)
 {
 	struct pbuf *p = NULL;
 
@@ -676,7 +676,7 @@ err_t hci_read_remote_name(struct bd_addr *bdaddr)
 
 }
 
-err_t hci_write_inquiry_mode(u8_t mode)
+KERNEL_COLD err_t hci_write_inquiry_mode(u8_t mode)
 {
 	struct pbuf *p = NULL;
 
@@ -696,7 +696,7 @@ err_t hci_write_inquiry_mode(u8_t mode)
 	return ERR_OK;
 }
 
-err_t hci_write_page_scan_type(u8_t type)
+KERNEL_COLD err_t hci_write_page_scan_type(u8_t type)
 {
 	struct pbuf *p = NULL;
 
@@ -716,7 +716,7 @@ err_t hci_write_page_scan_type(u8_t type)
 	return ERR_OK;
 }
 
-err_t hci_write_inquiry_scan_type(u8_t type)
+KERNEL_COLD err_t hci_write_inquiry_scan_type(u8_t type)
 {
 	struct pbuf *p = NULL;
 
@@ -736,7 +736,7 @@ err_t hci_write_inquiry_scan_type(u8_t type)
 	return ERR_OK;
 }
 
-err_t hci_vendor_specific_command(u8_t ocf,u8_t ogf,void *data,u8_t len)
+KERNEL_COLD err_t hci_vendor_specific_command(u8_t ocf,u8_t ogf,void *data,u8_t len)
 {
 	struct pbuf *p = NULL;
 
@@ -800,7 +800,7 @@ err_t hci_sniff_mode(struct bd_addr *bdaddr, u16_t max_interval, u16_t min_inter
  *
  */
 /*-----------------------------------------------------------------------------------*/
-err_t hci_write_link_policy_settings(struct bd_addr *bdaddr, u16_t link_policy)
+KERNEL_COLD err_t hci_write_link_policy_settings(struct bd_addr *bdaddr, u16_t link_policy)
 {
 	struct pbuf *p;
 	struct hci_link *link;
@@ -868,7 +868,7 @@ err_t hci_pin_code_request_reply(struct bd_addr *bdaddr, u8_t pinlen, u8_t *pinc
  * cannot specify a PIN code to use for a connection.
  */
  /*-----------------------------------------------------------------------------------*/
-err_t hci_pin_code_request_neg_reply(struct bd_addr *bdaddr)
+KERNEL_COLD err_t hci_pin_code_request_neg_reply(struct bd_addr *bdaddr)
 {
 	struct pbuf *p;
 
@@ -892,7 +892,7 @@ err_t hci_pin_code_request_neg_reply(struct bd_addr *bdaddr)
  * Used to terminate an existing connection.
  */
  /*-----------------------------------------------------------------------------------*/
-err_t hci_disconnect(struct bd_addr *bdaddr, u8_t reason)
+KERNEL_COLD err_t hci_disconnect(struct bd_addr *bdaddr, u8_t reason)
 {
 	struct pbuf *p;
 	struct hci_link *link;
@@ -980,7 +980,7 @@ err_t hci_write_stored_link_key(struct bd_addr *bdaddr, u8_t *link)
  * capabilities to other devices.
  */
  /*-----------------------------------------------------------------------------------*/
-err_t hci_write_cod(u8_t *cod)
+KERNEL_COLD err_t hci_write_cod(u8_t *cod)
 {
 	struct pbuf *p;
 
@@ -1050,7 +1050,7 @@ err_t hci_set_hc_to_h_fc(void)
  * portion of HCI ACL Data Packets sent from the Host Controller to the Host.
  */
  /*-----------------------------------------------------------------------------------*/
-err_t hci_host_buffer_size(void)
+KERNEL_COLD err_t hci_host_buffer_size(void)
 {
 	struct pbuf *p;
 	if((p = btpbuf_alloc(PBUF_RAW, HCI_H_BUF_SIZE_PLEN, PBUF_RAM)) == NULL) {
@@ -1202,7 +1202,7 @@ err_t lp_acl_write(struct bd_addr *bdaddr,struct pbuf *p,u16_t len,u8_t pb)
  * Called by L2CAP to set the flush timeout for the ACL link.
  */
 /*-----------------------------------------------------------------------------------*/
-err_t lp_write_flush_timeout(struct bd_addr *bdaddr, u16_t flushto)
+KERNEL_COLD err_t lp_write_flush_timeout(struct bd_addr *bdaddr, u16_t flushto)
 {
 	struct hci_link *link;
 	struct pbuf *p;

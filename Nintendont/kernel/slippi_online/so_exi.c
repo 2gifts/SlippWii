@@ -5,6 +5,7 @@
  */
 #define SO_FILE_ID "exi"
 #include "so_exi.h"
+#include "so_exi_ranked.h"
 #include "so_diag.h"
 #include "so_alloc.h"
 #include "so_client.h"
@@ -13,13 +14,15 @@
 #include "so_mq.h"
 #include "so_netplay.h"
 #include "so_prefetch.h"
+#include "so_ranked_job.h"
+#include "so_report.h"
 #include "so_socket.h"
 #include "so_platform.h"
-#include "so_selftest.h"	/* so_encode_connect_code */
 #include "so_suggest.h"
 #include "so_text.h"
 #include "so_tls.h"
 #include "so_util.h"
+#include "so_start_watch.h"
 #include "string.h"
 
 /* (3.7.0) input suggestions, the sending side: its state (see suggest_on_poll) */
@@ -77,6 +80,9 @@ enum {
 	CMD_TEXT_REPORT = 0xDA,	/* Melee's panics and OSReport (tools/ppc/text_report.s) */
 	CMD_SET_DELAY = 0xDC,	/* Wii only: [step] -> [delay], the online CSS's delay buttons (tools/css_delay/) */
 	CMD_SET_RUMBLE = 0xDB,	/* Wii only: [0 off, 1 on, 0xFF read] -> [rumble], the online CSS's rumble switch */
+	/* Wii only: [0] -> [1 while a Ranked search waits for the last set's uploads]: the online CSS's line
+	 * saying so (tools/css_delay/, whose commands all send one byte after their own) */
+	CMD_UPLOAD_WAIT = 0xE6,
 	/* Wii only: [engine version, 0 ask / 1 ready / 2 failed] -> [roll back
 	 * this game]: the console savestate engine (tools/rollback) at each online
 	 * game's first frame. Only a game whose engine said ready predicts the
@@ -165,6 +171,7 @@ static u16 payload_size(u8 cmd)
 	case CMD_PING_DISPLAY: return 1;
 	case CMD_SET_DELAY: return 1;
 	case CMD_SET_RUMBLE: return 1;
+	case CMD_UPLOAD_WAIT: return 1;
 	case CMD_ROLLBACK: return 2;
 	case CMD_EARLY_PAD: return (next_mode() ? TXB_SIZE_NEXT : TXB_SIZE_364) - 1;	/* (as CMD_ONLINE_INPUTS) */
 	case CMD_TEXT_REPORT: return 0x7F;
@@ -183,7 +190,7 @@ int so_exi_is_online_command(u8 cmd)
 		(cmd >= CMD_LOG_MESSAGE && cmd <= CMD_CHANGE_MUSIC_VOLUME) || cmd == CMD_PING_DISPLAY ||
 		(cmd >= CMD_PREMADE_TEXT_LENGTH && cmd <= CMD_GET_RANK_VISIBILITY) || cmd == CMD_CRASH_REPORT || cmd == CMD_HEARTBEAT ||
 		cmd == CMD_PROBE || cmd == CMD_TEXT_REPORT || cmd == CMD_SET_DELAY ||
-		cmd == CMD_SET_RUMBLE || cmd == CMD_ROLLBACK || cmd == CMD_EARLY_PAD;
+		cmd == CMD_SET_RUMBLE || cmd == CMD_ROLLBACK || cmd == CMD_EARLY_PAD || cmd == CMD_UPLOAD_WAIT;
 }
 
 u32 so_exi_request_size(u8 cmd)
@@ -356,8 +363,7 @@ static struct {
 		u8 left_said;	/* every opponent gone in the middle of the game: kept for a report */
 	} game;
 	int initialised;
-	u32 setup_ms;	/* a game was set up then (setup_on), and has had no poll yet (so_exi_start_watch) */
-	u8 setup_on;	/* 1: waiting for that poll; 2: said that it has not come (once a game) */
+	SoStartWatch start;	/* a game set up and not yet polled (so_exi_start_watch) */
 	u32 game_rng;	/* the game's random seed as this console set it up (say_setup: for a desync's report) */
 	u8 multi_more;	/* more than one opponent: frames added to the delay after a game that waited (lobby_delay) */
 	int drive_runs;	/* the drive's runs since the last game still to log, a line a poll */
@@ -368,6 +374,10 @@ static struct {
 	int pf_engine, pf_game_over;
 
 	SoExiStats stats;
+	/* the game's last progress (so_exi_progress_age_ms): a command of its main thread, or a poll of
+	 * a frame not polled before */
+	u32 progress_ms;
+	s32 progress_frame;
 } x;
 
 static void init_once(void)
@@ -456,14 +466,44 @@ static const SoMatchResult *current_match(void)
 /* False without an account or a network: the client (and its lock) may
  * not exist, the game's online modes stay locked, and nothing here touches
  * the client. */
+/* A match this boot ended by Slippi's quality rule, either side's verdict: test_quality_frame forces one no
+ * more (so_config.h). (A seat told first had its own forced verdict still to come, in the next set: J1215-009,
+ * runs 20261215-143307-L4 and -143312, and two PC seats under load) */
+static u8 quality_ended;
+
 static int client_up(void)
 {
 	return so_client_state() != SO_CLIENT_OFF;
 }
 
+/* ---- Ranked (so_exi_ranked.h) ---------------------------------------------- */
+
+static SoXr *xr;	/* on the online heap from the first Ranked assignment (the kernel's data is full) */
+
+struct SoXr *so_exi_ranked(void)
+{
+	if (!xr && (xr = (SoXr *)so_malloc(sizeof(SoXr))) != NULL) {
+		so_xr_init(xr);
+		so_replay_on_start(so_exi_replay_start);	/* (each game's Game Start from now on) */
+	}
+	return xr;
+}
+
+/* A Ranked search's set is live: Dolphin's tests of the search's mode and of "mode.ranked" in the
+ * match ID, as the set task 16 admitted (never mode 0 alone: x.mode starts at 0). */
+static int ranked(void)
+{
+	return x.mode == SO_MODE_RANKED && so_xr_live(xr) && client_up();
+}
+
 /* handleConnectionCleanup */
 static void cleanup(void)
 {
+	if (xr && client_up()) {
+		so_client_lock();
+		so_xr_cleanup(xr);	/* (and 0xBF's overlay: Dolphin's overwrite_selections) */
+		so_client_unlock();
+	}
 	if (client_up())
 		so_client_cancel();
 	reset_selections(&x.local_sel);
@@ -472,7 +512,7 @@ static void cleanup(void)
 	x.forced_error = 0;
 	x.sent_chat = 0;
 	x.last_frame = 0;	/* the next frame 1 starts a game */
-	x.setup_on = 0;
+	so_sw_clear(&x.start);
 	x.multi_more = 0;	/* (a new lobby starts from its ping again) */
 }
 
@@ -733,24 +773,23 @@ void so_exi_desync_service(void)
  * loaded that screen's files and none of the game's, and its three PCs stood at READY for good. From
  * the game's setup to its first poll is 3 to 5 s here; a PC gives a player up after 7. So 20 s without
  * a poll, on the versus screen or past it: said with the game's setup and the kernel's side of a disc
- * read, and written as a desync's report is: nothing else would be left of it. */
+ * read, and written as a desync's report is: nothing else would be left of it. In a Ranked set the
+ * clock waits while GameSetup's strikes go on (so_start_watch.h): 1.9.0-beta.2's live set said "never
+ * started" of a game whose players were still striking 20 s after both were ready. */
 #define START_LIMIT_MS 20000
 void so_exi_start_watch(void)
 {
 	u32 limit = so_client_config()->test_start_limit_ms, waited, scene;
-	if (x.setup_on != 1)
-		return;
-	waited = so_time_ms() - x.setup_ms;
-	if (waited < (limit ? limit : START_LIMIT_MS) || waited > 0x7FFFFFFFu)	/* (or set this very moment) */
+	if (!so_sw_due(&x.start, so_time_ms(), limit ? limit : START_LIMIT_MS, &waited))
 		return;
 	/* (only on the versus screen or in the game's own scene: all have picked while one may still be
 	 * choosing the stage, for as long as it likes; looked at again in a second) */
 	scene = so_ppc_word(0x00479D30) & 0xFF0000FF;
 	if (scene != 0x08000004 && scene != 0x08000002) {
-		x.setup_ms += 1000;
+		x.start.since += 1000;
 		return;
 	}
-	x.setup_on = 2;
+	x.start.on = 2;
 	so_log("desync: the game was set up %u s ago and has not started; what this console had:", (unsigned)(waited / 1000));
 	say_setup();
 	so_diag_where();
@@ -904,6 +943,8 @@ static void reset_game(void)
 		memset(sums, 0, sizeof(*sums) * SUMS);
 }
 
+static void say_last(void);
+
 /* This game's numbers, when it ends: its frames and waits, its pacing, the
  * checksums compared, and with rollback its predictions and time sync. */
 /* keep: the game's frames go on (its end reported, GAME! still running): it goes on
@@ -986,7 +1027,7 @@ static void log_game(int keep)
 		(int)x.game.first_desync, (unsigned)x.game.first_ours, (unsigned)x.game.first_theirs,
 		(unsigned)x.game.hard, (unsigned)x.game.near, (unsigned)x.game.soft);
 	if (x.game.desyncs)
-		so_exi_report_last();	/* (now, not in the game: see check_sums) */
+		say_last();	/* (now, not in the game: see check_sums; not flushed: the flush needs the lock held here) */
 	if (x.game.rb)
 		so_log("game rollback: %u frames predicted, %u stalls at the 7-frame limit; time sync skipped %u, "
 			"advanced %u (%u to stay level, %u after loading); %u refreshes missed made up; offset from the opponent %d us on average",
@@ -1637,7 +1678,7 @@ static void publish_answer(s32 frame, const u8 *r)
 	x.answer_read = 1;
 }
 
-void so_exi_report_last(void)
+static void say_last(void)
 {
 	char line[140];
 	int len = 0;
@@ -1687,7 +1728,53 @@ void so_exi_report_last(void)
 	}
 	if (len)
 		so_log("%s", line);
+}
+
+/* (For a game that has stopped. A game's end only says it: the flush, under the client lock, always waited its
+ * 300 ms out. A Ranked set of 2026-12-27 then ended after its opponent had left: "abnormal_completion".) */
+void so_exi_report_last(void)
+{
+	say_last();
 	so_client_flush_logs();
+}
+
+/* Where a panic found the game, read at the panic: Melee's frame counter, Slippi's frame and its
+ * rollback (the ODB's fields; tools/check_exi_layout.py holds these to Slippi's codes) and the frames
+ * the engine started. Its frame in a rollback is the frame run again; the engine's last load follows,
+ * in the stopped game's report (so_exi_report_last). Run 20261215-165617-L3: 21477 run again after the
+ * load of 21476, or 21478 on a prediction, was not to be told from the polls. A test build's panic
+ * flushes the game's memory from the PowerPC's caches first (tools/ppc/text_report.s) for it. */
+#ifdef SO_RANKED_HOST_TEST
+#define PANIC_WHERE 1	/* (tests/pc/build.sh's Ranked PC client, as so_config_test_build) */
+#else
+/* A test build's only (one with compiled-in settings, so_config.c: their size, a constant, so a release's
+ * has none of it): too dear in a release's room, for numbers that can be old there anyway */
+enum { TEST_SETTINGS_SIZE = sizeof(
+#include "so_test_config.inc"
+) };
+#define PANIC_WHERE (TEST_SETTINGS_SIZE > 1)
+#endif
+#define ODB_ADDR 0x004D6CBC	/* (where r13 + OFST_R13_ODB_ADDR keeps the ODB's address; r13 0x804DB6A0) */
+#define ODB_FRAME 3
+#define ODB_ROLLBACK_IS_ACTIVE 223
+#define ODB_ROLLBACK_END_FRAME 225
+#define ODB_SAVESTATE_FRAME 909
+#define ODB_FINALIZED_FRAME 2778
+
+static void panic_where(u32 f[5])
+{
+	static const u16 field[] = { ODB_FRAME, ODB_FINALIZED_FRAME, ODB_SAVESTATE_FRAME, ODB_ROLLBACK_END_FRAME,
+		ODB_ROLLBACK_IS_ACTIVE };
+	u32 odb = so_ppc_word(ODB_ADDR) - 0x80000000u, i;
+	for (i = 0; i < 5; i++) {
+		/* (a big-endian word at any byte: the fields are not aligned; 0 without an ODB in MEM1) */
+		u32 at = odb + field[i], s = (at & 3) * 8, w;
+		f[i] = 0;
+		if (odb >= 0x01700000u)
+			continue;
+		w = so_ppc_word(at & ~3u);
+		f[i] = s ? w << s | so_ppc_word((at & ~3u) + 4) >> (32 - s) : w;
+	}
 }
 
 /* ---- tests: a crash's memory against the engine's copies ---------------------------------
@@ -1854,9 +1941,14 @@ u32 so_exi_poll_age_ms(void)
 	return last ? (u32)((so_time_us() - last) / 1000) : 0xFFFFFFFFu;
 }
 
+u32 so_exi_progress_age_ms(void)
+{
+	return x.progress_ms ? so_time_ms() - x.progress_ms : 0xFFFFFFFFu;
+}
+
 int so_exi_game_coming(void)
 {
-	return x.setup_on == 1;
+	return x.start.on == 1;
 }
 
 int so_exi_game_running(void)
@@ -2126,7 +2218,7 @@ static void on_online_inputs(const u8 *p)
 		x.poll_delay = delay;
 	}
 	u8 *r = answer(RXB_SIZE);
-	int remotes, i, ready = 1, skip, sent_early, sent_frozen;
+	int remotes, i, ready = 1, skip, sent_early, sent_frozen, rk1, drop;
 	s32 heads[3] = { 0, 0, 0 }, frozen_head;
 
 	u64 t_in = so_time_us(), t_poll = t_in, t_lock;
@@ -2169,7 +2261,7 @@ static void on_online_inputs(const u8 *p)
 		}
 	}
 	x.game.last_poll_us = t_poll;
-	x.setup_on = 0;	/* (the game has started: so_exi_start_watch) */
+	so_sw_clear(&x.start);	/* (the game has started: so_exi_start_watch) */
 	if (!r)
 		return;
 	if (!client_up()) {
@@ -2187,6 +2279,7 @@ static void on_online_inputs(const u8 *p)
 		x.stall_since_us = 0;
 		x.game.start_us = so_time_us();
 		so_mq_start(&x.game.mq, delay);
+		so_xr_game_start(xr);
 	}
 	x.last_frame = frame;
 	if (x.drive_runs && frame > 2 && !so_drive_runs_line(x.drive_runs - 1, "exi: drive runs"))
@@ -2247,14 +2340,19 @@ static void on_online_inputs(const u8 *p)
 		x.game.left_said = 1;	/* (its own choice: nothing went wrong, nothing to report) */
 	}
 	if (so_np_status() != SO_NP_CONNECTED) {
+		if (so_np_disconnect_reason() == SO_DISCONNECT_POOR_PERFORMANCE)
+			quality_ended = 1;
 		if (frame == 1 && !x.game.left_said)
 			so_log("exi: already disconnected on the first input poll");
 		/* A game of four ends for one console alone when the three others have given it up (one
 		 * who leaves is played on without): kept as a desync is, for the lines before this one. One
 		 * against one too: a connection lost in the middle of a game left nothing on the card but
 		 * with Diagnostic Log on ("it froze, and then I disconnected", 2026-11-18). (A game that has
-		 * ended, a player's own quit: nothing went wrong.) */
-		if (frame > 60 && !x.game.reported && !x.game.left_said && !x.game.desyncs) {
+		 * ended, a player's own quit: nothing went wrong. Nor a Ranked match Slippi's quality rule
+		 * ended, on either side: reason 1, the ending meant, its "quality:" or "np:" line said. Nor
+		 * a game the engine's last word has reset, its last frames polled on: start_us 0.) */
+		if (frame > 60 && x.game.start_us && !x.game.reported && !x.game.left_said && !x.game.desyncs &&
+		    so_np_disconnect_reason() != SO_DISCONNECT_POOR_PERFORMANCE) {
 			x.game.left_said = 1;
 			desync_keep(3, frame, 0);
 		}
@@ -2360,11 +2458,34 @@ static void on_online_inputs(const u8 *p)
 		x.game.sync_skips++;
 	}
 	/* (as Dolphin: every pass, halted or not, by the first opponent's newest input of the 7 it
-	 * would hand the game from the finalized frame on: GetSlippiRemotePad's latest_frame) */
-	if (remotes) {
+	 * would hand the game from the finalized frame on: GetSlippiRemotePad's latest_frame. Until the
+	 * game's end: Dolphin ends the rule at its Game End, while GAME! polls on; judged there, run
+	 * 20261215-173503-L2 ended a set between its games) */
+	if (remotes && !x.game.reported) {
 		s32 cap = finalized + ROLLBACK_MAX_FRAMES - 1;
-		mq_note(frame, so_mq_frame(&x.game.mq, frame, t_in, !ready, heads[0] < cap ? heads[0] : cap));
+		int judged = so_mq_frame(&x.game.mq, frame, t_in, !ready, heads[0] < cap ? heads[0] : cap);
+		u16 forced = so_client_config()->test_quality_frame;
+		if (judged == 2)
+			quality_ended = 1;
+		if (judged == 1 && forced && frame >= forced && !quality_ended) {	/* (a test build's: so_config.h) */
+			quality_ended = 1;
+			x.game.mq.verdict = 1;
+			x.game.mq.verdict_frame = frame;
+			judged = 2;
+		}
+		mq_note(frame, judged);
+		/* Ranked: the verdict ends the match (handleMatchQuality): poor_performance queued, the
+		 * opponent told why (reason 1); the game ends by the disconnect, as any other. Never on a
+		 * reason 1 received: that is the opponent's measurement. */
+		if (judged == 2 && ranked() && so_xr_quality(xr)) {
+			so_log("quality: frame %d: Ranked: the match ends for poor connection quality", (int)frame);
+			so_np_force_disconnect(SO_DISCONNECT_POOR_PERFORMANCE);
+		}
 	}
+	/* Ranked, one opponent: Dolphin drops it after 420 passes in a row held for its inputs (counted
+	 * in passes, so a game that stops polling, a load, counts nothing); elsewhere the 7 s clock */
+	rk1 = remotes == 1 && ranked();
+	drop = rk1 && so_xr_stall(xr, !ready);
 	if (frame > 1 && frame != x.game.depth_frame) {
 		s32 behind = 0, b;
 		for (i = 0; i < remotes; i++) {
@@ -2406,7 +2527,14 @@ static void on_online_inputs(const u8 *p)
 		}
 		if (x.game.run > x.game.longest)
 			x.game.longest = x.game.run;
-		if (!x.stall_since_us) {
+		if (rk1) {
+			if (drop) {
+				so_log("exi: Ranked: %u passes in a row without the opponent's inputs; disconnecting",
+					(unsigned)SO_XR_STALL_PASSES + 1);
+				so_np_force_disconnect(0);
+				r[0] = RESP_DISCONNECTED;
+			}
+		} else if (!x.stall_since_us) {
 			x.stall_since_us = now;
 		} else if (now - x.stall_since_us > STALL_LIMIT_US && remotes <= 1) {	/* (more: each by itself, above) */
 			so_log("exi: no input from the opponent for 7 s; disconnecting");
@@ -2553,34 +2681,33 @@ static u16 shade_key(const u8 *b, int slot, int teams)
 /* Fixed-rules modes (Unranked, Ranked, Party) and Teams take the 26 characters
  * only, and the fixed-rules ones only the stages their match allows: as Dolphin,
  * someone who chose otherwise ends the lobby (prepareOnlineMatchState). 0: fine;
- * 1: end the lobby; 2: and say why (the local player's character). The client
- * lock is held. */
-static int rules_broken(int remotes)
+ * 1: end the lobby; 2: and say why (the local player's character).
+ * `sel` are 0xB3's copies of the selections (ours, then the opponents'), `by_port`
+ * the same by port. In a Ranked set 0xBF's overlay goes onto them here, as in
+ * Dolphin: after the characters' check (of the picks), before the stage's (of the
+ * stage to be played). The client lock is held. */
+static int rules_broken(int remotes, const SoSelections *sel, SoSelections *const *by_port)
 {
-	const SoSelections *lps = so_np_local_selections();
 	int fixed = x.mode == SO_MODE_UNRANKED || x.mode == SO_MODE_RANKED || x.mode == SO_MODE_PARTY;
 	u16 stage = 0x1F;
-	int i, k, found = 0;
+	int i;
 	if (!fixed && x.mode != SO_MODE_TEAMS)
 		return 0;
-	if (lps->character_id >= 26)
+	if (sel[0].character_id >= 26)
 		return 2;
-	for (i = 0; i < remotes; i++)
-		if (so_np_remote_selections(i)->character_id >= 26)
+	for (i = 1; i <= remotes; i++)
+		if (sel[i].character_id >= 26)
 			return 1;
 	if (!fixed)
 		return 0;
+	if (ranked() && so_xr_overlay(xr, by_port, remotes + 1))
+		return 1;	/* (0xBF refused: so_exi_ranked.c) */
 	/* the stage the game would get: the first chosen one, in port order */
-	for (k = 0; k <= remotes && !found; k++) {
-		const SoSelections *s = lps->player_idx == k ? lps : NULL;
-		for (i = 0; i < remotes && !s; i++)
-			if (so_np_remote_selections(i)->player_idx == k)
-				s = so_np_remote_selections(i);
-		if (s && s->is_stage_selected) {
-			stage = s->stage_id;
-			found = 1;
+	for (i = 0; i <= remotes; i++)
+		if (by_port[i] && by_port[i]->is_stage_selected) {
+			stage = by_port[i]->stage_id;
+			break;
 		}
-	}
 	for (i = 0; i < x.allowed_count; i++)
 		if (x.allowed[i] == stage)
 			return 0;
@@ -2595,11 +2722,10 @@ static int chat_on(void)
 }
 
 /* Writes the per-game fields into the match block once both players have
- * picked. The client lock is held. */
-static u32 build_game(int remotes, u8 *alt_out)
+ * picked, from 0xB3's copies of the selections (rules_broken's). The client lock
+ * is held. */
+static u32 build_game(int remotes, u8 *alt_out, const SoSelections *sel, SoSelections *const *by_port)
 {
-	const SoSelections *by_port[SO_REMOTE_MAX + 1] = { NULL };
-	const SoSelections *lps = so_np_local_selections();
 	/* Dolphin's draws for a Teams lobby whose players all chose one team (by the
 	 * random seed: the same on every side) */
 	static const u8 team_draws[6][4] = {
@@ -2610,13 +2736,6 @@ static u32 build_game(int remotes, u8 *alt_out)
 	u32 rng;
 	int i, j, teams = x.mode == SO_MODE_TEAMS, one_team = 1;
 
-	if (lps->player_idx <= SO_REMOTE_MAX)
-		by_port[lps->player_idx] = lps;
-	for (i = 0; i < remotes; i++) {
-		const SoSelections *s = so_np_remote_selections(i);
-		if (s->player_idx <= SO_REMOTE_MAX)
-			by_port[s->player_idx] = s;
-	}
 	for (i = 0; i <= remotes; i++) {
 		if (by_port[i] && by_port[i]->is_stage_selected) {
 			stage = by_port[i]->stage_id;
@@ -2624,7 +2743,7 @@ static u32 build_game(int remotes, u8 *alt_out)
 			break;
 		}
 	}
-	rng = so_np_is_decider() ? lps->rng_offset : so_np_remote_selections(0)->rng_offset;
+	rng = so_np_is_decider() ? sel[0].rng_offset : sel[1].rng_offset;
 
 	for (i = 0; i <= remotes; i++)
 		if (by_port[i] && by_port[0] && by_port[i]->team_id != by_port[0]->team_id)
@@ -2674,10 +2793,13 @@ static void on_get_match_state(void)
 	u8 *r, state, local_ready, remote_ready = 0, chat_id = 0, chat_player = 0, sent = 0, alt = 0;
 	u8 game_delay = so_client_config()->delay;
 	u32 rng = 0;
-	int remotes = 0, i;
+	int remotes = 0, i, rk;
 	char error[128];
+	SoDesyncRecovery rec;
 
+	memset(&rec, 0, sizeof(rec));
 	for (;;) {
+		rk = ranked();
 		r = answer(MSRB_SIZE);
 		if (!r)
 			return;
@@ -2705,6 +2827,8 @@ static void on_get_match_state(void)
 			x.local_sel.stage_id = random_stage();
 			so_client_lock();
 			so_np_set_selections(&x.local_sel);
+			if (rk)
+				so_xr_latch(xr, m);	/* (Dolphin's recentMmResult: for the reports after 0xBA) */
 			so_client_unlock();
 		}
 		so_client_lock();
@@ -2727,6 +2851,19 @@ static void on_get_match_state(void)
 			x.local_idx = so_np_is_decider() ? 0 : 1;
 			x.remote_idx = so_np_is_decider() ? 1 : 0;
 		}
+		/* Ranked: a game restarting from a desync's synced state waits for the opponent's (0x86);
+		 * states that disagree end the lobby (Dolphin: GetDesyncRecoveryState) */
+		if (rk) {
+			so_np_desync_recovery(&rec);
+			if (rec.is_recovering && rec.is_waiting)
+				remote_ready = 0;
+			if (rec.is_error) {
+				so_client_unlock();
+				so_log("exi: Ranked: the desync recovery's states disagree: the lobby ends");
+				cleanup();
+				continue;
+			}
+		}
 		/* Chat: the message we sent, else one received (one-shot each). */
 		sent = x.sent_chat;
 		x.sent_chat = 0;
@@ -2747,7 +2884,17 @@ static void on_get_match_state(void)
 		if (remotes == 1)
 			chat_player = sent ? x.local_idx : x.remote_idx;
 		if (local_ready && remote_ready) {
-			int broken = rules_broken(remotes);
+			/* (copies: 0xBF's overlay changes these, never the netplay's own) */
+			SoSelections sel[SO_REMOTE_MAX + 1], *by_port[SO_REMOTE_MAX + 1] = { NULL };
+			int broken;
+			memset(sel, 0, sizeof(sel));
+			sel[0] = *so_np_local_selections();
+			for (i = 0; i < remotes && i < SO_REMOTE_MAX; i++)
+				sel[1 + i] = *so_np_remote_selections(i);
+			for (i = 0; i <= remotes && i <= SO_REMOTE_MAX; i++)
+				if (sel[i].player_idx <= SO_REMOTE_MAX)
+					by_port[sel[i].player_idx] = &sel[i];
+			broken = rules_broken(remotes, sel, by_port);
 			if (broken) {
 				so_client_unlock();
 				so_log("exi: a selection this mode does not allow: the lobby ends");
@@ -2755,12 +2902,9 @@ static void on_get_match_state(void)
 				x.forced_error = (u8)(broken == 2);
 				continue;
 			}
-			rng = build_game(remotes, &alt);
+			rng = build_game(remotes, &alt, sel, by_port);
 			x.game_rng = rng;
-			if (!x.setup_on) {	/* (the game asks twice on its way in: from the first) */
-				x.setup_ms = so_time_ms();
-				x.setup_on = 1;
-			}
+			so_sw_setup(&x.start, so_time_ms());	/* (the game asks twice on its way in: from the first) */
 		}
 		game_delay = lobby_delay(remotes);	/* (with the lock: it reads the connections) */
 		so_client_unlock();
@@ -2785,6 +2929,9 @@ static void on_get_match_state(void)
 		x.match_block[0x03] = 0x4C;	/* score UI hidden */
 		so_put_u32(x.match_block + 0x10, 8 * 60);
 	}
+	/* (Ranked: a recovery's fighters and timer, after the mode's defaults: Dolphin's order) */
+	if (rk && local_ready && remote_ready)
+		so_xr_recovery_block(x.match_block, &rec);
 	m = current_match();
 	x.match_block[0x0B] = 0xFF;	/* items off */
 	{
@@ -2805,7 +2952,13 @@ static void on_get_match_state(void)
 	r[0x00A] = sent;
 	r[0x00B] = chat_id;
 	r[0x00C] = chat_player;
-	/* 0x00D, 0x00E: ranks (Ranked only) */
+	/* 0x00D, 0x00E: ranks (Ranked only; ready or not: GameSetup's second game reads them before) */
+	if (rk && m) {
+		s8 ranks[2];
+		so_rank_b3(ranks, m, SO_RANK_SHOW_BOTH);
+		r[0x00D] = (u8)ranks[0];
+		r[0x00E] = (u8)ranks[1];
+	}
 	if (x.have_client)
 		so_game_string(user->display_name, 15, r + 0x00F);
 	if (m) {
@@ -2837,6 +2990,10 @@ static void on_get_match_state(void)
 		}
 		so_game_string(opponents, 15, r + 0x0AA);
 		strlcpy((char *)r + 0x38E, m->match_id, 51);
+		/* Ranked: Dolphin's matchId.resize(51), all 51 bytes of the ID (no NUL when it is longer):
+		 * the replay's Game Start must carry what the reports and the upload's identity check use */
+		if (rk && strlen(m->match_id) > 50)
+			r[0x38E + 50] = (u8)m->match_id[50];
 	}
 	error[0] = '\0';
 	if (x.forced_error)
@@ -2846,9 +3003,11 @@ static void on_get_match_state(void)
 	so_game_string(error, 120, r + 0x165);
 	memcpy(r + 0x256, x.match_block, MATCH_BLOCK_SIZE);
 	r[0x3C1] = alt;
+	/* (3.6.5: for the replay's Game Start: in a Ranked set each player's rank values and MMR. Dolphin
+	 * writes them in every mode; other modes keep the zeros they always had here) */
+	if (next_mode() && rk)
+		so_xr_rank_records(r + 0x3C2, current_match());
 	if (next_mode() && client_up() && (m = so_client_match()) != NULL) {
-		/* (3.6.5: for the replay's Game Start. The rank information before it stays zero: SlippWii
-		 * has no ranks) */
 		for (i = 0; i < m->player_count; i++)
 			if (m->players[i].port >= 1 && m->players[i].port <= 4)
 				r[MSRB_IS_BOT + m->players[i].port - 1] = m->players[i].is_bot;
@@ -2924,6 +3083,7 @@ static void on_online_status(void)
 	u8 *r = answer(OSB_SIZE);
 	if (so_client_state() == SO_CLIENT_OFF)
 		return;	/* not logged in: the online modes stay locked */
+	so_rkj_want_rank();	/* (the main menu is up) */
 	/* 2: "update required", as Slippi Dolphin answers once Slippi's server has
 	 * named a version over its own: the game locks the online modes */
 	r[0] = so_client_outdated() ? 2 : 1;
@@ -2945,6 +3105,139 @@ static void on_send_chat(const u8 *p)
 		so_np_send_chat(p[1]);
 	}
 	so_client_unlock();
+}
+
+/* ---- Ranked's commands (so_exi_ranked.h): nothing outside a live Ranked set --- */
+
+static const char *ranked_result(int res)
+{
+	return res == SO_RANKED_OK || res == SO_XR_SEND_SYNCED ? "queued" : res == SO_RANKED_DUP ? "a repeat (kept once)" : "refused";
+}
+
+/* handleOverwriteSelections: GameSetup's picks for the next game (CompleteGamePrep) */
+static void on_overwrite_selections(const u8 *p)
+{
+	int res, us;
+	if (!ranked())
+		return;
+	so_client_lock();
+	res = so_xr_bf(xr, p, x.allowed, x.allowed_count);
+	us = so_np_local_selections()->player_idx & 1;
+	so_client_unlock();
+	so_sw_game_setup(&x.start, 0, so_time_ms());	/* (GameSetup has decided: the start watch's clock from now) */
+	if (!res) {	/* (the next load's files: kept as wants, read once the engine frees the scratch) */
+		so_pf_want_char(0, p[4 + us * 3], p[5 + us * 3]);
+		so_pf_want_char(1, p[4 + (us ^ 1) * 3], p[5 + (us ^ 1) * 3]);
+		so_pf_want_stage(so_get_u16(p + 1));
+	}
+	so_log("exi: Ranked: the next game: stage %u, char %u/%u against %u/%u%s", (unsigned)so_get_u16(p + 1),
+		(unsigned)p[4], (unsigned)p[5], (unsigned)p[7], (unsigned)p[8], res ? " (not a pick the set allows: the lobby ends)" : "");
+}
+
+/* handleGamePrepStepComplete: one of our setup steps, to the opponent (0x85) */
+static void on_gp_complete_step(const u8 *p)
+{
+	SoGamePrepStep s;
+	if (!ranked() || !x.have_client)
+		return;
+	s.step_idx = p[1];
+	s.char_selection = p[2];
+	s.char_color_selection = p[3];
+	s.stage_selections[0] = p[4];
+	s.stage_selections[1] = p[5];
+	so_client_lock();
+	so_xr_local_step(xr, &s);	/* (its strikes or ban: the opponent may not pick those after it) */
+	if (so_np_status() == SO_NP_CONNECTED)
+		so_np_send_game_prep_step(&s);
+	so_client_unlock();
+}
+
+/* prepareGamePrepOppStep: the opponent's step, if it has come. One that contradicts what it sent
+ * ends the connection (GameSetup's disconnect path takes the set): never a step the game would
+ * have to second-guess. */
+static void on_gp_fetch_step(const u8 *p)
+{
+	SoGamePrepStep s;
+	int res = SO_NP_PREP_WAIT, fault = 0;
+	u8 *r = answer(SO_XR_C1_LEN);
+	memset(&s, 0, sizeof(s));
+	if (ranked() && x.have_client) {
+		so_client_lock();
+		res = so_np_game_prep_results(p[1], &s);
+		s.step_idx = p[1];
+		if (res == SO_NP_PREP_FOUND && !so_xr_step_ok(xr, &s, x.remote_idx, x.allowed, x.allowed_count))
+			res = SO_NP_PREP_FAULT;	/* (not a step GameSetup has, or not a legal pick: never to the game) */
+		if (res == SO_NP_PREP_FAULT && so_np_status() == SO_NP_CONNECTED) {
+			so_np_force_disconnect(0);
+			fault = 1;
+		}
+		so_client_unlock();
+		if (fault)
+			so_log("exi: Ranked: the opponent's setup step %u is not one GameSetup takes (char %u/%u, stages %u %u): disconnecting",
+				(unsigned)p[1], (unsigned)s.char_selection, (unsigned)s.char_color_selection,
+				(unsigned)s.stage_selections[0], (unsigned)s.stage_selections[1]);
+	}
+	so_xr_c1(res, &s, r);
+}
+
+/* handleReportGame, Ranked: the report queued once for its play; a game ended by method 7 sends
+ * our synced state (0x86) so both restart it from there */
+static void on_report_ranked(const u8 *p)
+{
+	SoSyncedState sync;
+	int res;
+	if (!ranked())
+		return;
+	so_client_lock();
+	res = so_xr_report(xr, p, SO_REPORT_BD_LEN, &sync);
+	if (res == SO_XR_SEND_SYNCED && x.have_client)
+		so_np_send_synced_state(&sync);
+	so_client_unlock();
+	so_log("exi: Ranked: game %u (tiebreak %u), method %u: its report %s (%d)%s", (unsigned)so_get_u32(p + 6),
+		(unsigned)so_get_u32(p + 10), (unsigned)p[15], ranked_result(res), res,
+		res == SO_XR_SEND_SYNCED ? "; our synced state to the opponent" : "");
+}
+
+/* handleCompleteSet (0xC2: the end mode is the byte after the opcode, past the game's one-byte
+ * transfer; EXI.c reads so_exi_request_size's two) and handleMatchStatusUpdate (0xC4) */
+static void on_set_status(u8 cmd, u8 value)
+{
+	int res;
+	if (!ranked())
+		return;
+	so_client_lock();
+	res = cmd == CMD_REPORT_SET_COMPLETE ? so_xr_set_complete(xr, value) : so_xr_status(xr, value);
+	so_client_unlock();
+	if (cmd == CMD_REPORT_MATCH_STATUS_UPDATE && value >= 10 && value <= 16)
+		so_sw_game_setup(&x.start, 1, so_time_ms());	/* (game_setup_N: GameSetup is on, its strikes not timed) */
+	so_log("exi: Ranked: %s %u %s (%d)", cmd == CMD_REPORT_SET_COMPLETE ? "the set's end, mode" : "status",
+		(unsigned)value, ranked_result(res), res);
+}
+
+void so_exi_replay_start(const u8 *buf, u32 len)
+{
+	int res;
+	if (!xr || !client_up())
+		return;
+	so_client_lock();
+	res = so_xr_game_info(xr, buf, len);
+	so_client_unlock();
+	if (ranked() && res != SO_RANKED_OK && res != SO_RANKED_DUP)
+		so_log("exi: Ranked: a game's start the set does not take (%d)", res);
+}
+
+void so_exi_ranked_stop(const char *why)
+{
+	int stopped;
+	if (!xr || !client_up())
+		return;
+	so_client_lock();
+	stopped = so_xr_local_stop(xr);
+	if (stopped && x.have_client)
+		so_np_force_disconnect(0);
+	so_client_unlock();
+	if (stopped)
+		so_log("exi: Ranked: %s in a live set: abandoned queued, the opponent disconnected", why);
 }
 
 /* The code histories behind connect-code autocomplete (0xBE), most recent
@@ -3251,6 +3544,7 @@ void so_exi_other_write(void)
 	x.has_resp = 0;
 	x.file_pending = 0;
 	x.game.replay_writes++;
+	x.progress_ms = so_time_ms();
 }
 
 static void stash_answer(void)
@@ -3302,6 +3596,12 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	x.answer_read = 0;
 	x.stats.commands++;
 	x.stats.last_command = cmd;
+	if (cmd == CMD_ONLINE_INPUTS ? (s32)so_get_u32(request + 1) != x.progress_frame :
+	    cmd != CMD_HEARTBEAT && cmd != CMD_EARLY_PAD) {
+		x.progress_ms = so_time_ms();	/* (a poll of the same frame, a heartbeat, an early pad: an interrupt's) */
+		if (cmd == CMD_ONLINE_INPUTS)
+			x.progress_frame = (s32)so_get_u32(request + 1);
+	}
 	if ((cmd == CMD_FILE_LENGTH || cmd == CMD_FILE_LOAD) && x.game.rb && !so_client_config()->test_file_sleep)
 		file_busy_until_us = so_time_us() + FILE_BUSY_US;
 	if (cmd == 0xD1 && x.game.rb && !ct.on && !after_load.want) {
@@ -3373,7 +3673,24 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		on_code_suggestion(request);
 		break;
 	case CMD_GP_FETCH_STEP:
-		answer(6);	/* not found (Ranked only) */
+		on_gp_fetch_step(request);	/* (not found outside a Ranked set) */
+		break;
+	case CMD_OVERWRITE_SELECTIONS:
+		on_overwrite_selections(request);
+		break;
+	case CMD_GP_COMPLETE_STEP:
+		on_gp_complete_step(request);
+		break;
+	case CMD_REPORT_SET_COMPLETE:
+	case CMD_REPORT_MATCH_STATUS_UPDATE:
+		on_set_status(cmd, request[1]);
+		break;
+	case CMD_FETCH_RANK:	/* (Dolphin: slprs_fetch_match_result for the last match) */
+		if (ranked()) {
+			so_client_lock();
+			so_xr_fetch_rank(xr, so_time_ms());
+			so_client_unlock();
+		}
 		break;
 	case CMD_GET_PLAYER_SETTINGS:
 		on_player_settings();
@@ -3416,6 +3733,7 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		}
 		so_exi_report_last();
 		post_mortem(p);
+		so_exi_ranked_stop("Melee crashed");
 		so_logfile_crash();	/* (to the card: this boot's last lines and these; so_logfile.c) */
 		{
 			char text[80];
@@ -3461,12 +3779,22 @@ void so_exi_write(const u8 *request, u32 dma_len)
 			if (b[i] == '\n' || b[i] == '\r')
 				b[i] = ' ';
 		if (kind == 1 || kind == 2) {
-			u32 n;
+			u32 n, where[5];
 			for (n = !archives ? archive_count : archive_count > 4 ? archive_count - 4 : 0; n < archive_count; n++)
 				log_archive(n);
 			x.stats.panics++;
-			so_log("PANIC (%s) %s:%d from %08x: %s", kind == 1 ? "HSD_Panic" : "OSPanic", a,
-				(int)so_get_u32(p + 0x04), (unsigned)so_get_u32(p + 0x08), b);
+			if (PANIC_WHERE) {
+				panic_where(where);
+				so_log("PANIC (%s) %s:%d from %08x: %s | Melee's frame %u; Slippi's frame/finalized/saved %d/%d/%d, "
+					"rolling back %u to %d; engine frames %u", kind == 1 ? "HSD_Panic" : "OSPanic", a,
+					(int)so_get_u32(p + 0x04), (unsigned)so_get_u32(p + 0x08), b, (unsigned)so_ppc_word(0x00479D60),
+					(int)where[0], (int)where[1], (int)where[2], (unsigned)(where[4] >> 24), (int)where[3],
+					(unsigned)so_ppc_word(ENGINE_GAME_FRAMES));
+			} else {
+				so_log("PANIC (%s) %s:%d from %08x: %s", kind == 1 ? "HSD_Panic" : "OSPanic", a,
+					(int)so_get_u32(p + 0x04), (unsigned)so_get_u32(p + 0x08), b);
+			}
+			so_exi_ranked_stop("Melee stopped (a panic)");
 			so_logfile_crash();	/* (the game stops here too) */
 			{
 				char text[96];
@@ -3577,6 +3905,9 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	case CMD_SET_RUMBLE:	/* 0xFF: just the setting */
 		answer(1)[0] = (u8)so_client_set_rumble(request[1]);
 		break;
+	case CMD_UPLOAD_WAIT:
+		answer(1)[0] = (u8)so_rkj_search_waits();
+		break;
 	case CMD_EARLY_PAD:
 		on_early_pad(request);
 		break;
@@ -3638,10 +3969,22 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	case CMD_PREMADE_TEXT_LOAD:
 		on_premade_text(request, cmd == CMD_PREMADE_TEXT_LOAD);
 		break;
-	case CMD_GET_RANK:
-		answer(16)[1] = 1;	/* hidden, fetched, unranked */
+	case CMD_GET_RANK: {
+		/* handleGetRank: the player's rank, both sides shown; without an account that may play Ranked,
+		 * hidden, fetched, unranked */
+		u8 *a = answer(16);
+		int shown = 0;
+		if (client_up()) {
+			so_client_lock();
+			shown = so_rkj_e3(a, 16);
+			so_client_unlock();
+		}
+		if (!shown)
+			a[1] = 1;
 		break;
+	}
 	case CMD_REPORT_GAME:
+		on_report_ranked(request);
 		if (!x.game.reported)
 			log_game(1);	/* the game is over */
 		x.pf_game_over = 1;
@@ -3659,14 +4002,9 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		so_diag_request_exit(cmd == CMD_UPDATE ? "the menu's Update" : "the menu's Exit");
 		break;
 	case CMD_OPEN_LOGIN:
-	case CMD_OVERWRITE_SELECTIONS:
-	case CMD_GP_COMPLETE_STEP:
-	case CMD_REPORT_SET_COMPLETE:
-	case CMD_REPORT_MATCH_STATUS_UPDATE:
 	case CMD_PLAY_MUSIC:
 	case CMD_STOP_MUSIC:
 	case CMD_CHANGE_MUSIC_VOLUME:
-	case CMD_FETCH_RANK:
 	case CMD_GET_RANK_VISIBILITY:
 		break;	/* nothing to do on a console (see the spec) */
 	default:
@@ -3692,6 +4030,8 @@ u32 so_exi_read(u8 *out, u32 len)
 		u64 start = so_time_us();
 		n = so_files_read(x.file, out, len);
 		memset(out + n, 0, len - n);
+		if (so_files_fix_loaded(x.file, out, n) < 0)	/* (GameSetup.dat's NULL read, GameSetup_gui.dat's wrap: so_files.h) */
+			so_log("exi: %s is not the one expected: left as loaded", x.file);
 		/* An archive starts with its own length: a cheap check of the read. */
 		x.stats.file_loads++;
 		file_busy_until_us = 0;	/* (the data is the last of a load) */

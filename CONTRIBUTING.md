@@ -39,7 +39,8 @@ improves.
 - **Nothing changes the feel behind the player's back.** If one game would play differently from
   the next, the player must be able to know why.
 - **Slippi's features, no more.** No new modes, menus or settings that Slippi on PC doesn't have.
-  No Ranked (Slippi's protected competitive mode). Wired connections only.
+  Ranked follows Slippi Dolphin exactly, and who may play it is decided by Slippi's server alone.
+  Wired connections only.
 
 ## What is open
 

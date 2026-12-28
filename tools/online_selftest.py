@@ -1,13 +1,16 @@
 """PC side of the Slippi Online self-test on a real Wii (M2).
 
-The Wii runs Slippi Nintendont with the slippi_online kernel module and
+The Wii runs Slippi Nintendont with the slippi_online kernel module, built with
+the self-test (SO_SELFTEST=1 sh tools/build.sh: a player's kernel ignores it), and
 selftest=1: after Melee has booted it searches Slippi Direct for PEER#002,
 then plays a synthetic lockstep match at 59.94 Hz and checks every pad it
 receives. This PC provides the other side, entirely locally:
 
-- the fake matchmaking server and the fake Dolphin peer from the 3DS fork's
-  test tools (slippi_fake_mm.exe, slippi_fake_peer.exe); they speak the same
-  wire protocol as mm.slippi.gg and Slippi Dolphin, with dummy accounts;
+- the test matchmaking server (so_pc_lobby_mm.exe, from tests/pc/build.sh):
+  Slippi's WebSocket service, which the Wii reaches through TLS (sweep/tls_front.py,
+  a root made here) after asking STUN stand-ins (sweep/stun_fake.py), and Slippi
+  3.6.4's ENet service, where the 3DS fork's fake Dolphin peer (slippi_fake_peer.exe)
+  queues; dummy accounts;
 - a UDP listener for the Wii's log lines (log_host=) and its status in
   Slippi's LAN broadcast (status_beacon=1).
 
@@ -57,10 +60,18 @@ ROOT = HERE.parent
 DEFAULT_TOOLS = ROOT.parent / 'slippi-3ds/native-3ds/build/slippi-tools'
 OUT = ROOT / 'build/online-selftest'
 
-LOG_PORT, BROADCAST_PORT, MM_PORT = 51450, 20582, 43113
-# pc --next-mm: Slippi's WebSocket matchmaking (Dolphin after 3.6.4), all on this PC: the test
-# server's WebSocket port, TLS in front of it, two STUN servers, and the name its certificate is for
+sys.path.append(str(HERE / 'sweep'))  # (last: nothing there shadows a module of tools/)
+import lane  # noqa: E402  (a farm's lane: its own log port, its Wii only)
+LOG_PORT, BROADCAST_PORT, MM_PORT = lane.LOG_PORT, 20582, lane.MM_PORT  # 51450, 20582, 43113 on lane 1
+# Slippi's WebSocket matchmaking (Dolphin after 3.6.4; 3.6.4's ENet service is retired for the Wii), all on
+# this PC: the test server's WebSocket port, TLS in front of it, two STUN servers, the name its certificate is for
 WS_PORT, TLS_PORT, STUN_PORTS, NEXT_HOST = 8080, 8443, (3478, 3479), 'matchmaking.slippwii.test'
+# `pc` runs (no Wii) move every port by this: the farm's lanes hold 51450-51480 (the Wii's log),
+# 51500-51630, 8080-8110, 8443-8473, 43113 to 46114 and the shared STUN's 3478/3479 (tools/sweep/lane.py),
+# and a PC test must never take a Wii run's port. 250 puts the log at 51700, the servers at 43363, 8330
+# and 8693, STUN at 3728/3729; on lane N (SLIPPWII_LANE) the log at 51700 + 10 (N - 1) and the server at
+# 43363 + 1000 (N - 1), still outside every lane's block.
+PC_PORT_OFFSET = 250
 CONFIG_MARKER = '# written by slippi-wii/tools/online_selftest.py'
 
 WII_USER = {'uid': 'local-test-uid-wii', 'playKey': 'dummy-play-key-wii', 'connectCode': 'WIIT#001',
@@ -79,6 +90,19 @@ def pc_ip():
         s.close()
 
 
+def service_lines(ip, root, scheme='wss'):
+    """config.ini lines for the test matchmaking service at `ip`: `root` the TLS root's point (tls_front.py)."""
+    return ([f'mm_url={scheme}://{NEXT_HOST}:{WS_PORT if scheme == "ws" else TLS_PORT}/v1/queue', f'test_mm_addr={ip}']
+            + ([f'test_tls_root={root}'] if root else []) + ['stun_hosts=' + ','.join(f'{ip}:{n}' for n in STUN_PORTS)])
+
+
+def tls_root(folder=OUT, host=NEXT_HOST, chain='rsa'):
+    """The test service's certificates (kept in folder/tls: the root a card's config names stays the same)."""
+    sys.path.insert(0, str(HERE / 'sweep'))
+    import tls_front
+    return tls_front.make_chain(Path(folder) / 'tls', host, chain)
+
+
 def wii_config(ip, frames, ack_delay_us, drop, delay, boot_quiet_s=None, log_to_pc=True, stage_pause_s=3,
                step_pause_ms=0):
     lines = [
@@ -86,8 +110,6 @@ def wii_config(ip, frames, ack_delay_us, drop, delay, boot_quiet_s=None, log_to_
         '# Self-test against the local fake server; dummy account. Delete this',
         '# file (or put your own settings back) to play normally.',
         'user_path=/slippwii/test-user.json',
-        f'mm_host={ip}',
-        f'mm_port={MM_PORT}',
         f'delay={delay}',
         'selftest=1',
         f"selftest_code={PEER_USER['connectCode']}",
@@ -125,7 +147,7 @@ def peer_config(ip, delay):
         CONFIG_MARKER + ': local fake server only',
         f"opponent={WII_USER['connectCode']}",
         f'delay={delay}',
-        f'mm_host={ip}',
+        f'mm_host={ip}',  # (the 3DS fork's fake peer queues by Slippi 3.6.4's ENet service: so_pc_lobby_mm.exe has it)
         f'mm_port={MM_PORT}',
     ]) + '\n'
 
@@ -177,6 +199,7 @@ def setup(args):
     ip = args.pc_ip or pc_ip()
     text = wii_config(ip, args.frames, args.ack_delay_us, args.drop, args.delay, args.boot_quiet,
                       stage_pause_s=args.stage_pause, step_pause_ms=args.step_pause_ms)
+    text += '\n'.join(service_lines(ip, tls_root())) + '\n'
     if args.play:
         # The game drives the client (the self-test would keep the console codeset).
         text = text.replace('selftest=1', 'selftest=0')
@@ -320,9 +343,12 @@ class Run:
             print(f'{stamp} wii | {beacon}')
 
     def run(self):
-        for exe in ('slippi_fake_mm.exe', 'slippi_fake_peer.exe'):
-            if not isinstance(self, Watch) and not (self.tools / exe).exists():
-                sys.exit(f'{self.tools / exe} not found: build the 3DS fork tools or pass --tools')
+        lobby = Path(self.args.pc_exe).with_name('so_pc_lobby_mm.exe')
+        if not isinstance(self, Watch):
+            if not lobby.exists():
+                sys.exit(f'{lobby} not found: run Nintendont/kernel/slippi_online/tests/pc/build.sh')
+            if not (self.tools / 'slippi_fake_peer.exe').exists():
+                sys.exit(f"{self.tools / 'slippi_fake_peer.exe'} not found: build the 3DS fork tools or pass --tools")
         socks = {}
         for port in (LOG_PORT, BROADCAST_PORT):
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -337,13 +363,22 @@ class Run:
                 sys.exit(f'UDP {port} is in use ({e}): is another online_selftest.py still running?')
             s.settimeout(0.2)
             socks[port] = s
-        self.start('fake_mm', [self.tools / 'slippi_fake_mm.exe', '--port', MM_PORT] +
-                   (['--second-is-host'] if self.args.second_is_host else []))
-        print(f'PC {self.ip}: {"" if isinstance(self, Watch) else f"fake matchmaking on UDP {MM_PORT}, "}'
+        # (the Wii queues through TLS, the peer by ENet on MM_PORT; the root is setup's: tls_root)
+        order = [WII_USER['connectCode'], PEER_USER['connectCode']]
+        self.start('fake_mm', [lobby, MM_PORT, '--ws-port', WS_PORT,
+                               '--order', ','.join(order if self.args.second_is_host else order[::-1])])
+        self.start('tls', [sys.executable, '-u', HERE / 'sweep/tls_front.py', '--dir', OUT, '--listen', TLS_PORT,
+                           '--backend', f'127.0.0.1:{WS_PORT}', '--host', NEXT_HOST])
+        self.start('stun', [sys.executable, '-u', HERE / 'sweep/stun_fake.py', *STUN_PORTS])
+        print(f'PC {self.ip}: {"" if isinstance(self, Watch) else f"fake matchmaking on TCP {TLS_PORT} (TLS), "}'
               f'Wii log on UDP {LOG_PORT}; logs in {self.out}')
         if self.args.boot:
             # Retry until the Homebrew Channel is on screen and answers.
             import wii_boot
+            # Every online boot: the loader checks the disc image before Melee if its card has no check cached
+            # (slippwii.c; read by the farm, farm.py: its silence and first-game clocks allow it)
+            print(f'the loader checks the disc image before Melee if its card has no check cached: the Wii may '
+                  f'be unheard up to {wii_boot.DISC_HASH_S} s more')
             print(f'Waiting for the Homebrew Channel at {self.args.wii_ip} (open it on the Wii)...')
             while True:
                 try:
@@ -386,6 +421,8 @@ class Run:
                         data, addr = s.recvfrom(4096)
                     except (socket.timeout, ConnectionResetError):
                         continue
+                    if lane.FARM and self.args.wii_ip and addr[0] != self.args.wii_ip:
+                        continue  # (another lane's Wii: its broadcasts reach every lane)
                     self.on_datagram(data, addr, port, s)
                 self.check_heartbeat()
             time.sleep(3)	# the peer's summary
@@ -460,7 +497,7 @@ class Play(Run):
         (peer / 'user.json').write_text(json.dumps(PEER_USER, indent=2), encoding='utf-8')
         (peer / 'config.ini').write_text('\n'.join([
             CONFIG_MARKER + ': local fake server only',
-            f'mm_host={self.ip}', f'mm_port={MM_PORT}', f'delay={self.args.delay}',
+            *service_lines(self.ip, None, scheme='ws'), f'delay={self.args.delay}',
             f"selftest_code={WII_USER['connectCode']}",
         ]) + '\n', encoding='utf-8')
         self.start('opponent', [exe, peer, self.args.games, self.args.timeout])
@@ -490,16 +527,14 @@ def run_pc(args):
         else:
             config += 'rollback=0\n'  # (on by default since 1.4.0) this game waits for inputs
     extra = []
-    if args.next_mm:
-        # The client queues as Slippi Dolphin does after 3.6.4 (a WebSocket over TLS, after asking STUN
-        # servers where its socket is seen); the fake Dolphin peer queues the old way (ENet), and the
-        # test server (so_pc_lobby_mm.exe) pairs the two.
-        sys.path.insert(0, str(HERE / 'sweep'))
-        import tls_front
-        point = tls_front.make_chain(out / 'tls', args.cert_name or NEXT_HOST, args.chain)
-        scheme = 'ws' if args.no_tls else 'wss'
-        config += (f'mm_url={scheme}://{NEXT_HOST}:{WS_PORT if args.no_tls else TLS_PORT}/v1/queue\ntest_mm_addr=127.0.0.1\n'
-                   f'test_tls_root={args.wrong_root or point}\nstun_hosts=' + ','.join(f'127.0.0.1:{n}' for n in STUN_PORTS) + '\n')
+    # The client queues as Slippi Dolphin does after 3.6.4 (a WebSocket over TLS, after asking STUN
+    # servers where its socket is seen); the fake Dolphin peer queues the old way (ENet), and the
+    # test server (so_pc_lobby_mm.exe) pairs the two.
+    point = tls_root(out, args.cert_name or NEXT_HOST, args.chain)
+    config += '\n'.join(service_lines(ip, args.wrong_root or point, 'ws' if args.no_tls else 'wss')) + '\n'
+    # (the 3DS fork's fake peer speaks Slippi 3.6.4's netplay, 8-byte pads: the client speaks it too, as
+    # a test server lets it; the build's own version would send 3.7.0's 9-byte pads it cannot read)
+    config += 'app_version=3.6.4\n'
     (out / 'wii/config.ini').write_text(config, encoding='utf-8')
     stop = threading.Event()
     responder = threading.Thread(target=probe_responder, args=(stop, plan_text(args)), daemon=True)
@@ -514,9 +549,11 @@ def run_pc(args):
     (out / 'peer/config.ini').write_text(peer_config(ip, args.delay), encoding='utf-8')
     tools = Path(args.tools)
     logs = {name: open(out / f'{name}.log', 'w', encoding='utf-8') for name in ('fake_mm', 'peer', 'wii', 'tls', 'stun')}
-    if args.next_mm:
-        order = f"{WII_USER['connectCode']},{PEER_USER['connectCode']}" if args.second_is_host else \
-            f"{PEER_USER['connectCode']},{WII_USER['connectCode']}"
+    order = f"{WII_USER['connectCode']},{PEER_USER['connectCode']}" if args.second_is_host else \
+        f"{PEER_USER['connectCode']},{WII_USER['connectCode']}"
+    # (every helper dies with the run, however it ends: a helper left behind holds its ports)
+    mm = wii = peer = None
+    try:
         mm = subprocess.Popen([str(exe.with_name('so_pc_lobby_mm.exe')), str(MM_PORT), '--ws-port', str(WS_PORT),
                                '--order', order] + [str(a) for a in args.mm_arg],
                               stdout=logs['fake_mm'], stderr=subprocess.STDOUT)
@@ -528,45 +565,42 @@ def run_pc(args):
         extra.append(subprocess.Popen([sys.executable, '-u', str(HERE / 'sweep/stun_fake.py')] + [str(n) for n in STUN_PORTS]
                                       + [str(a) for a in args.stun_arg], stdout=logs['stun'], stderr=subprocess.STDOUT))
         time.sleep(1.0)
-    else:
-        mm = subprocess.Popen([str(tools / 'slippi_fake_mm.exe'), '--port', str(MM_PORT)] +
-                              (['--second-is-host'] if args.second_is_host else []),
-                              stdout=logs['fake_mm'], stderr=subprocess.STDOUT)
-    time.sleep(0.5)
-    wii_cmd = [str(exe), str(out / 'wii')] + ([str(args.frames)] if args.game else []) + [str(args.timeout)]
-    if args.peer_delay:
-        # (the client queues first and waits this long for its opponent)
-        wii = subprocess.Popen(wii_cmd, stdout=logs['wii'], stderr=subprocess.STDOUT)
-        time.sleep(args.peer_delay)
-    peer = subprocess.Popen([str(tools / 'slippi_fake_peer.exe'), '--dir', str(out / 'peer'), '--frames',
-                             str(args.frames), '--linger', '3'], stdout=logs['peer'], stderr=subprocess.STDOUT)
-    if not args.peer_delay:
-        wii = subprocess.Popen(wii_cmd, stdout=logs['wii'], stderr=subprocess.STDOUT)
-    codes = {}
-    for name, p in (('wii', wii), ('peer', peer)):
-        try:
-            codes[name] = p.wait(args.timeout)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            codes[name] = 'timeout'
-    mm.terminate()
-    for proc in extra:
-        proc.terminate()
-    stop.set()
+        time.sleep(0.5)
+        wii_cmd = [str(exe), str(out / 'wii')] + ([str(args.frames)] if args.game else []) + [str(args.timeout)]
+        if args.peer_delay:
+            # (the client queues first and waits this long for its opponent)
+            wii = subprocess.Popen(wii_cmd, stdout=logs['wii'], stderr=subprocess.STDOUT)
+            time.sleep(args.peer_delay)
+        peer = subprocess.Popen([str(tools / 'slippi_fake_peer.exe'), '--dir', str(out / 'peer'), '--frames',
+                                 str(args.frames), '--linger', '3'], stdout=logs['peer'], stderr=subprocess.STDOUT)
+        if not args.peer_delay:
+            wii = subprocess.Popen(wii_cmd, stdout=logs['wii'], stderr=subprocess.STDOUT)
+        codes = {}
+        for name, p in (('wii', wii), ('peer', peer)):
+            try:
+                codes[name] = p.wait(args.timeout)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                codes[name] = 'timeout'
+    finally:
+        stop.set()
+        for proc in extra + [p for p in (mm, wii, peer) if p]:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
     for f in logs.values():
         f.close()
     for name in ('wii', 'peer'):
         lines = (out / f'{name}.log').read_text(encoding='utf-8', errors='replace').splitlines()
         for line in [l for l in lines if 'selftest:' in l or 'peer:' in l or l.startswith('game:')][-8:]:
             print(f'{name:4} | {line}')
-        if args.next_mm and name == 'wii':
+        if name == 'wii':
             for line in [l for l in lines if ' mm: ' in l or 'STUN' in l or 'stun:' in l][:12]:
                 print(f'{name:4} | {line}')
-    if args.next_mm:
-        for name in ('tls', 'fake_mm'):
-            lines = (out / f'{name}.log').read_text(encoding='utf-8', errors='replace').splitlines()
-            for line in [l for l in lines if 'handshake' in l or 'WebSocket' in l or 'MATCHED' in l or 'resume' in l][:8]:
-                print(f'{name:4} | {line}')
+    for name in ('tls', 'fake_mm'):
+        lines = (out / f'{name}.log').read_text(encoding='utf-8', errors='replace').splitlines()
+        for line in [l for l in lines if 'handshake' in l or 'WebSocket' in l or 'MATCHED' in l or 'resume' in l][:8]:
+            print(f'{name:4} | {line}')
     # The fake peer expects its script's inputs from frame 16. Slippi's code, which fake
     # Melee plays as, clears them up to frame 77 (so_netplay.h, SO_NP_FROZEN_PADS_END).
     if args.game and args.rollback is not None and codes['peer'] == 1 and ', 62 bad;' in (out / 'peer.log').read_text(
@@ -578,6 +612,7 @@ def run_pc(args):
 
 
 def main():
+    global LOG_PORT, MM_PORT, WS_PORT, TLS_PORT, STUN_PORTS
     # The Wii's log can carry any byte; the Windows console must not stop the run.
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -611,19 +646,23 @@ def main():
                     help="the Wii's address (default: $SLIPPWII_WII_IP)")
     ap.add_argument('--dol', default=str(ROOT / 'Nintendont/loader/loader.dol'))
     ap.add_argument('--cfg', help='--boot: the NIN_CFG to start from (default: wii_boot.py\'s)')
-    ap.add_argument('--first-arg', help="--boot: a test's launch argument for the loader, before the settings")
-    ap.add_argument('--next-mm', action='store_true',
-                    help="pc: the client queues over Slippi's WebSocket service (Dolphin after 3.6.4): TLS, STUN and "
-                         "the test server's WebSocket side, all on this PC")
-    ap.add_argument('--chain', default='rsa', choices=['rsa', 'ec'], help="--next-mm: the test certificates' kind")
-    ap.add_argument('--ciphers', help='--next-mm: the one cipher suite the test server offers (OpenSSL name)')
-    ap.add_argument('--tls13', action='store_true', help='--next-mm: the test server offers TLS 1.3 too')
-    ap.add_argument('--no-tls', action='store_true', help='--next-mm: a plain ws:// connection to the test server')
-    ap.add_argument('--wrong-root', help='--next-mm: the client is given this root key instead (it must refuse the server)')
-    ap.add_argument('--mm-arg', action='append', default=[], help='--next-mm: an option for so_pc_lobby_mm.exe')
-    ap.add_argument('--cert-name', help='--next-mm: the certificate is for this name instead (the client must refuse it)')
+    ap.add_argument('--first-arg', action='append',
+                    help="--boot: a test's launch argument for the loader, before the settings (again: the next one)")
+    ap.add_argument('--port-offset', type=int, default=None,
+                    help="add this to every port the test uses on this PC (its servers', the log's): beside a "
+                         'harness run, which holds the usual ones (default: 0; pc: PC_PORT_OFFSET)')
+    ap.add_argument('--log-port', type=int,
+                    help="the UDP port the log and the probes are heard on (default: 51450 plus the offset; pc: "
+                         f"{LOG_PORT + PC_PORT_OFFSET})")
+    ap.add_argument('--chain', default='rsa', choices=['rsa', 'ec'], help="the test certificates' kind")
+    ap.add_argument('--ciphers', help='the one cipher suite the test server offers (OpenSSL name)')
+    ap.add_argument('--tls13', action='store_true', help='the test server offers TLS 1.3 too')
+    ap.add_argument('--no-tls', action='store_true', help='a plain ws:// connection to the test server')
+    ap.add_argument('--wrong-root', help='the client is given this root key instead (it must refuse the server)')
+    ap.add_argument('--mm-arg', action='append', default=[], help='an option for so_pc_lobby_mm.exe')
+    ap.add_argument('--cert-name', help='the certificate is for this name instead (the client must refuse it)')
     ap.add_argument('--peer-delay', type=int, default=0, help='pc: the opponent queues this many seconds after the client')
-    ap.add_argument('--stun-arg', action='append', default=[], help='--next-mm: an option for stun_fake.py')
+    ap.add_argument('--stun-arg', action='append', default=[], help='an option for stun_fake.py')
     ap.add_argument('--tools', default=str(DEFAULT_TOOLS))
     ap.add_argument('--timeout', type=int, default=900, help='seconds to wait for a result')
     ap.add_argument('--rollback', type=int, metavar='LAG',
@@ -635,6 +674,13 @@ def main():
     ap.add_argument('--second-is-host', action='store_true', help='the Wii is the decider (port 1)')
     ap.add_argument('--pc-exe', default=str(Path(os.environ.get('TEMP', '/tmp')) / 'slippi_online_pc/so_pc_selftest.exe'))
     args = ap.parse_args()
+    if args.port_offset is None:
+        args.port_offset = PC_PORT_OFFSET if args.mode == 'pc' else 0
+    if args.port_offset:
+        LOG_PORT, MM_PORT, WS_PORT, TLS_PORT = (p + args.port_offset for p in (LOG_PORT, MM_PORT, WS_PORT, TLS_PORT))
+        STUN_PORTS = tuple(p + args.port_offset for p in STUN_PORTS)
+    if args.log_port:
+        LOG_PORT = args.log_port
     if args.boot and not args.wii_ip:
         sys.exit('--boot needs --wii-ip (or set SLIPPWII_WII_IP)')
     if args.mode == 'setup':

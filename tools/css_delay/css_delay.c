@@ -9,6 +9,10 @@
  * the next game. Rumble off silences the controller in online play
  * (`motor` in glue.s, installed here at PADControlMotor).
  *
+ * In Ranked, one more line in Slippi's search panel while the search waits
+ * for the last set's replays to upload (EXI command 0xE6 [0] -> [waiting],
+ * asked every UPLOAD_POLL frames): the search then starts by itself.
+ *
  * Built position independent (tools/pic_code.py checks): no globals, no
  * constant data; floats, colours and strings come from struct Ui. Addresses
  * are Melee NTSC 1.02 and Slippi's online code (slippi-ssbm-asm):
@@ -67,6 +71,14 @@ typedef struct {
 	u8 pad2;
 	char ping_label[12];	/* 0x94 */
 	float ping_x;		/* 0xA0 its column, from x */
+	float wait_x;		/* 0xA4 the upload line */
+	float wait_y;		/* 0xA8 */
+	u8 wait_sub;		/* 0xAC */
+	u8 wait_shown;		/* 0xAD */
+	u8 wait_poll;		/* 0xAE frames to the next 0xE6 */
+	char none[1];		/* 0xAF "" */
+	char wait_text[32];	/* 0xB0 */
+	float y_ranked;		/* 0xD0 */
 } Ui;
 
 #define A_BUTTON 0x100
@@ -74,6 +86,9 @@ typedef struct {
 #define CMD_SET_RUMBLE 0xDB
 #define CMD_PING_DISPLAY 0xEF
 #define PING_ANSWER_SIZE 8
+#define CMD_UPLOAD_WAIT 0xE6
+#define UPLOAD_POLL 15	/* frames */
+#define ONLINE_MODE_RANKED 0
 #define PAD_CONTROL_MOTOR 0x8034DEBCu	/* its first instruction: mflr r0 */
 #define MFLR_R0 0x7C0802A6u
 
@@ -104,6 +119,22 @@ static int online_css(void)
 	return rd8(0x80479D30) == 8 && rd8(0x80479D33) == 0;
 }
 
+#ifndef CSS_DELAY_FAKE
+/* EXI command [cmd, arg] -> its answer's first byte (`none` when the device leaves it), the answer
+ * `size` bytes */
+static int exi_ask(u32 cmd, u32 arg, int size, u32 none)
+{
+	u8 raw[64];
+	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
+	buf[0] = (u8)cmd;
+	buf[1] = (u8)arg;
+	FN_EXITransferBuffer(buf, 2, 1);
+	buf[0] = (u8)none;
+	FN_EXITransferBuffer(buf, size, 0);
+	return buf[0];
+}
+#endif
+
 /* 0xDC [step]: the delay after the step (0: as it is) */
 static int step_delay(Ui *u, int step)
 {
@@ -112,15 +143,9 @@ static int step_delay(Ui *u, int step)
 	int d = u->delay + step;
 	return d < 1 ? 1 : d > 9 ? 9 : d;
 #else
-	u8 raw[64];
-	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
-	buf[0] = CMD_SET_DELAY;
-	buf[1] = (u8)step;
-	FN_EXITransferBuffer(buf, 2, 1);
-	buf[0] = 0;
-	FN_EXITransferBuffer(buf, 1, 0);
+	int d = exi_ask(CMD_SET_DELAY, (u32)step, 1, 0);
 	(void)u;
-	return buf[0] >= 1 && buf[0] <= 9 ? buf[0] : 0;
+	return d >= 1 && d <= 9 ? d : 0;
 #endif
 }
 
@@ -130,15 +155,8 @@ static int set_rumble(Ui *u, int on)
 #ifdef CSS_DELAY_FAKE
 	return on == 0xFF ? u->rumble : on;
 #else
-	u8 raw[64];
-	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
-	buf[0] = CMD_SET_RUMBLE;
-	buf[1] = (u8)on;
-	FN_EXITransferBuffer(buf, 2, 1);
-	buf[0] = 1;
-	FN_EXITransferBuffer(buf, 1, 0);
 	(void)u;
-	return buf[0] == 0 ? 0 : 1;
+	return exi_ask(CMD_SET_RUMBLE, (u32)on, 1, 1) != 0;
 #endif
 }
 
@@ -148,16 +166,35 @@ static int set_ping(Ui *u, int on)
 #ifdef CSS_DELAY_FAKE
 	return on == 0xFF ? u->ping : on;
 #else
-	u8 raw[64];
-	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
-	buf[0] = CMD_PING_DISPLAY;
-	buf[1] = (u8)on;
-	FN_EXITransferBuffer(buf, 2, 1);
-	buf[0] = 1;
-	FN_EXITransferBuffer(buf, PING_ANSWER_SIZE, 0);
 	(void)u;
-	return buf[0] == 0 ? 0 : 1;
+	return exi_ask(CMD_PING_DISPLAY, (u32)on, PING_ANSWER_SIZE, 1) != 0;
 #endif
+}
+
+/* 0xE6 [0]: a Ranked search waits for the last set's uploads */
+static int upload_wait(void)
+{
+#ifdef CSS_DELAY_FAKE
+	return 0;
+#else
+	return exi_ask(CMD_UPLOAD_WAIT, 0, 1, 0) == 1;
+#endif
+}
+
+/* The upload line, in Ranked only (no EXI otherwise), asked every UPLOAD_POLL frames */
+static void watch_upload_wait(Ui *u)
+{
+	int on;
+	if (u->wait_poll) {
+		u->wait_poll--;
+		return;
+	}
+	u->wait_poll = UPLOAD_POLL;
+	on = rd8(0x804D6640) == ONLINE_MODE_RANKED && upload_wait();
+	if (on != u->wait_shown) {
+		u->wait_shown = (u8)on;
+		Text_UpdateSubtextContents(u->text, u->wait_sub, on ? u->wait_text : u->none);
+	}
 }
 
 static void show_delay(Ui *u, int d)
@@ -194,10 +231,14 @@ static void install_motor(u32 motor)
 
 /* The rows' y: the delay label, then (+ rumble_gap) the switches' labels, Rumble
  * and Show Ping side by side: a third row would be out of the hand's reach (it
- * stops at world y -22) and in a CRT's overscan. */
+ * stops at world y -22) and in a CRT's overscan. In Ranked, Slippi's rank badge
+ * (its icon, rank, rating and change) is where the other modes have them: there
+ * they go lower, into the panel's empty band (the switches' centre at world y
+ * -21.6, still in the hand's reach). */
 static float rows_y(Ui *u)
 {
-	return rd8(0x804D6640) == 2 ? u->y_direct : u->y_other;
+	u32 mode = rd8(0x804D6640);
+	return mode == 2 ? u->y_direct : mode == ONLINE_MODE_RANKED ? u->y_ranked : u->y_other;
 }
 
 static float switches_y(Ui *u)
@@ -229,6 +270,8 @@ void css_delay_load(Ui *u, void *think, void *motor)
 	u->look = 0;
 	u->rumble_look = 0;
 	u->ping_look = 0;
+	u->wait_shown = 0;
+	u->wait_poll = 0;
 	if (!online_css())
 		return;
 	install_motor((u32)motor);
@@ -264,6 +307,10 @@ void css_delay_load(Ui *u, void *think, void *motor)
 	show_rumble(u, set_rumble(u, 0xFF));
 	u->ping_sub = (u8)make_switch(u, u->x + u->ping_x, u->ping_label);
 	show_ping(u, set_ping(u, 0xFF));
+
+	u->wait_sub = (u8)Text_InitializeSubtext(t, u->wait_x, u->wait_y, u->none);
+	Text_UpdateSubtextSize(t, u->wait_sub, u->label_size, u->label_size);
+	Text_ChangeTextColor(t, u->wait_sub, &u->gray);
 
 	gobj = GObj_Create(4, 5, 0x80);
 	if (gobj)
@@ -311,6 +358,7 @@ void css_delay_think(void *gobj, Ui *u)
 	(void)gobj;
 	if (!u->text)
 		return;
+	watch_upload_wait(u);
 	port = rd8(0x804D6CF0);
 	if (port > 3)
 		return;

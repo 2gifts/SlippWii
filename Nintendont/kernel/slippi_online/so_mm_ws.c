@@ -1,22 +1,27 @@
 /* slippi_online/so_mm_ws.c
- * Matchmaking against Slippi's WebSocket service (Slippi Dolphin after
- * 3.6.4): slippi-rust-extensions' matchmaking client (client.rs) with the
- * same messages, timeouts and retries.
+ * Matchmaking (see so_mm.h) against Slippi's WebSocket service (Slippi
+ * Dolphin after 3.6.4): slippi-rust-extensions' matchmaking client
+ * (client.rs) with the same messages, timeouts and retries.
  *
  * The connection is TCP and TLS, whose calls take time (a handshake is a
  * second of arithmetic on this processor), so a session runs on a worker
  * thread of its own, below every thread the game or the netcode waits on.
- * The network thread starts it, watches its state (so_mmws_poll) and keeps
+ * The network thread starts it, watches its state (so_mm_poll) and keeps
  * the router's mapping of the netplay socket open with STUN keepalives.
  * The connection is closed as soon as the match arrives: nothing of this
  * runs during a game.
  *
  * The join message holds the play key: it is built by the network thread,
  * kept only until the service has it, and never logged.
+ *
+ * Between searches the worker runs other jobs on the same stream, one at a
+ * time (so_worker_post: Ranked's reports, so_http.c). A search calls off the
+ * job that runs and waits for it, as for a search called off.
  */
 #define SO_FILE_ID "mmws"
 #include "so_mm.h"
 #include "so_alloc.h"
+#include "so_http.h"
 #include "so_platform.h"
 #include "so_socket.h"
 #include "so_tcp.h"
@@ -55,9 +60,13 @@ typedef struct {
 	u32 addr;
 	u16 port;
 	int secure, default_port;
+	u8 root[65];	/* tests: the session's own root (so_tls_open), when has_root */
+	u8 has_root;
 	char join[1536];	/* (the play key is in it) */
 	int join_len;
 	int pending;	/* a session waits for the worker to finish the one called off */
+	SoWorkerJob job;	/* the worker's order when not NULL: this job, not a session */
+	void *job_ctx;
 
 	/* what the worker found */
 	char ticket_id[96], token[640];
@@ -71,6 +80,8 @@ typedef struct {
 	SoStun stun;
 	u32 keepalive_ms;
 	u16 udp_port;
+	u8 ranked;	/* a Ranked search: its match read as Dolphin's, strictly (so_mm_parse_ranked_match) */
+	char local_uid[64];
 } Session;
 
 static Session *sp;
@@ -183,8 +194,8 @@ static void run_session(void)
 
 		if (S.cancel)
 			break;
-		res = so_tls_open(S.host, S.addr, S.port, S.secure, CONNECT_TIMEOUT_MS + (S.secure ? HANDSHAKE_TIMEOUT_MS : 0),
-			&S.cancel);
+		res = so_tls_open(S.host, S.addr, S.port, S.secure, S.has_root ? S.root : NULL,
+			CONNECT_TIMEOUT_MS + (S.secure ? HANDSHAKE_TIMEOUT_MS : 0), &S.cancel);
 		if (res == 0) {
 			say_connection();
 			res = so_ws_open(S.host, S.port, S.default_port, S.path, HANDSHAKE_TIMEOUT_MS);
@@ -285,9 +296,15 @@ static u32 Worker(void *unused)
 		so_event_wait(&S.wake, 0);
 		if (!S.running)
 			continue;
-		run_session();
-		so_log("mm: session over (stage %d); the worker's stack: %u of %u bytes", S.stage, (unsigned)stack_used(),
-			WORKER_STACK);
+		if (S.job) {
+			S.job(S.job_ctx, &S.cancel);
+			so_tls_close();	/* (the stream never outlives its job) */
+			S.job = NULL;
+		} else {
+			run_session();
+			so_log("mm: session over (stage %d); the worker's stack: %u of %u bytes", S.stage, (unsigned)stack_used(),
+				WORKER_STACK);
+		}
 		S.running = 0;
 	}
 	return 0;
@@ -304,13 +321,9 @@ static void launch(void)
 	so_event_signal(&S.wake);
 }
 
-int so_mmws_start(const SoConfig *config, const SoUser *user, const SoSearch *search, u32 server, u16 port,
-	const SoStun *stun)
+/* The session's memory and the worker thread, once: 0, or -1. */
+static int worker_up(void)
 {
-	char lan[32], lan_ip[16], join[sizeof(S.join)];
-	u32 local;
-	int len;
-
 	if (!sp) {
 		sp = (Session *)so_malloc(sizeof(Session));
 		if (!sp)
@@ -319,25 +332,64 @@ int so_mmws_start(const SoConfig *config, const SoUser *user, const SoSearch *se
 		if (so_event_init(&S.wake) < 0)
 			return -1;
 	}
-	so_mmws_stop();
+	if (!S.started) {
+		if (!S.stack)
+			S.stack = (u8 *)so_malloc(WORKER_STACK);
+		if (!S.stack)
+			return -1;
+		memset(S.stack, STACK_FILL, WORKER_STACK);
+		if (so_thread_start(Worker, NULL, S.stack + WORKER_STACK, WORKER_STACK, WORKER_PRIORITY) < 0)
+			return -1;
+		S.started = 1;
+	}
+	return 0;
+}
+
+int so_worker_post(SoWorkerJob job, void *ctx)
+{
+	if (worker_up() < 0 || S.running)
+		return -1;
+	S.job_ctx = ctx;
+	S.job = job;
+	S.cancel = 0;
+	S.running = 1;
+	so_event_signal(&S.wake);
+	return 0;
+}
+
+int so_worker_busy(void)
+{
+	return sp && S.running && S.job;
+}
+
+void so_worker_cancel(void)
+{
+	if (sp && S.running && S.job)
+		S.cancel = 1;
+}
+
+int so_mm_start(const SoConfig *config, const SoUser *user, const SoSearch *search, u32 server, u16 port,
+	const SoStun *stun)
+{
+	char lan[32], lan_ip[16], join[sizeof(S.join)];
+	u32 local;
+	int len;
+
+	if (worker_up() < 0) {
+		if (sp)
+			strlcpy(S.error, "Failed to create mm client", sizeof(S.error));
+		return -1;
+	}
+	so_mm_stop();
+	so_worker_cancel();	/* (a search comes before a job: it is waited out below) */
 	memset(&S.result, 0, sizeof(S.result));
 	S.error[0] = '\0';
 	S.latest_version[0] = '\0';
 	S.stun = *stun;
 	S.udp_port = port;
+	S.ranked = search->mode == SO_MODE_RANKED;
+	strlcpy(S.local_uid, user->uid, sizeof(S.local_uid));
 	S.keepalive_ms = so_time_ms();
-
-	if (!S.started) {
-		S.stack = (u8 *)so_malloc(WORKER_STACK);
-		if (!S.stack)
-			return -1;
-		memset(S.stack, STACK_FILL, WORKER_STACK);
-		if (so_thread_start(Worker, NULL, S.stack + WORKER_STACK, WORKER_STACK, WORKER_PRIORITY) < 0) {
-			strlcpy(S.error, "Failed to create mm client", sizeof(S.error));
-			return -1;
-		}
-		S.started = 1;
-	}
 
 	local = config->lan_ip ? config->lan_ip : so_local_ip();
 	so_format_ipv4(local, lan_ip, sizeof(lan_ip));
@@ -373,7 +425,8 @@ int so_mmws_start(const SoConfig *config, const SoUser *user, const SoSearch *se
 	S.join_len = len;
 	memset(join, 0, sizeof(join));
 	/* Tests: a root of their own, never against Slippi's hosts. */
-	so_tls_set_test_root(config->test_tls_root_set && !so_config_is_real_mm(config) ? config->test_tls_root : NULL);
+	S.has_root = config->test_tls_root_set && !so_config_is_real_mm(config);
+	memcpy(S.root, config->test_tls_root, sizeof(S.root));
 	so_tls_add_entropy(search, sizeof(*search));
 
 	so_log("mm: connecting to %s (mode %d, LAN address %s, NAT %s%s)", S.host, search->mode, local ? lan : "unknown",
@@ -383,7 +436,7 @@ int so_mmws_start(const SoConfig *config, const SoUser *user, const SoSearch *se
 	return 0;
 }
 
-void so_mmws_poll(void)
+void so_mm_poll(void)
 {
 	u8 junk[64];
 	u32 addr;
@@ -410,11 +463,12 @@ void so_mmws_poll(void)
 		S.state = SO_MM_SEARCHING;
 		break;
 	case W_MATCHED:
-		if (S.running)
+		if (S.running && !S.job)
 			break;	/* (the worker is closing the connection) */
 		{
 			char error[128];
-			if (so_mm_parse_match_ws(S.match, (u32)S.match_len, &S.result, error, sizeof(error)) < 0) {
+			if ((S.ranked ? so_mm_parse_ranked_match(S.match, (u32)S.match_len, S.local_uid, &S.result, error,
+					sizeof(error)) : so_mm_parse_match_ws(S.match, (u32)S.match_len, &S.result, error, sizeof(error))) < 0) {
 				strlcpy(S.error, error, sizeof(S.error));
 				so_log("mm: %s", error);
 				S.state = SO_MM_ERROR;
@@ -429,7 +483,7 @@ void so_mmws_poll(void)
 		}
 		break;
 	case W_FAILED:
-		if (!S.running)
+		if (!S.running || S.job)
 			S.state = SO_MM_ERROR;
 		break;
 	default:
@@ -437,31 +491,31 @@ void so_mmws_poll(void)
 	}
 }
 
-void so_mmws_stop(void)
+void so_mm_stop(void)
 {
 	if (!sp)
 		return;
-	if (S.running)
+	if (S.running && !S.job)	/* (a search's; a job is so_worker_cancel's) */
 		S.cancel = 1;
 	S.state = SO_MM_IDLE;
 }
 
-SoMmState so_mmws_state(void)
+SoMmState so_mm_state(void)
 {
 	return sp ? S.state : SO_MM_IDLE;
 }
 
-const char *so_mmws_error(void)
+const char *so_mm_error(void)
 {
 	return sp ? S.error : "Failed to create mm client";
 }
 
-const char *so_mmws_latest_version(void)
+const char *so_mm_latest_version(void)
 {
 	return sp ? S.latest_version : "";
 }
 
-const SoMatchResult *so_mmws_result(void)
+const SoMatchResult *so_mm_result(void)
 {
 	return sp ? &S.result : NULL;
 }

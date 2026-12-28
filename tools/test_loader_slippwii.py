@@ -143,7 +143,8 @@ def main():
         subprocess.run([*args.cc.split(), '-Wall', '-Werror', '-O1', '-I', str(host / 'include'), '-I', str(host),
                         '-I', str(LOADER / 'include'), '-I', str(LOADER / 'source'), str(host / 'loader_stubs.c'),
                         str(LOADER / 'source/slippwii.c'), str(LOADER / 'source/accounts.c'), str(LOADER / 'source/storage.c'), str(LOADER / 'source/vcdiff.c'),
-                        str(LOADER / 'source/hsd_links.c'), '-o', str(exe)], check=True)
+                        str(LOADER / 'source/hsd_links.c'), str(LOADER / 'source/disc_check.c'), str(LOADER / 'source/md5.c'), str(LOADER / 'source/sha1.c'),
+                        '-o', str(exe)], check=True)
         ciso = tmp / 'melee.ciso'
         make_ciso(iso, ciso)
 
@@ -158,7 +159,9 @@ def main():
             return root
 
         def run(game_path, sd, usb=None, game_dev='sd', answers='', cmd=0, drive=None):
-            env = dict(os.environ, SW_SD=str(sd), SW_GAME_DEV=game_dev, SW_ANSWERS=answers)
+            # (SW_TEST: the loader's check of the disc image runs unattended, as on the farm's Wiis: its own cases are
+            # tools/test_disc_check.py's)
+            env = dict(os.environ, SW_SD=str(sd), SW_GAME_DEV=game_dev, SW_ANSWERS=answers, SW_TEST='1')
             if usb:
                 env['SW_USB'] = str(usb)
             if drive:

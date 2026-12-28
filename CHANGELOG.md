@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.0
+
+- **Ranked.** *Online Play* now has Ranked. It plays sets as Slippi Dolphin does, stage strikes
+  included, with your own Slippi account, and your results and rank count on Slippi. Slippi decides
+  who can play: a Slippi subscription, or a Ranked Day.
+- **A one-time check of your Melee image.** The first time you start Melee, SlippWii reads the whole
+  image once, as Slippi Launcher does (a few minutes, with a progress bar). Ranked needs it. **B**
+  skips it until next time; the other modes work without it.
+- **Bad connections end a Ranked match**, by the same rule as Slippi Dolphin, so a poor connection
+  doesn't decide it.
+- **Fixed a fault that could, rarely, crash or desync a game** during a rollback.
+- **SlippWii says what it is.** Slippi's servers can now see that you play on SlippWii, and its
+  version.
+
 ## 1.8.6
 
 - **Auto Boot.** SlippWii can start your last game straight away, without the menu. Hold **B** as it

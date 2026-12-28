@@ -1,12 +1,8 @@
 /* slippi_online/so_mm.h
- * Matchmaking client: Slippi Dolphin's SlippiMatchmaking (Ishiiruka v3.6.4)
- * as a non-blocking state machine.
- *
- * Protocol: ENet to the matchmaking server (mm.slippi.gg:43113), one JSON
- * text per reliable packet on channel 0. We send create-ticket; the server
- * answers create-ticket-resp, then get-ticket-resp once it has paired us.
- * The ENet host binds the port that P2P netplay will use afterwards, so the
- * server sees (and hole-punches) the right external port.
+ * Matchmaking client: Slippi's WebSocket service, as Slippi Dolphin after
+ * 3.6.4 queues (so_mm_ws.c; config->mm_url names it), as a non-blocking
+ * state machine. Slippi 3.6.4's ENet service (mm.slippi.gg:43113) is
+ * retired: a config that names no service fails the search (so_client.c).
  *
  * Driven from the network thread: so_mm_poll() never blocks. Not
  * thread-safe; the client serialises access.
@@ -32,6 +28,25 @@ enum {
 #define SO_CHAT_MESSAGES 16
 #define SO_CHAT_TEXT_MAX 32
 #define SO_MAX_STAGES 32
+/* A match ID and its NUL: the same bound as so_np_ranked.h's and so_ranked.h's
+ * (tests/test_next.c checks). A Ranked assignment with a longer ID is refused,
+ * never cut. */
+#define SO_MATCH_ID_MAX 96
+
+/* What Dolphin reads of a player's rank (SlippiMatchmaking::handleMatchmaking,
+ * players[].rank into SlippiUser::UserInfo's floats and ints). All zero when the record is not an object (absent, null):
+ * unranked and unplaced, as in Dolphin (under 5 updates is unranked). The
+ * tier is the reader's to work out (slippi-rust-extensions
+ * user/src/rank_fetcher/rank.rs). Read in every mode. */
+typedef struct {	/* (five 32-bit fields, read in this order: so_mm_msg.c) */
+	u32 rating;	/* f32 bits: the ordinal */
+	u32 mmr;	/* f32 bits */
+	/* Dolphin's ints, as read (so_json_get_long): the replay narrows them as
+	 * EXI.cpp does (u32 count, u16 placements), the tier reads them whole */
+	s32 update_count;
+	s32 global_placement;	/* 0: none */
+	s32 regional_placement;
+} SoRank;
 
 typedef struct {
 	u8 mode;
@@ -50,12 +65,13 @@ typedef struct {
 	u8 is_bot;
 	u8 has_chat_messages;	/* 0: use the defaults */
 	char chat_messages[SO_CHAT_MESSAGES][SO_CHAT_TEXT_MAX];
+	SoRank rank;
 	u32 addr;	/* remote players: where to connect (LAN or external) */
 	u16 udp_port;
 } SoMmPlayer;
 
 typedef struct {
-	char match_id[96];
+	char match_id[SO_MATCH_ID_MAX];
 	u8 player_count;
 	SoMmPlayer players[SO_MAX_PLAYERS];	/* in the server's order (by port) */
 	u8 local_player_index;	/* port - 1 */
@@ -67,23 +83,18 @@ typedef struct {
 
 typedef enum {
 	SO_MM_IDLE,
-	SO_MM_CONNECTING,	/* ENet connect to the server */
-	SO_MM_JOINING,	/* create-ticket sent */
+	SO_MM_CONNECTING,	/* connecting to the service */
+	SO_MM_JOINING,	/* join sent */
 	SO_MM_SEARCHING,	/* in the queue */
-	SO_MM_LEAVING,	/* matched; disconnecting from the server */
 	SO_MM_MATCHED,	/* result ready; the socket is free for netplay */
 	SO_MM_ERROR,
 } SoMmState;
 
-/* Starts a search. `server` is the resolved matchmaking address; `port`
- * the local UDP port (netplay reuses it). Returns 0, or < 0 (with an error
- * message) when the ENet host cannot be created. */
-int so_mm_start(const SoConfig *config, const SoUser *user, const SoSearch *search, u32 server, u16 port);
-/* The same against the WebSocket service of Slippi Dolphin after 3.6.4
- * (so_mm_ws.c; config->mm_url names it): `server` is its resolved address,
- * `stun` what so_stun_discover learned of the session socket, which must be
- * open on `port`. The functions below then speak for that search. */
-int so_mm_start_ws(const SoConfig *config, const SoUser *user, const SoSearch *search, u32 server, u16 port,
+/* Starts a search at the service config->mm_url names: `server` is its
+ * resolved address, `port` the session socket's (netplay reuses it), which
+ * must be open, and `stun` what so_stun_discover learned of it. Returns 0,
+ * or < 0 with an error message. */
+int so_mm_start(const SoConfig *config, const SoUser *user, const SoSearch *search, u32 server, u16 port,
 	const SoStun *stun);
 void so_mm_poll(void);
 /* Leaves the queue and frees the socket. */
@@ -98,27 +109,8 @@ const char *so_mm_error(void);
 const char *so_mm_latest_version(void);
 /* NULL before the first search. */
 const SoMatchResult *so_mm_result(void);
-u16 so_mm_port(void);
 
-/* ---- messages (so_mm_msg.c; no networking, unit-tested) ------------------ */
-
-/* Writes the create-ticket JSON. `lan_address` is "a.b.c.d:port". Returns
- * the length, or -1 when it does not fit. */
-int so_mm_build_ticket(char *out, int size, const SoConfig *config, const SoUser *user,
-	const SoSearch *search, const char *lan_address);
-
-/* Checks a create-ticket-resp. Returns 0 when the ticket was accepted, or
- * < 0 with `error` set to the text for the player. */
-int so_mm_parse_ticket_reply(const char *text, u32 len, char *error, int error_size, char *latest_version,
-	int latest_version_size);
-
-/* Parses a get-ticket-resp into `result`. Returns 0, or < 0 with `error`
- * set (the server's text when it sent one; `latest_version` then receives
- * its latestVersion, if any). */
-int so_mm_parse_match(const char *text, u32 len, SoMatchResult *result, char *error, int error_size,
-	char *latest_version, int latest_version_size);
-
-/* ---- the WebSocket service's messages (so_mm_msg.c) ----------------------- */
+/* ---- the service's messages (so_mm_msg.c; no networking, unit-tested) ---- */
 
 /* "wss://host[:port]/path" or "ws://..." into its parts (the port the
  * scheme's own when none is written). Returns 0, or < 0. */
@@ -139,16 +131,17 @@ void so_mm_parse_ws_error(const char *text, u32 len, char *error, int error_size
 	int latest_version_size);
 /* A `match` message into `result`: 0, or < 0 with `error` set. */
 int so_mm_parse_match_ws(const char *text, u32 len, SoMatchResult *result, char *error, int error_size);
-
-/* ---- the WebSocket session (so_mm_ws.c; used by so_mm.c only) ------------- */
-
-int so_mmws_start(const SoConfig *config, const SoUser *user, const SoSearch *search, u32 server, u16 port,
-	const SoStun *stun);
-void so_mmws_poll(void);
-void so_mmws_stop(void);
-SoMmState so_mmws_state(void);
-const char *so_mmws_error(void);
-const char *so_mmws_latest_version(void);
-const SoMatchResult *so_mmws_result(void);
+/* The same for a Ranked search by `local_uid`, read as Slippi Dolphin reads
+ * it (a key written twice counts at its last) and refused (< 0, `error`
+ * set) only where Dolphin would not get the same match or we could not
+ * carry it safely: a string that does not fit or holds a \u0000 (refused,
+ * never cut); no "mode.ranked" in
+ * the ID (Dolphin's own test; a requirement, never a permission); anything
+ * but two players at ports 1 and 2 in that order with distinct UIDs, the
+ * one flagged local being `local_uid` (NULL: none); a port or stage beyond
+ * the width it is kept in. isHost, the stage list, items, addresses and
+ * rank records are taken as Dolphin takes them. */
+int so_mm_parse_ranked_match(const char *text, u32 len, const char *local_uid, SoMatchResult *result,
+	char *error, int error_size);
 
 #endif

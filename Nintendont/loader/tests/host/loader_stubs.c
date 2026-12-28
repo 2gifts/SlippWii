@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
 #endif
@@ -45,6 +46,25 @@ FRESULT f_open_char(FIL *fp, const char *path, BYTE mode)
 	fseek(fp->fp, 0, SEEK_END);
 	fp->size = (u64)ftell(fp->fp);
 	fseek(fp->fp, 0, SEEK_SET);
+	fp->obj.sclust = getenv("SW_SCLUST") ? (DWORD)strtoul(getenv("SW_SCLUST"), NULL, 0) : 7;
+	return FR_OK;
+}
+
+FRESULT f_stat_char(const char *path, FILINFO *info)
+{
+	char p[1024];
+	struct stat st;
+	time_t t;
+	struct tm *tm;
+	real_path(p, sizeof(p), path);
+	memset(info, 0, sizeof(*info));
+	if (stat(p, &st) != 0)
+		return FR_NO_FILE;
+	t = st.st_mtime;
+	tm = gmtime(&t);
+	info->fsize = (DWORD)st.st_size;
+	info->fdate = (uint16_t)(((tm->tm_year - 80) << 9) | ((tm->tm_mon + 1) << 5) | tm->tm_mday);
+	info->ftime = (uint16_t)((tm->tm_hour << 11) | (tm->tm_min << 5) | (tm->tm_sec / 2));
 	return FR_OK;
 }
 
@@ -88,6 +108,7 @@ FRESULT f_opendir_char(DIR *dp, const char *path)
 	char p[1024];
 	real_path(p, sizeof(p), path);
 	dp->dir = opendir(p);
+	snprintf(dp->path, sizeof(dp->path), "%s", p);
 	return dp->dir ? FR_OK : FR_NO_FILE;
 }
 
@@ -104,7 +125,12 @@ FRESULT f_readdir(DIR *dp, FILINFO *info)
 		return FR_OK;
 	for (i = 0; i + 1 < 256 && e->d_name[i]; i++)
 		info->fname[i] = (unsigned char)e->d_name[i];
-	info->fattrib = e->d_type == DT_DIR ? AM_DIR : 0;
+	{
+		char full[1300];
+		struct stat st;
+		snprintf(full, sizeof(full), "%s/%s", dp->path, e->d_name);
+		info->fattrib = stat(full, &st) == 0 && S_ISDIR(st.st_mode) ? AM_DIR : 0;
+	}
 	return FR_OK;
 }
 
@@ -210,8 +236,8 @@ void ClearScreen(void) {}
 void VIDEO_WaitVSync(void) {}
 void FPAD_Update(void) {}
 
-/* The next scripted answer: 'A' or 'B'; none left is a test error. */
-static int frames;
+/* The next scripted answer: 'A' or 'B'; none left is a test error, and so is one no screen takes. */
+static int frames, untaken;
 static int pressed(char want)
 {
 	if (++frames < 40)
@@ -222,8 +248,14 @@ static int pressed(char want)
 		printf("ERROR: a question with no answer left\n");
 		exit(4);
 	}
-	if (*answers != want)
+	if (*answers != want) {
+		if (++untaken > 100000) {
+			printf("ERROR: the answer %c is never taken\n", *answers);
+			exit(4);
+		}
 		return 0;
+	}
+	untaken = 0;
 	printf("PRESS %c\n", want);
 	answers++;
 	frames = 0;
@@ -243,6 +275,15 @@ void ExitToLoader(int ret)
 }
 void FlushDevices(void) {}
 
+void SlippWii_PublishDiscHandoff(const u8 *block)
+{
+	int i;
+	printf("HANDOFF ");
+	for (i = 0; i < 64; i++)
+		printf("%02x", block[i]);
+	printf("\n");
+}
+
 #ifndef SW_REAL_LUCKYSTATS	/* (tests/host/luckystats_main.c builds the real one) */
 /* luckystats.c: says when an account change would send what is waiting, with whose key. */
 #include "accounts.h"
@@ -260,7 +301,11 @@ int main(int argc, char **argv)
 	strncpy(cfg.GamePath, argc > 1 ? argv[1] : "", sizeof(cfg.GamePath) - 1);
 	memcpy(&cfg.GameID, "GALE", 4);
 	cfg.Config = NIN_CFG_NETWORK;
+	cfg.UseUSB = getenv("SW_GAME_DEV") && strcmp(getenv("SW_GAME_DEV"), "usb") == 0;
+	present.csize = 64;	/* (the volume, for the disc check's cache: $SW_VOL_CLUSTERS) */
+	present.n_fatent = getenv("SW_VOL_CLUSTERS") ? (DWORD)strtoul(getenv("SW_VOL_CLUSTERS"), NULL, 0) : 1000000;
 	answers = getenv("SW_ANSWERS");
+	SlippWiiHashDiscTest = getenv("SW_TEST") != NULL;	/* (the disc check unattended, slippwii.h) */
 	if (getenv("SW_SD"))
 		devices[DEV_SD] = &present;
 	if (getenv("SW_USB"))
@@ -270,3 +315,22 @@ int main(int argc, char **argv)
 	return 0;
 }
 #endif
+
+#ifndef SW_REAL_LUCKYSTATS	/* (tests/host/luckystats_main.c has its own) */
+/* libogc's clock (include/ogc/lwp_watchdog.h): milliseconds, each read 100 ms on, so the disc
+ * check's screen (slippwii.c) is redrawn, and the pad read, every few pieces it reads. */
+#include <ogc/lwp_watchdog.h>
+s64 gettime(void)
+{
+	static s64 now;
+	return now += 100;
+}
+#endif
+
+/* Ranked's old replay files deleted (ranked_legacy.c: FatFS's own calls, tested on FatFS by the kernel's host
+ * tests, tests/test_legacy_ppc.c): nothing on a card here */
+int ranked_legacy_clean(const char *drive)
+{
+	(void)drive;
+	return 0;
+}

@@ -38,8 +38,12 @@ def log(text):
     print(f'{time.strftime("%H:%M:%S")} tls: {text}', flush=True)
 
 
-def make_chain(folder, host, kind='rsa'):
-    """Writes root.pem, chain.pem, leaf.key and root.hex into `folder`; returns the root key's point in hex."""
+def make_chain(folder, host, kind='rsa', names=(), root_folder=None, quiet=False):
+    """Writes root.pem, chain.pem, leaf.key and root.hex into `folder`; returns the root key's point in hex.
+    names: more names the certificate is for, after `host` (tools/sweep/ranked_fake.py serves three);
+    root_folder: where the root's key is kept, when not `folder` (so a second service is trusted by
+    the same test_tls_root as a run's matchmaking: never the folder of a service already running,
+    whose leaf this would replace); quiet: no log line (it names the folder)."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec, rsa
@@ -70,7 +74,8 @@ def make_chain(folder, host, kind='rsa'):
             b = b.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         return b.sign(issuer_key, digest)
 
-    root_key_path = folder / 'root.key'
+    root_key_path = Path(root_folder or folder) / 'root.key'
+    root_key_path.parent.mkdir(parents=True, exist_ok=True)
     if root_key_path.exists():
         root_key = serialization.load_pem_private_key(root_key_path.read_bytes(), None)
     else:
@@ -89,13 +94,13 @@ def make_chain(folder, host, kind='rsa'):
         mid_key = rsa.generate_private_key(65537, 2048)
         mid = cert('SlippWii Test WR3', mid_key, 'SlippWii Test R1', top_key, True)
         leaf_key = rsa.generate_private_key(65537, 2048)
-        leaf = cert(host, leaf_key, 'SlippWii Test WR3', mid_key, False, names=[host])
+        leaf = cert(host, leaf_key, 'SlippWii Test WR3', mid_key, False, names=[host, *names])
         chain = [leaf, mid, top]
     elif kind == 'ec':
         mid_key = ec.generate_private_key(ec.SECP384R1())
         mid = cert('SlippWii Test E1', mid_key, 'SlippWii Test Root', root_key, True)
         leaf_key = ec.generate_private_key(ec.SECP256R1())
-        leaf = cert(host, leaf_key, 'SlippWii Test E1', mid_key, False, digest=hashes.SHA384(), names=[host])
+        leaf = cert(host, leaf_key, 'SlippWii Test E1', mid_key, False, digest=hashes.SHA384(), names=[host, *names])
         chain = [leaf, mid]
     else:
         sys.exit(f'--chain {kind}: rsa or ec')
@@ -104,8 +109,21 @@ def make_chain(folder, host, kind='rsa'):
     point = root_key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint).hex()
     (folder / 'root.hex').write_text(point + '\n')
     sizes = ', '.join(str(len(c.public_bytes(der))) for c in chain)
-    log(f'certificates for {host} ({kind} chain of {len(chain)}: {sizes} bytes) under the test root in {folder}')
+    if not quiet:
+        log(f'certificates for {host} ({kind} chain of {len(chain)}: {sizes} bytes) under the test root in {folder}')
     return point
+
+
+def server_context(folder, ciphers=None, tls13=False):
+    """The server side's TLS: the chain make_chain wrote in `folder`, TLS 1.2 (and 1.3 if tls13)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if not tls13:
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    if ciphers:
+        ctx.set_ciphers(ciphers)
+    ctx.load_cert_chain(str(Path(folder) / 'chain.pem'), str(Path(folder) / 'leaf.key'))
+    return ctx
 
 
 def relay(tls, backend, who):
@@ -159,13 +177,7 @@ def handle(raw, addr, ctx, backend_addr, listen_port):
 
 
 def serve(folder, listen, backend_addr, ciphers=None, tls13=False, stop=None):
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    if not tls13:
-        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
-    if ciphers:
-        ctx.set_ciphers(ciphers)
-    ctx.load_cert_chain(str(Path(folder) / 'chain.pem'), str(Path(folder) / 'leaf.key'))
+    ctx = server_context(folder, ciphers, tls13)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(('0.0.0.0', listen))

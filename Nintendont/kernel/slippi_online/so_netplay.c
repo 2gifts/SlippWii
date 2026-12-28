@@ -14,7 +14,6 @@
 
 #define CONNECT_TIMEOUT_MS 8000
 #define MAX_CONNECTIONS 16
-#define PREP_QUEUE 8
 #define CHAT_DISABLED 0x10	/* SlippiPremadeText::CHAT_MSG_CHAT_DISABLED */
 /* More than one opponent: an ack waits for the next pad to its opponent and goes in that datagram
  * (ENet puts what is queued for a peer in one). IOS takes 2 to 3.5 ms for each datagram, one at a
@@ -29,8 +28,8 @@ enum {
 	MSG_SELECTIONS = 0x82,
 	MSG_CONNECTION_SELECTED = 0x83,
 	MSG_CHAT = 0x84,
-	MSG_GAME_PREP_STEP = 0x85,
-	MSG_SYNCED_STATE = 0x86,
+	MSG_GAME_PREP_STEP = SO_NP_MSG_GAME_PREP_STEP,
+	MSG_SYNCED_STATE = SO_NP_MSG_SYNCED_STATE,
 	/* from Slippi 3.6.5 */
 	MSG_PAD_SUGGESTION = 0x87,
 	MSG_PLAYER_DROP = 0x88,
@@ -113,9 +112,14 @@ typedef struct {
 	int chat_message;
 	u8 chat_player;
 	int connection_selected;
-	SoGamePrepStep prep[PREP_QUEUE];
-	u32 prep_head, prep_count;
-	SoSyncedState synced[SO_REMOTE_MAX];
+	/* Ranked (so_np_ranked.h): the opponent's game prep steps; each opponent's synced state, and
+	 * ours once sent (recovering); the match's ID, which an opponent's must be */
+	SoPrepQueue prep;
+	SoSyncedSlot synced[SO_REMOTE_MAX];
+	SoSyncedState local_synced;
+	u8 recovering;
+	u8 match_id_len;
+	char match_id[SO_NP_MATCH_ID_MAX];
 
 	/* (3.7.0) input suggestions: each opponent's, for the inputs the game predicts with (so_suggest.c) */
 	u8 suggest_on;
@@ -833,46 +837,52 @@ static void on_suggestion(Reader *r)
 		so_suggest_on_suggestion(&np->suggest[remote], target, seq, r->p);
 }
 
-static void on_game_prep_step(Reader *r)
+/* The player whose live connection `peer` is (0xFF: none of ours). */
+static u8 peer_player(const ENetPeer *peer)
 {
-	SoGamePrepStep s;
-	s.step_idx = rd_u8(r);
-	s.char_selection = rd_u8(r);
-	s.char_color_selection = rd_u8(r);
-	s.stage_selections[0] = rd_u8(r);
-	s.stage_selections[1] = rd_u8(r);
-	if (!r->ok)
-		return;
-	if (np->prep_count == PREP_QUEUE) {
-		np->prep_head = (np->prep_head + 1) % PREP_QUEUE;
-		np->prep_count--;
-	}
-	np->prep[(np->prep_head + np->prep_count) % PREP_QUEUE] = s;
-	np->prep_count++;
+	const Connection *c = find_connection(peer);
+	int i;
+	if (!c || c->disconnected)
+		return 0xFF;
+	for (i = 0; i < np->remote_count; i++)
+		if (same_address(np->server[i], peer->address.host, peer->address.port))
+			return np->player_active[so_np_remote_player_idx(i)] ? so_np_remote_player_idx(i) : 0xFF;
+	return 0xFF;
 }
 
-static void on_synced_state(Reader *r)
+static void ranked_reject(const char *what, int why)
+{
+	if (np->stats.ranked_rejects++ < 8)
+		so_log("np: %s dropped (%d)", what, why);
+}
+
+/* 0x85, a singles message: no sender in it, the connection it came on is the opponent. */
+static void on_game_prep_step(const u8 *data, u32 len, ENetPeer *peer)
+{
+	SoGamePrepStep s;
+	int res = so_np_prep_decode(data, len, &s);
+	if (res >= 0 && (np->remote_count != 1 || peer_player(peer) != so_np_remote_player_idx(0)))
+		res = SO_NP_MSG_SENDER;
+	if (res >= 0)
+		res = so_np_prep_push(&np->prep, &s);
+	if (res < 0)
+		ranked_reject("a game prep step", res);
+}
+
+static void on_synced_state(const u8 *data, u32 len, ENetPeer *peer)
 {
 	SoSyncedState s;
-	u8 remote = remote_from_player(rd_u8(r));
-	u32 id_len = rd_u32(r), i;
-	memset(&s, 0, sizeof(s));
-	if (!r->ok || remote >= np->remote_count || id_len > r->left)
-		return;
-	for (i = 0; i < id_len; i++) {
-		char c = (char)rd_u8(r);
-		if (i < sizeof(s.match_id) - 1)
-			s.match_id[i] = c;
-	}
-	s.game_index = rd_u32(r);
-	s.tiebreak_index = rd_u32(r);
-	s.seconds_remaining = rd_u32(r);
-	for (i = 0; i < 4; i++) {
-		s.stocks_remaining[i] = rd_u8(r);
-		s.current_health[i] = rd_u16(r);
-	}
-	if (r->ok)
-		np->synced[remote] = s;
+	u8 sender = 0xFF;
+	int remote = SO_NP_MSG_LENGTH, res = so_np_synced_decode(data, len, &sender, &s);
+	if (res >= 0)
+		res = remote = so_np_check_sender(sender, np->local_idx, np->remote_count, peer_player(peer));
+	if (res >= 0)
+		res = so_np_synced_accept(&np->synced[remote], &s, np->match_id, np->match_id_len);
+	if (res < 0)
+		ranked_reject("a synced state", res);
+	else if (res == SO_NP_MSG_OK)
+		so_log("np: player %u's synced state: game %u, tiebreak %u", (unsigned)sender + 1, (unsigned)s.game_index,
+			(unsigned)s.tiebreak_index);
 }
 
 /* ---- a player lost in a game of several (Slippi 3.6.5: SlippiNetplay.cpp, ProcessPlayerDrops) ----
@@ -1002,10 +1012,10 @@ static void on_data(const u8 *data, u32 len, ENetPeer *peer, u64 now_us)
 		np->connection_selected = 1;
 		break;
 	case MSG_GAME_PREP_STEP:
-		on_game_prep_step(&r);
+		on_game_prep_step(data, len, peer);
 		break;
 	case MSG_SYNCED_STATE:
-		on_synced_state(&r);
+		on_synced_state(data, len, peer);
 		break;
 	case MSG_PAD_SUGGESTION:
 		/* (3.7.0) What the opponent's controller has read since its last frame's pad, for the frames
@@ -1183,6 +1193,10 @@ int so_np_start(const SoMatchResult *match, u16 port, const SoConfig *config)
 	fast_ack_off();
 	fa.acked = 0;
 	np->local_sel.player_idx = np->local_idx;
+	while (np->match_id_len < sizeof(np->match_id) - 1 && match->match_id[np->match_id_len]) {
+		np->match_id[np->match_id_len] = match->match_id[np->match_id_len];
+		np->match_id_len++;
+	}
 
 	/* The same port matchmaking used: that is the one the NATs opened. */
 	bind_address.host = ENET_HOST_ANY;
@@ -1379,7 +1393,13 @@ void so_np_start_game(void)
 		restart_sending();
 	for (i = 0; i < np->remote_count; i++)
 		reset_selections(&np->remote_sel[i]);
-	np->prep_head = np->prep_count = 0;
+	/* StartSlippiGame: the steps were for this game's setup, a recovery is under way (this game) or
+	 * over; the next setup's steps cannot have come yet, as the opponent cannot end a game we have
+	 * not started. */
+	so_np_prep_reset(&np->prep);
+	for (i = 0; i < SO_REMOTE_MAX; i++)
+		so_np_synced_consume(&np->synced[i]);
+	np->recovering = 0;
 	reset_selections(&np->local_sel);
 }
 
@@ -1641,56 +1661,39 @@ int so_np_connection_selected(void)
 
 void so_np_send_game_prep_step(const SoGamePrepStep *s)
 {
-	u8 p[6];
-	p[0] = MSG_GAME_PREP_STEP;
-	p[1] = s->step_idx;
-	p[2] = s->char_selection;
-	p[3] = s->char_color_selection;
-	p[4] = s->stage_selections[0];
-	p[5] = s->stage_selections[1];
-	send_all(p, sizeof(p));
+	u8 p[SO_NP_PREP_LEN];
+	send_all(p, so_np_prep_encode(s, p));
 }
 
 int so_np_game_prep_results(u8 step_idx, SoGamePrepStep *out)
 {
-	/* GetGamePrepResults: discard older steps until the wanted one. */
-	while (np->prep_count > 0) {
-		SoGamePrepStep *s = &np->prep[np->prep_head];
-		if (s->step_idx == step_idx) {
-			*out = *s;
-			return 0;
-		}
-		np->prep_head = (np->prep_head + 1) % PREP_QUEUE;
-		np->prep_count--;
-	}
-	return -1;
+	return so_np_prep_poll(&np->prep, step_idx, out);
 }
 
 void so_np_send_synced_state(const SoSyncedState *s)
 {
-	u8 *p = np->packet;
-	u32 id_len = strlen(s->match_id), n = 0, i;
-	p[n++] = MSG_SYNCED_STATE;
-	p[n++] = np->local_idx;
-	so_put_u32(p + n, id_len);
-	n += 4;
-	memcpy(p + n, s->match_id, id_len);
-	n += id_len;
-	so_put_u32(p + n, s->game_index);
-	so_put_u32(p + n + 4, s->tiebreak_index);
-	so_put_u32(p + n + 8, s->seconds_remaining);
-	n += 12;
-	for (i = 0; i < 4; i++) {
-		p[n++] = s->stocks_remaining[i];
-		so_put_u16(p + n, s->current_health[i]);
-		n += 2;
-	}
-	send_all(p, n);
+	u8 p[SO_NP_SYNCED_MAX];
+	u32 n = so_np_synced_encode(np->local_idx, s, p);
+	np->local_synced = *s;
+	np->local_synced.match_id[SO_NP_MATCH_ID_MAX - 1] = 0;	/* (an unterminated one then matches no opponent's) */
+	np->recovering = 1;
+	if (n)
+		send_all(p, n);
+	else
+		so_log("np: a synced state with an unterminated match ID; not sent");
 }
 
-const SoSyncedState *so_np_remote_synced_state(int remote)
+int so_np_remote_synced_state(int remote, SoSyncedState *out)
 {
-	return &np->synced[remote];
+	if (remote < 0 || remote >= np->remote_count || !np->synced[remote].valid)
+		return 0;
+	*out = np->synced[remote].s;
+	return 1;
+}
+
+void so_np_desync_recovery(SoDesyncRecovery *out)
+{
+	so_np_synced_merge(np->recovering ? &np->local_synced : NULL, np->synced, np->remote_count, out);
 }
 
 /* ForceDisconnectPlayer: one opponent of several taken for gone (no input from it for 7 s). Its

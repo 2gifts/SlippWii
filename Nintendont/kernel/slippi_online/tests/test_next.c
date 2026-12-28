@@ -5,11 +5,16 @@
  */
 #include "test.h"
 #include "so_config.h"
+#include "so_json.h"
 #include "so_mm.h"
+#include "so_np_ranked.h"
+#include "so_ranked.h"
 #include "so_pads.h"
 #include "so_stun.h"
 #include "so_util.h"
 #include "so_ws.h"
+#include <pthread.h>
+#include "../../../common/include/Metadata.h"	/* SLIPPWII_VERSION */
 
 static void test_url(void)
 {
@@ -93,6 +98,36 @@ static void test_join(void)
 	CHECK(strstr(out, "\"candidates\":[{\"ip\":\"203.0.113.5\",\"port\":41011,\"type\":\"srflx\"}],\"natType\":\"unknown\"}") != NULL);
 	CHECK_INT(so_mm_build_join(out, 80, &c, &u, &s, "", 41000, &stun), -1);
 
+	/* The client's name (off unless Slippi's team asks for one): a key of its own after the
+	 * version, or the version with build metadata */
+	c.client_name_mode = 1;
+	CHECK(so_mm_build_join(out, sizeof(out), &c, &u, &s, "", 41000, &stun) > 0);
+	CHECK(strstr(out, "\"appVersion\":\"3.4.0\",\"client\":\"SlippWii/" SLIPPWII_VERSION "\",\"port\":") != NULL);
+	c.client_name_mode = 2;
+	CHECK(so_mm_build_join(out, sizeof(out), &c, &u, &s, "", 41000, &stun) > 0);
+	CHECK(strstr(out, "\"appVersion\":\"3.4.0+slippwii." SLIPPWII_VERSION "\",\"port\":") != NULL);
+	CHECK(!strstr(out, "\"client\""));
+	c.client_name_mode = SO_CLIENT_NAME_MODE;
+
+	/* Ranked: Dolphin 3.7.0's join with mode 0 and no code, even with a Direct search's code left
+	 * in the search (stock Dolphin would send that one; the service needs none) */
+	s.mode = SO_MODE_RANKED;
+	s.connect_code[0] = 0x82;
+	s.connect_code[1] = 0x60;
+	s.connect_code_len = 2;
+	memset(&stun, 0, sizeof(stun));
+	stun.have[0] = stun.have[1] = 1;
+	stun.addr[0] = stun.addr[1] = 0x01020304;
+	stun.port[0] = stun.port[1] = 41000;
+	strcpy(c.app_version, "3.7.0");
+	CHECK(so_mm_build_join(out, sizeof(out), &c, &u, &s, "192.168.1.5:41000", 41000, &stun) > 0);
+	CHECK_STR(out,
+		"{\"type\":\"join\",\"user\":{\"uid\":\"u\",\"playKey\":\"k\",\"connectCode\":\"ME#1\",\"displayName\":\"Me\"},"
+		"\"search\":{\"mode\":0,\"connectCode\":[]},\"appVersion\":\"3.7.0\",\"port\":41000,"
+		"\"ipAddressLan\":\"192.168.1.5:41000\","
+		"\"candidates\":[{\"ip\":\"1.2.3.4\",\"port\":41000,\"type\":\"srflx\"},"
+		"{\"ip\":\"192.168.1.5\",\"port\":41000,\"type\":\"host\"}],\"natType\":\"cone\"}");
+
 	CHECK(so_mm_build_resume(out, sizeof(out), "t-1", "tok\"en") > 0);
 	CHECK_STR(out, "{\"type\":\"resume\",\"ticketId\":\"t-1\",\"token\":\"tok\\\"en\"}");
 }
@@ -137,7 +172,7 @@ static void test_service_messages(void)
 	CHECK_STR(latest, "");
 
 	/* The match is the old get-ticket-resp under its new type: the opponent's address is the
-	 * STUN-mapped one the service passes on (members Dolphin does not read, such as rank, are skipped). */
+	 * STUN-mapped one the service passes on. The rank record is read, members it lacks 0 (Dolphin's). */
 	CHECK_INT(so_mm_parse_match_ws(match, sizeof(match) - 1, &r, text, sizeof(text)), 0);
 	CHECK_STR(r.match_id, "mode.unranked-1");
 	CHECK_INT(r.player_count, 2);
@@ -146,8 +181,346 @@ static void test_service_messages(void)
 	CHECK_INT(r.players[1].addr, 0xC6336407);
 	CHECK_INT(r.players[1].udp_port, 41011);
 	CHECK_INT(r.stage_count, 2);
-	/* (and each service's parser takes only its own type) */
-	CHECK(so_mm_parse_match(match, sizeof(match) - 1, &r, text, sizeof(text), latest, sizeof(latest)) < 0);
+	CHECK_INT(r.players[0].rank.rating, 0x44BB9000);	/* 1500.5f */
+	CHECK_INT(r.players[0].rank.update_count, 3);
+	CHECK_INT(r.players[0].rank.mmr, 0x44BA4800);	/* 1490.25f */
+	CHECK_INT(r.players[0].rank.global_placement, 0);
+	CHECK_INT(r.players[1].rank.rating, 0);
+	/* (and only its own type: 3.6.4's get-ticket-resp is not a match) */
+	{
+		static const char old[] = "{\"type\":\"get-ticket-resp\",\"players\":[{\"port\":1,\"isLocalPlayer\":true,"
+			"\"ipAddress\":\"1.2.3.4:5\"},{\"port\":2,\"ipAddress\":\"1.2.3.4:6\"}]}";
+		CHECK(so_mm_parse_match_ws(old, sizeof(old) - 1, &r, text, sizeof(text)) < 0);
+	}
+}
+
+
+/* ---- Ranked: the assignment -------------------------------------------------- */
+
+/* A Ranked match as the fake server (tests/pc/pc_lobby_mm.c) sends it to port 1's player: keys
+ * sorted, port order, one rank record at Grandmaster's line. */
+static const char ranked_match[] =
+	"{\"isHost\":true,\"matchId\":\"mode.ranked-fake-1-1\",\"players\":["
+	"{\"connectCode\":\"AAAA#1\",\"displayName\":\"A\",\"ipAddress\":\"203.0.113.5:41001\","
+	"\"ipAddressLan\":\"192.168.1.2:41000\",\"isBot\":false,\"isLocalPlayer\":true,\"port\":1,"
+	"\"rank\":{\"globalPlacement\":0,\"mmr\":1200,\"rating\":1100,\"regionalPlacement\":0,\"updateCount\":5},"
+	"\"uid\":\"uid-a\"},"
+	"{\"connectCode\":\"BBBB#1\",\"displayName\":\"B\",\"ipAddress\":\"198.51.100.7:41011\","
+	"\"ipAddressLan\":\"10.0.0.9:41010\",\"isBot\":false,\"isLocalPlayer\":false,\"port\":2,"
+	"\"rank\":{\"globalPlacement\":12,\"mmr\":-3.25e1,\"rating\":2191.75,\"regionalPlacement\":3,\"updateCount\":250},"
+	"\"uid\":\"uid-b\"}],"
+	"\"stages\":[2,3,8,28,31,32],\"type\":\"match\"}";
+
+/* `base` with the first `count` copies of `from` replaced by `to`. */
+static const char *edit(const char *base, const char *from, const char *to, int count)
+{
+	static char out[4096];
+	const char *at;
+	strcpy(out, base);
+	while (count-- > 0 && (at = strstr(out, from)) != NULL) {
+		char rest[4096];
+		strcpy(rest, at + strlen(from));
+		sprintf(out + (at - out), "%s%s", to, rest);
+	}
+	return out;
+}
+
+static int ranked(const char *text, const char *uid, SoMatchResult *r)
+{
+	char error[64];
+	int res = so_mm_parse_ranked_match(text, (u32)strlen(text), uid, r, error, sizeof(error));
+	/* (a refusal of the Ranked checks has the one text of a malformed match; a server's error its own) */
+	if (res <= -10 && strcmp(error, "Invalid response when getting mm status") != 0)
+		res = 1;
+	return res;
+}
+
+/* The two players' seats swapped: `t` from port 2's player's side. */
+static const char *other_seat(const char *t)
+{
+	t = edit(t, "true,\"port\":1", "false,\"port\":1", 1);
+	return edit(t, "false,\"port\":2", "true,\"port\":2", 1);
+}
+
+static void test_json_f32(void)
+{
+	/* expected: Python's struct.pack('>f', float(text)), which is strtod then to float, as
+	 * nlohmann's value<float> in Dolphin. Those with up to 15 significant digits are exact by
+	 * construction (every step under 2^53, a power of ten up to 10^22); longer ones may differ by a
+	 * double's ulp before the float rounding, which changed none of 300,000 random 17-digit
+	 * ratings against Python (2026-12-12); these agree. */
+	static const struct { const char *text; u32 bits; } floats[] = {
+		{ "0", 0 }, { "1", 0x3F800000 }, { "1100", 0x44898000 }, { "2191.75", 0x4508FC00 },
+		{ "-12.5", 0xC1480000 }, { "0.1", 0x3DCCCCCD }, { "1e3", 0x447A0000 }, { "2.19175E+3", 0x4508FC00 },
+		{ "-3.25e1", 0xC2020000 }, { "16777217", 0x4B800000 }, { "0.000001", 0x358637BD }, { "765.43", 0x443F5B85 },
+		{ "1e-50", 0 }, { "1e50", 0x7F800000 }, { "1e999999999999", 0x7F800000 },
+		{ "1834.2345678901234", 0x44E54782 }, { "2191.7499999999995", 0x4508FC00 },
+		{ "1234567890123456789e-15", 0x449A522C }, { "12345678901234567.8e-14", 0x42F6E9E0 },
+		{ "123456789012345678901", 0x60D629D4 }, { "1.000000059604644776", 0x3F800000 },
+		/* not numbers: 0 */
+		{ "\"1.5\"", 0 }, { "true", 0 }, { "null", 0 }, { "[1]", 0 },
+	};
+	SoJson doc;
+	u32 i, bits;
+	for (i = 0; i < sizeof(floats) / sizeof(floats[0]); i++) {
+		CHECK(so_json_parse(&doc, floats[i].text, (u32)strlen(floats[i].text)) == 0);
+		bits = so_json_f32(&doc);
+		if (bits != floats[i].bits)
+			printf("  float %s: %08X, expected %08X\n", floats[i].text, bits, floats[i].bits);
+		CHECK_INT(bits, floats[i].bits);
+	}
+	/* (and the lenient readers are as before: first copy of a key, a \u0000 cuts the string) */
+	{
+		char out[16];
+		CHECK(so_json_parse(&doc, "{\"a\":1,\"a\":3}", 13) == 0 && so_json_get_long(&doc, "a", 0) == 1);
+		CHECK(so_json_parse(&doc, "\"ab\\u0000c\"", 11) == 0);
+		CHECK_INT(so_json_string(&doc, out, sizeof(out)), 0);
+		CHECK_STR(out, "ab");
+	}
+	/* Dolphin's reading is a document's own, not a mode of the parser: two documents of the same
+	 * text read in turn, one each way, each keep theirs, and so do the values taken from them */
+	{
+		static const char text[] = "{\"a\":1,\"a\":3,\"s\":\"ab\\u0000c\",\"s\":\"x\\u0000\","
+			"\"o\":{\"k\":[\"p\\u0000q\"],\"k\":[\"r\\u0000s\"]},\"a\\u0000b\":7}";
+		SoJson lax, strict, v, w;
+		char out[16];
+		int i;
+		CHECK(so_json_parse(&lax, text, sizeof(text) - 1) == 0);
+		CHECK(so_json_parse(&strict, text, sizeof(text) - 1) == 0);
+		CHECK_INT(strict.dolphin, 0);	/* (a parse reads leniently until told) */
+		strict.dolphin = 1;
+		for (i = 0; i < 2; i++) {	/* (twice: neither read leaves anything behind) */
+			CHECK_INT(so_json_get_long(&strict, "a", 0), 3);
+			CHECK_INT(so_json_get_long(&lax, "a", 0), 1);
+			so_json_get_string(&strict, "s", out, sizeof(out), "refused");
+			CHECK_STR(out, "refused");
+			so_json_get_string(&lax, "s", out, sizeof(out), "refused");
+			CHECK_STR(out, "ab");
+			CHECK(so_json_get(&strict, "o", &v) == 0 && so_json_get(&v, "k", &w) == 0 && so_json_at(&w, 0, &v) == 0);
+			CHECK_INT(so_json_string(&v, out, sizeof(out)), -1);
+			CHECK(so_json_get(&lax, "o", &v) == 0 && so_json_get(&v, "k", &w) == 0 && so_json_at(&w, 0, &v) == 0);
+			CHECK_INT(so_json_string(&v, out, sizeof(out)), 0);
+			CHECK_STR(out, "p");
+		}
+		/* a key holding \u0000 is, to Dolphin, not the key cut at it (leniently, "a\u0000b" is "a") */
+		CHECK(so_json_parse(&v, "{\"a\\u0000b\":7,\"a\":1}", 20) == 0);
+		CHECK_INT(so_json_get_long(&v, "a", 0), 7);
+		v.dolphin = 1;
+		CHECK_INT(so_json_get_long(&v, "a", 0), 1);
+	}
+}
+
+static void test_ranked_match(void)
+{
+	static SoMatchResult r, plain;
+	char id[SO_MATCH_ID_MAX + 8], idkey[SO_MATCH_ID_MAX + 16];
+	const char *t;
+	int i;
+
+	/* one bound for a match ID everywhere it is kept */
+	CHECK_INT(SO_MATCH_ID_MAX, SO_NP_MATCH_ID_MAX);
+	CHECK_INT(SO_MATCH_ID_MAX, SO_RANKED_MATCH_ID_MAX);
+
+	/* the golden assignment, from each seat */
+	CHECK_INT(ranked(ranked_match, "uid-a", &r), 0);
+	CHECK_STR(r.match_id, "mode.ranked-fake-1-1");
+	CHECK_INT(r.player_count, 2);
+	CHECK_INT(r.local_player_index, 0);
+	CHECK_INT(r.is_host, 1);
+	CHECK_STR(r.players[1].uid, "uid-b");
+	CHECK_INT(r.players[1].addr, 0xC6336407);
+	CHECK_INT(r.players[1].udp_port, 41011);
+	CHECK_INT(r.stage_count, 6);
+	CHECK_INT(r.stages[0], 2);
+	CHECK_INT(r.stages[5], 32);
+	CHECK_INT(r.players[0].rank.rating, 0x44898000);	/* 1100 */
+	CHECK_INT(r.players[0].rank.mmr, 0x44960000);	/* 1200 */
+	CHECK_INT(r.players[0].rank.update_count, 5);
+	CHECK_INT(r.players[1].rank.rating, 0x4508FC00);	/* 2191.75 */
+	CHECK_INT(r.players[1].rank.mmr, 0xC2020000);	/* -32.5 */
+	CHECK_INT(r.players[1].rank.update_count, 250);
+	CHECK_INT(r.players[1].rank.global_placement, 12);
+	CHECK_INT(r.players[1].rank.regional_placement, 3);
+	/* the lenient parser of the other modes reads the same */
+	CHECK_INT(so_mm_parse_match_ws(ranked_match, sizeof(ranked_match) - 1, &plain, id, sizeof(id)), 0);
+	CHECK(!memcmp(&plain, &r, sizeof(r)));
+	t = other_seat(edit(ranked_match, "\"isHost\":true", "\"isHost\":false", 1));
+	CHECK_INT(ranked(t, "uid-b", &r), 0);
+	CHECK_INT(r.local_player_index, 1);
+	CHECK_INT(r.is_host, 0);
+	CHECK_INT(r.players[0].addr, 0xCB007105);
+
+	/* taken as Dolphin takes them: the host at port 2 (the fake server's --host-port 2), on
+	 * either side, and no isHost at all; another legal stage list, empty, null or none (Dolphin's
+	 * six); items; rank records absent, null, partial or of another type (0: unranked); an
+	 * absent LAN address; integers written with a fraction (Dolphin's get<int> truncates) */
+	CHECK_INT(ranked(edit(ranked_match, "\"isHost\":true", "\"isHost\":false", 1), "uid-a", &r), 0);
+	CHECK_INT(r.is_host, 0);
+	CHECK_INT(ranked(other_seat(ranked_match), "uid-b", &r), 0);
+	CHECK_INT(r.is_host, 1);
+	CHECK_INT(r.local_player_index, 1);
+	CHECK_INT(ranked(edit(ranked_match, "\"isHost\":true,", "", 1), "uid-a", &r), 0);
+	CHECK_INT(ranked(edit(ranked_match, "[2,3,8,28,31,32]", "[3,8,28,31,32]", 1), "uid-a", &r), 0);
+	CHECK_INT(r.stage_count, 5);
+	CHECK_INT(ranked(edit(ranked_match, "[2,3,8,28,31,32]", "[32,31,28,8,3,2,2]", 1), "uid-a", &r), 0);
+	CHECK_INT(r.stage_count, 7);
+	for (i = 0; i < 3; i++) {
+		static const char *none[] = { ",\"stages\":[]", ",\"stages\":null", "" };
+		CHECK_INT(ranked(edit(ranked_match, ",\"stages\":[2,3,8,28,31,32]", none[i], 1), "uid-a", &r), 0);
+		CHECK_INT(r.stage_count, 6);
+		CHECK_INT(r.stages[0], 3);
+		CHECK_INT(r.stages[5], 2);
+	}
+	CHECK_INT(ranked(edit(ranked_match, "\"isHost\":true", "\"isHost\":true,\"items\":1", 1), "uid-a", &r), 0);
+	CHECK_INT(r.items, 1);
+	t = edit(ranked_match, "{\"globalPlacement\":0,\"mmr\":1200,\"rating\":1100,\"regionalPlacement\":0,"
+		"\"updateCount\":5}", "null", 1);
+	CHECK_INT(ranked(t, "uid-a", &r), 0);
+	CHECK(r.players[0].rank.rating == 0 && r.players[0].rank.update_count == 0 && r.players[0].rank.mmr == 0);
+	CHECK_INT(r.players[1].rank.update_count, 250);
+	t = edit(ranked_match, "{\"globalPlacement\":0,\"mmr\":1200,\"rating\":1100,\"regionalPlacement\":0,"
+		"\"updateCount\":5}", "\"gold\"", 1);
+	CHECK_INT(ranked(t, "uid-a", &r), 0);
+	CHECK_INT(r.players[0].rank.rating, 0);
+	CHECK_INT(ranked(edit(ranked_match, "\"globalPlacement\":0,\"mmr\":1200,", "", 1), "uid-a", &r), 0);
+	CHECK_INT(r.players[0].rank.mmr, 0);
+	CHECK_INT(r.players[0].rank.rating, 0x44898000);
+	CHECK_INT(ranked(edit(ranked_match, "\"rating\":1100", "\"rating\":\"1100\"", 1), "uid-a", &r), 0);
+	CHECK_INT(r.players[0].rank.rating, 0);
+	CHECK_INT(ranked(edit(ranked_match, "\"ipAddressLan\":\"10.0.0.9:41010\",", "", 1), "uid-a", &r), 0);
+	CHECK_INT(ranked(edit(ranked_match, "\"port\":2", "\"port\":2.0", 1), "uid-a", &r), 0);
+
+	/* a key written twice counts at its last, as in Dolphin's nlohmann (the other modes: its first) */
+	t = edit(ranked_match, "{\"isHost\"", "{\"matchId\":\"mode.ranked-first\",\"isHost\"", 1);
+	CHECK_INT(ranked(t, "uid-a", &r), 0);
+	CHECK_STR(r.match_id, "mode.ranked-fake-1-1");
+	CHECK_INT(so_mm_parse_match_ws(t, (u32)strlen(t), &plain, id, sizeof(id)), 0);
+	CHECK_STR(plain.match_id, "mode.ranked-first");
+	t = edit(ranked_match, "\"type\":\"match\"", "\"type\":\"match\",\"matchId\":\"mode.unranked-2\"", 1);
+	CHECK(ranked(t, "uid-a", &r) < 0);
+	t = edit(ranked_match, "\"rating\":2191.75", "\"rating\":2191.75,\"rating\":1000", 1);
+	CHECK_INT(ranked(t, "uid-a", &r), 0);
+	CHECK_INT(r.players[1].rank.rating, 0x447A0000);
+
+	/* the longest ID taken, whole; one byte more is refused (the lenient parser leaves it empty) */
+	memset(id, 'x', sizeof(id));
+	memcpy(id, "mode.ranked-", 12);
+	id[SO_MATCH_ID_MAX - 1] = '\0';
+	sprintf(idkey, "\"matchId\":\"%s\"", id);
+	t = edit(ranked_match, "\"matchId\":\"mode.ranked-fake-1-1\"", idkey, 1);
+	CHECK_INT(ranked(t, "uid-a", &r), 0);
+	CHECK_INT(strlen(r.match_id), SO_MATCH_ID_MAX - 1);
+	id[SO_MATCH_ID_MAX - 1] = 'x';
+	id[SO_MATCH_ID_MAX] = '\0';
+	sprintf(idkey, "\"matchId\":\"%s\"", id);
+	t = edit(ranked_match, "\"matchId\":\"mode.ranked-fake-1-1\"", idkey, 1);
+	CHECK(ranked(t, "uid-a", &r) < 0);
+	CHECK_INT(so_mm_parse_match_ws(t, (u32)strlen(t), &plain, id, sizeof(id)), 0);
+	CHECK_STR(plain.match_id, "");
+
+	/* refused: each one alone */
+	{
+		static const struct { const char *from, *to; } bad[] = {
+			/* the match ID */
+			{ "mode.ranked-fake-1-1", "mode.unranked-fake-1-1" },
+			{ "mode.ranked-fake-1-1", "" },
+			{ "\"mode.ranked-fake-1-1\"", "7" },
+			{ "\"matchId\":\"mode.ranked-fake-1-1\",", "" },
+			{ "mode.ranked-fake-1-1", "mode.ranked-\\u0000x" },
+			/* players: how many, in what order, which is local */
+			{ "\"players\":[", "\"players\":[{\"port\":3,\"uid\":\"c\"}," },
+			{ "},{\"connectCode\":\"BBBB#1\"", "}],\"x\":[{\"connectCode\":\"BBBB#1\"" },
+			{ "\"players\":[", "\"players\":{\"x\":0},\"y\":[" },
+			{ "\"port\":1", "\"port\":2" },
+			{ "\"port\":2", "\"port\":1" },
+			{ "\"port\":2", "\"port\":258" },
+			{ "\"port\":2", "\"port\":4294967298" },
+			{ "\"port\":2", "\"port\":\"2\"" },
+			{ "\"port\":1,", "" },
+			{ "\"uid\":\"uid-b\"", "\"uid\":\"uid-a\"" },
+			{ "\"uid\":\"uid-a\"", "\"uid\":\"uid-c\"" },
+			{ "\"uid\":\"uid-b\"", "\"uid\":\"uid-b-0123456789012345678901234567890123456789012345678901234567\"" },
+			{ "\"uid\":\"uid-b\"", "\"uid\":\"uid-b\",\"uid\":\"uid-a\"" },
+			{ "\"isLocalPlayer\":true", "\"isLocalPlayer\":false" },
+			{ "\"isLocalPlayer\":false", "\"isLocalPlayer\":true" },
+			{ "\"isLocalPlayer\":true,", "" },
+			/* strings that would be cut, and widths */
+			{ "\"displayName\":\"B\"", "\"displayName\":\"0123456789012345678901234567890123456789012345678901234567890123\"" },
+			{ "\"connectCode\":\"BBBB#1\"", "\"connectCode\":\"BBBBBBBBBBBBBBB#1\"" },
+			{ "\"displayName\":\"B\"", "\"displayName\":\"B\\u0000C\"" },
+			{ "[2,3,8,28,31,32]", "[2,3,8,28,31,65568]" },
+			{ "[2,3,8,28,31,32]", "[2,3,8,28,31,-1]" },
+			/* not JSON, or not the service's match */
+			{ "\"rating\":2191.75", "\"rating\":2191." },
+			{ "\"type\":\"match\"", "\"type\":\"get-ticket-resp\"" },
+			{ "\"type\":\"match\"", "\"type\":\"match\",\"error\":\"no\"" },
+			{ "}],\"stages\"", "}]\"stages\"" },
+		};
+		u32 k;
+		for (k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+			t = edit(ranked_match, bad[k].from, bad[k].to, 1);
+			if (!strcmp(t, ranked_match) || ranked(t, "uid-a", &r) >= 0)
+				printf("  ranked vector %u (%s -> %s) not refused\n", k, bad[k].from, bad[k].to);
+			CHECK(strcmp(t, ranked_match) != 0);
+			CHECK(ranked(t, "uid-a", &r) < 0);
+		}
+	}
+	/* the other seat's UID, none, and no account */
+	CHECK(ranked(ranked_match, "uid-b", &r) < 0);
+	CHECK(ranked(ranked_match, "", &r) < 0);
+	CHECK(ranked(ranked_match, NULL, &r) < 0);
+	/* rank counts are kept whole, as Dolphin's ints (the replay narrows them as Dolphin does) */
+	t = edit(ranked_match, "\"globalPlacement\":12", "\"globalPlacement\":65537", 1);
+	t = edit(t, "\"updateCount\":250", "\"updateCount\":-1", 1);
+	CHECK_INT(ranked(t, "uid-a", &r), 0);
+	CHECK_INT(r.players[1].rank.global_placement, 65537);
+	CHECK_INT(r.players[1].rank.update_count, -1);
+	/* the other modes keep their leniency */
+	t = edit(ranked_match, "\"displayName\":\"B\"", "\"displayName\":\"B\\u0000C\"", 1);
+	CHECK_INT(so_mm_parse_match_ws(t, (u32)strlen(t), &plain, id, sizeof(id)), 0);
+	CHECK_STR(plain.players[1].display_name, "B");
+}
+
+/* A Ranked parse's verdict is its own: lenient parses on another thread, some
+ * cutting a string that does not fit and some not, never make a Ranked parse
+ * take what it refuses or refuse what it takes. */
+static char par_good[sizeof(ranked_match)], par_bad[sizeof(ranked_match) + 128];
+static volatile int par_done;
+
+static void *par_lenient(void *arg)
+{
+	static SoMatchResult r;
+	char error[64];
+	u32 i;
+	for (i = 0; !par_done; i++) {
+		const char *t = i & 1 ? par_bad : par_good;
+		so_mm_parse_match_ws(t, (u32)strlen(t), &r, error, sizeof(error));
+	}
+	return arg;
+}
+
+static void test_ranked_parallel(void)
+{
+	static SoMatchResult r;
+	char name[96], to[128];
+	pthread_t other;
+	int i, wrong = 0;
+	memset(name, 'x', sizeof(name) - 1);	/* (a display name longer than any kept: cut leniently) */
+	name[sizeof(name) - 1] = '\0';
+	sprintf(to, "\"displayName\":\"%s\"", name);
+	strcpy(par_good, ranked_match);
+	strcpy(par_bad, edit(ranked_match, "\"displayName\":\"A\"", to, 1));
+	CHECK(ranked(par_bad, "uid-a", &r) < 0);
+	CHECK_INT(ranked(par_good, "uid-a", &r), 0);
+	par_done = 0;
+	CHECK_INT(pthread_create(&other, NULL, par_lenient, NULL), 0);
+	for (i = 0; i < 40000; i++)
+		wrong += i & 1 ? ranked(par_good, "uid-a", &r) != 0 : ranked(par_bad, "uid-a", &r) >= 0;
+	par_done = 1;
+	pthread_join(other, NULL);
+	if (wrong)
+		printf("  %d of 40000 Ranked parses took another thread's verdict\n", wrong);
+	CHECK_INT(wrong, 0);
 }
 
 static void test_ws_frames(void)
@@ -302,7 +675,7 @@ static void test_next_config(void)
 	CHECK_INT(c.test_tls_root[1], 0);
 	CHECK_INT(c.test_tls_root[43], 0x2A);
 	CHECK_INT(c.test_tls_root[64], 0x3F);
-	/* the service's address decides whether this is Slippi's own (mm_host is the old service's) */
+	/* the service's address decides whether this is Slippi's own */
 	CHECK(!so_config_is_real_mm(&c));
 	strcpy(c.mm_url, "wss://matchmaking.slippi.gg/v1/queue");
 	CHECK(so_config_is_real_mm(&c));
@@ -461,7 +834,7 @@ static void test_drop_reports(void)
  * built and run both ways (run_tests.sh). */
 static void test_version_switch(void)
 {
-	static const char test_ini[] = "mm_host=10.0.0.29\nmm_port=43113\n";
+	static const char test_ini[] = "mm_host=10.0.0.29\nmm_port=43113\n";	/* (a 3.6.4 test's) */
 	static const char next_ini[] = "mm_host=10.0.0.29\nmm_url=wss://matchmaking.slippwii.test:8443/v1/queue\napp_version=3.6.5-dev.1\n";
 	static const char theirs[] = "mm_url=wss://matchmaking.slippi.gg/other\napp_version=9.9.9\n";
 	SoConfig c;
@@ -469,21 +842,29 @@ static void test_version_switch(void)
 	so_config_defaults(&c);
 	CHECK(so_config_is_real_mm(&c));
 	CHECK_INT(so_config_finish(&c), 0);
+	CHECK_STR(c.mm_url, "wss://matchmaking.slippi.gg/v1/queue");	/* (in either build: 3.6.4's service is retired) */
 #if SO_SLIPPI_NEXT
 	CHECK_STR(c.app_version, "3.7.0");
-	CHECK_STR(c.mm_url, "wss://matchmaking.slippi.gg/v1/queue");
 	CHECK(so_config_next(&c));
 #else
 	CHECK_STR(c.app_version, "3.6.4");
-	CHECK_STR(c.mm_url, "");
 	CHECK(!so_config_next(&c));
 #endif
-	/* a test that names its server gets that one, the old way, in either build: never Slippi's */
+	/* a stale test config that names its server the old way (mm_host, retired) gets no service at
+	 * all, so its search fails (so_client.c): never Slippi's */
 	so_config_parse(&c, test_ini, sizeof(test_ini) - 1);
 	CHECK_STR(c.mm_url, "");
 	CHECK(!so_config_is_real_mm(&c));
 	CHECK_INT(so_config_finish(&c), 0);
 	CHECK_STR(c.mm_url, "");
+	/* naming Slippi's old host still means Slippi's service */
+	{
+		static const char old_slippi[] = "mm_url=ws://10.0.0.29:8080/v1/queue\nmm_host=MM.slippi.gg\n";
+		so_config_defaults(&c);
+		so_config_parse(&c, old_slippi, sizeof(old_slippi) - 1);
+		CHECK(so_config_is_real_mm(&c));
+		CHECK_STR(c.mm_url, SO_MM_URL_DEFAULT);
+	}
 	/* and the new way with the address after it; the version it speaks is then the test's too */
 	so_config_defaults(&c);
 	so_config_parse(&c, next_ini, sizeof(next_ini) - 1);
@@ -498,11 +879,12 @@ static void test_version_switch(void)
 	CHECK_INT(so_config_finish(&c), 1);
 	CHECK_STR(c.app_version, SO_APP_VERSION_DEFAULT);
 	CHECK_STR(c.mm_url, SO_MM_URL_DEFAULT);
+	/* an emptied service is no service: the search fails closed */
 	so_config_defaults(&c);
 	so_config_parse(&c, "mm_url=\n", 8);
-	CHECK(so_config_is_real_mm(&c));	/* (mm_host is still Slippi's) */
-	so_config_finish(&c);
-	CHECK_STR(c.mm_url, SO_MM_URL_DEFAULT);
+	CHECK(!so_config_is_real_mm(&c));
+	CHECK_INT(so_config_finish(&c), 0);
+	CHECK_STR(c.mm_url, "");
 	strcpy(c.mm_url, "wss://MatchMaking.SLIPPI.GG/v1/queue");
 	CHECK(so_config_is_real_mm(&c));	/* (a host's name in any case) */
 	strcpy(c.mm_url, "wss://matchmaking.slippi.g");
@@ -517,6 +899,9 @@ void test_next(void)
 	test_url();
 	test_join();
 	test_service_messages();
+	test_json_f32();
+	test_ranked_match();
+	test_ranked_parallel();
 	test_ws_frames();
 	test_stun();
 	test_next_config();

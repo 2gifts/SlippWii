@@ -1,7 +1,6 @@
 /* slippi_online/so_mm_msg.c
- * Matchmaking messages (see so_mm.h): building create-ticket and reading
- * the server's replies, following SlippiMatchmaking::startMatchmaking and
- * handleMatchmaking.
+ * Matchmaking messages (see so_mm.h): building the service's join and
+ * reading its replies, as Slippi Dolphin's matchmaking client does.
  */
 #include "so_mm.h"
 #include "so_json.h"
@@ -9,64 +8,17 @@
 #include "string.h"
 #include "../../common/include/Metadata.h"	/* SLIPPWII_VERSION */
 
-int so_mm_build_ticket(char *out, int size, const SoConfig *config, const SoUser *user,
-	const SoSearch *search, const char *lan_address)
-{
-	SoJsonWriter w;
-	int i;
-	/* Keys in sorted order, as nlohmann::json writes them. */
-	so_jw_init(&w, out, size);
-	so_jw_object_begin(&w);
-	so_jw_key(&w, "appVersion");
-	if (config->client_name_mode == 2) {
-		char version[sizeof(config->app_version) + 24];
-		so_snprintf(version, sizeof(version), "%s+slippwii." SLIPPWII_VERSION, config->app_version);
-		so_jw_string(&w, version);
-	} else {
-		so_jw_string(&w, config->app_version);
-	}
-	if (config->client_name_mode == 1) {
-		so_jw_key(&w, "client");
-		so_jw_string(&w, "SlippWii/" SLIPPWII_VERSION);
-	}
-	so_jw_key(&w, "ipAddressLan");
-	so_jw_string(&w, lan_address);
-	so_jw_key(&w, "search");
-	so_jw_object_begin(&w);
-	so_jw_key(&w, "connectCode");
-	so_jw_array_begin(&w);
-	for (i = 0; i < search->connect_code_len; i++)
-		so_jw_long(&w, search->connect_code[i]);
-	so_jw_array_end(&w);
-	so_jw_key(&w, "mode");
-	so_jw_long(&w, search->mode);
-	so_jw_object_end(&w);
-	so_jw_key(&w, "type");
-	so_jw_string(&w, "create-ticket");
-	so_jw_key(&w, "user");
-	so_jw_object_begin(&w);
-	so_jw_key(&w, "connectCode");
-	so_jw_string(&w, user->connect_code);
-	so_jw_key(&w, "displayName");
-	so_jw_string(&w, user->display_name);
-	so_jw_key(&w, "playKey");
-	so_jw_string(&w, user->play_key);
-	so_jw_key(&w, "uid");
-	so_jw_string(&w, user->uid);
-	so_jw_object_end(&w);
-	so_jw_object_end(&w);
-	return so_jw_finish(&w);
-}
-
-/* Parses the reply and checks its type; on failure sets `error`. */
+/* Parses the reply and checks its type; on failure sets `error`. `dolphin`:
+ * read it as Slippi Dolphin's nlohmann would (SoJson). */
 static int open_reply(const char *text, u32 len, const char *type, SoJson *doc, char *error, int error_size,
-	const char *invalid_text)
+	const char *invalid_text, int dolphin)
 {
 	char got[32];
 	if (so_json_parse(doc, text, len) < 0 || so_json_type(doc) != SO_JSON_OBJECT) {
 		strlcpy(error, invalid_text, error_size);
 		return -1;
 	}
+	doc->dolphin = dolphin;
 	so_json_get_string(doc, "type", got, sizeof(got), "");
 	if (strcmp(got, type) != 0) {
 		strlcpy(error, invalid_text, error_size);
@@ -74,18 +26,6 @@ static int open_reply(const char *text, u32 len, const char *type, SoJson *doc, 
 	}
 	so_json_get_string(doc, "error", error, error_size, "");
 	return error[0] ? -2 : 0;
-}
-
-int so_mm_parse_ticket_reply(const char *text, u32 len, char *error, int error_size, char *latest_version,
-	int latest_version_size)
-{
-	SoJson doc;
-	int res = open_reply(text, len, "create-ticket-resp", &doc, error, error_size,
-		"Invalid response when joining mm queue");
-	latest_version[0] = '\0';
-	if (res == -2)
-		so_json_get_string(&doc, "latestVersion", latest_version, latest_version_size, "");
-	return res;
 }
 
 /* "a.b.c.d:port" -> the part before the colon. */
@@ -99,17 +39,44 @@ static void host_part(const char *address, char *out, int size)
 	out[n] = '\0';
 }
 
-static void read_player(const SoJson *el, SoMmPlayer *p)
+/* The readers below return nonzero ("unfit") for what a Ranked assignment
+ * can't take: a string that does not fit (refused, never cut) and an
+ * integer outside what it is narrowed to. The other modes ignore it. Each
+ * parse keeps its own, so parses on other threads never change it. */
+
+/* so_json_get_string with "" for anything but a string, into `out` already
+ * zeroed; unfit when the string does not fit (or is refused). */
+static int get_text(const SoJson *o, const char *key, char *out, int size)
+{
+	SoJson v;
+	return so_json_get(o, key, &v) == 0 && so_json_string(&v, out, size) < 0;
+}
+
+static int read_player(const SoJson *el, SoMmPlayer *p)
 {
 	SoJson chat, item;
-	int i;
+	int i, unfit;
 	memset(p, 0, sizeof(*p));
 	p->is_local = (u8)so_json_get_bool(el, "isLocalPlayer", 0);
-	so_json_get_string(el, "uid", p->uid, sizeof(p->uid), "");
-	so_json_get_string(el, "displayName", p->display_name, sizeof(p->display_name), "");
-	so_json_get_string(el, "connectCode", p->connect_code, sizeof(p->connect_code), "");
-	p->port = (u8)so_json_get_long(el, "port", 0);
+	unfit = get_text(el, "uid", p->uid, sizeof(p->uid));
+	unfit |= get_text(el, "displayName", p->display_name, sizeof(p->display_name));
+	unfit |= get_text(el, "connectCode", p->connect_code, sizeof(p->connect_code));
+	p->port = (u8)(i = (int)so_json_get_long(el, "port", 0));
+	unfit |= (u32)i > SO_MAX_PLAYERS;
 	p->is_bot = (u8)so_json_get_bool(el, "isBot", 0);
+	/* The rank record as Dolphin reads it (MM.cpp handleMatchmaking): only an
+	 * object counts, each member it lacks 0. */
+	if (so_json_get(el, "rank", &item) == 0 && so_json_type(&item) == SO_JSON_OBJECT) {
+		static const char *const keys[] = { "rating", "mmr", "updateCount", "globalPlacement", "regionalPlacement" };
+		u32 *field = &p->rank.rating;	/* (SoRank: five 32-bit fields in this order) */
+		for (i = 0; i < 5; i++) {
+			SoJson v;
+			long n;
+			v.start = NULL;
+			so_json_get(&item, keys[i], &v);
+			field[i] = i < 2 ? so_json_f32(&v) : so_json_long(&v, &n) == 0 ? (u32)n : 0;
+		}
+	}
 	/* Dolphin keeps a player's chat messages only when there are exactly 16. */
 	if (so_json_get(el, "chatMessages", &chat) == 0 && so_json_count(&chat) == SO_CHAT_MESSAGES) {
 		p->has_chat_messages = 1;
@@ -119,26 +86,25 @@ static void read_player(const SoJson *el, SoMmPlayer *p)
 				p->has_chat_messages = 0;
 		}
 	}
+	return unfit;
 }
 
-static int parse_match(const char *text, u32 len, const char *type, SoMatchResult *result, char *error,
-	int error_size, char *latest_version, int latest_version_size)
+/* The service's `match` (the old get-ticket-resp under another type: Dolphin
+ * hands it to the same parser; an error is a message of its own). 0, or < 0
+ * with `error` set; read for Ranked (`dolphin`), 1 when unfit. */
+static int parse_match(const char *text, u32 len, SoMatchResult *result, char *error, int error_size, int dolphin)
 {
 	static const u16 default_stages[] = { 0x3, 0x8, 0x1C, 0x1F, 0x20 };
 	SoJson doc, players, stages, el;
 	char local_external[24] = "", address[32], host[24];
-	int i, n, res, found_local = 0;
+	int i, n, res, unfit, found_local = 0;
 
 	memset(result, 0, sizeof(*result));
-	latest_version[0] = '\0';
-	res = open_reply(text, len, type, &doc, error, error_size,
-		"Invalid response when getting mm status");
-	if (res == -2)
-		so_json_get_string(&doc, "latestVersion", latest_version, latest_version_size, "");
+	res = open_reply(text, len, "match", &doc, error, error_size, "Invalid response when getting mm status", dolphin);
 	if (res < 0)
 		return res;
 
-	so_json_get_string(&doc, "matchId", result->match_id, sizeof(result->match_id), "");
+	unfit = get_text(&doc, "matchId", result->match_id, sizeof(result->match_id));
 
 	/* Players, then the local player's external IP. */
 	if (so_json_get(&doc, "players", &players) == 0) {
@@ -150,7 +116,7 @@ static int parse_match(const char *text, u32 len, const char *type, SoMatchResul
 		for (i = 0; i < n; i++) {
 			SoMmPlayer *p = &result->players[i];
 			so_json_at(&players, i, &el);
-			read_player(&el, p);
+			unfit |= read_player(&el, p);
 			if (p->is_local) {
 				found_local = 1;
 				so_json_get_string(&el, "ipAddress", address, sizeof(address), "1.1.1.1:123");
@@ -196,8 +162,10 @@ static int parse_match(const char *text, u32 len, const char *type, SoMatchResul
 		for (i = 0; i < n && result->stage_count < SO_MAX_STAGES; i++) {
 			long id;
 			so_json_at(&stages, i, &el);
-			if (so_json_long(&el, &id) == 0)
+			if (so_json_long(&el, &id) == 0) {
+				unfit |= (u32)id > 0xFFFF;
 				result->stages[result->stage_count++] = (u16)id;
+			}
 		}
 	}
 	if (result->stage_count == 0) {
@@ -209,25 +177,35 @@ static int parse_match(const char *text, u32 len, const char *type, SoMatchResul
 	}
 
 	result->items = (u32)so_json_get_long(&doc, "items", 0);
-	return 0;
+	return unfit & dolphin;
 }
-
-int so_mm_parse_match(const char *text, u32 len, SoMatchResult *result, char *error, int error_size,
-	char *latest_version, int latest_version_size)
-{
-	return parse_match(text, len, "get-ticket-resp", result, error, error_size, latest_version, latest_version_size);
-}
-
-/* ---- the WebSocket service's messages (Slippi Dolphin after 3.6.4) ---------
- * slippi-rust-extensions, matchmaking/src/protocol.rs and client.rs. */
 
 int so_mm_parse_match_ws(const char *text, u32 len, SoMatchResult *result, char *error, int error_size)
 {
-	char latest[24];
-	/* (the service's `match` is the old get-ticket-resp under another type:
-	 * Dolphin hands it to the same parser; an error is a message of its own) */
-	return parse_match(text, len, "match", result, error, error_size, latest, sizeof(latest));
+	return parse_match(text, len, result, error, error_size, 0);
 }
+
+int so_mm_parse_ranked_match(const char *text, u32 len, const char *local_uid, SoMatchResult *result,
+	char *error, int error_size)
+{
+	const SoMmPlayer *p = result->players;
+	int i, res = parse_match(text, len, result, error, error_size, 1);
+	if (res < 0)
+		return res;
+	if (!local_uid)
+		local_uid = "";	/* (no account: matches no one, so refused) */
+	res |= result->player_count != 2 || !strstr(result->match_id, "mode.ranked") || !strcmp(p[0].uid, p[1].uid);
+	for (i = 0; i < 2; i++)
+		res |= p[i].port != i + 1 || p[i].is_local != !strcmp(p[i].uid, local_uid);
+	if (res) {
+		strlcpy(error, "Invalid response when getting mm status", error_size);
+		return -10;
+	}
+	return 0;
+}
+
+/* ---- the WebSocket service's messages: slippi-rust-extensions,
+ * matchmaking/src/protocol.rs and client.rs ---------------------------------- */
 
 int so_mm_parse_url(const char *url, int *secure, char *host, int host_size, u16 *port, char *path, int path_size)
 {
@@ -303,7 +281,9 @@ int so_mm_build_join(char *out, int size, const SoConfig *config, const SoUser *
 	so_jw_long(&w, search->mode);
 	so_jw_key(&w, "connectCode");
 	so_jw_array_begin(&w);
-	for (i = 0; i < search->connect_code_len; i++)
+	/* (Ranked names no one: a code left from a Direct search is not sent,
+	 * where Dolphin would send it) */
+	for (i = 0; search->mode != SO_MODE_RANKED && i < search->connect_code_len; i++)
 		so_jw_long(&w, search->connect_code[i]);
 	so_jw_array_end(&w);
 	so_jw_object_end(&w);
