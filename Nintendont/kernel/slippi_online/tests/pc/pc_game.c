@@ -287,12 +287,12 @@ static void boot_and_files(void)
 		free(file);
 		return;
 	}
-	/* (the kernel serves netplay.gct with the text canvas fix appended: so_files.h) */
+	/* (the kernel serves netplay.gct with GameSetup's fixes appended: so_files.h) */
 	{
-		u8 *with = malloc(gct_len + SO_GCT_CANVAS_FIX_SIZE);
+		u8 *with = malloc(gct_len + SO_GCT_SETUP_FIX_SIZE);
 		memcpy(with, gct, gct_len);
-		gct_len = so_gct_append(with, gct_len, gct_len + SO_GCT_CANVAS_FIX_SIZE, so_gct_canvas_fix,
-			SO_GCT_CANVAS_FIX_SIZE);
+		gct_len = so_gct_append(with, gct_len, gct_len + SO_GCT_SETUP_FIX_SIZE, so_gct_setup_fix,
+			SO_GCT_SETUP_FIX_SIZE);
 		free(gct);
 		gct = with;
 	}

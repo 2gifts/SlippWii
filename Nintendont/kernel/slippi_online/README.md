@@ -105,7 +105,7 @@ then locks its online modes until it is updated. SlippWii does the same:
   ready, both off: a `client` key (`"SlippWii/1.5.1"`), or the version with build metadata
   (`"3.6.4+slippwii.1.5.1"`). Which one, if any, is for the Slippi team to say: a guess could stop
   every SlippWii from queueing, and cannot be tried without their server. What is sent, in every mode,
-  is the connection's own name: `User-Agent: SlippWii/1.9.0 (slippi: 3.7.0) (o: Wii)` (`SO_USER_AGENT`),
+  is the connection's own name: `User-Agent: SlippWii/1.9.1 (slippi: 3.7.0) (o: Wii)` (`SO_USER_AGENT`),
   on the matchmaking WebSocket's upgrade and on Slippi's API.
 
 The version after 3.6.4 is built too, and chosen by one switch for the whole checkout:

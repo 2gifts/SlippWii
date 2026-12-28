@@ -1043,7 +1043,7 @@ static int cf_search(u32 head, s32 font, s32 r4, int how)
 {
 	u32 r28 = head, r0 = 0;
 	int guard;
-	const u8 *c2 = so_gct_canvas_fix + 8;
+	const u8 *c2 = so_gct_setup_fix + 8;
 	/* the zeros at the code's own address: put the C2 body at entry 4's place, less its 0x20 */
 	for (guard = 0; guard < 16; guard++) {
 		if (how == 2) {
@@ -1235,7 +1235,7 @@ static void test_gamesetup_fix(void)
 
 static void test_canvas_fix(void)
 {
-	const u8 *f = so_gct_canvas_fix;
+	const u8 *f = so_gct_setup_fix;
 	int how;
 	/* the code: one C2 of 8 lines at 0x803A5B24, the replaced instruction kept, its last word the branch back */
 	CHECK(so_get_u32(f) == 0xC23A5B24 && so_get_u32(f + 4) == 8 && SO_GCT_CANVAS_FIX_SIZE == 8 + 8 * 8);
@@ -1273,7 +1273,7 @@ static void test_canvas_fix(void)
 		s32 disp;
 		static const u8 empty[16] = { 0x00, 0xD0, 0xC0, 0xDE, 0x00, 0xD0, 0xC0, 0xDE, 0xF0 };
 		memcpy(g, empty, 16);
-		len = so_gct_append(g, 16, sizeof(g), so_gct_canvas_fix, SO_GCT_CANVAS_FIX_SIZE);
+		len = so_gct_append(g, 16, sizeof(g), so_gct_setup_fix, SO_GCT_CANVAS_FIX_SIZE);
 		CHECK(len == sizeof(g));
 		CHECK(so_gct_link(g, len, 0x80400000) == 1);
 		insn = so_get_u32(g + 8 + 8 + 0x3C);
@@ -1281,6 +1281,100 @@ static void test_canvas_fix(void)
 		disp = (s32)((insn & 0x03FFFFFC) << 6) >> 6;
 		CHECK((insn & 0xFC000003) == 0x48000000 && site + (u32)disp == 0x803A5B28);
 	}
+}
+
+/* SO_GCT_ICONS_FIX (so_files.h): its C2 run on a small PowerPC model, as lbArchive_LoadArchive ends for the
+ * file `name`. The calls are counted: 1 loads "SlippiCSS_gui.dat" (the archive 0x81000000), 2 finds its
+ * "slpCSS" (0x81037640). What 0x80005614's table then holds at +4, or 0 when it was not written. */
+#define IF_CODE 0x80400000u	/* the C2's body */
+#define IF_NAME 0x80300001u	/* (a name need not be aligned) */
+static u32 icons_run(const char *name, int *calls)
+{
+	static u8 code[SO_GCT_ICONS_FIX_SIZE - 8];
+	char text[32] = "";
+	u32 r[32] = { 0 }, pc = 0, lr = 0, ctr = 0, table = 0, steps;
+	int eq = 0;
+	memcpy(code, so_gct_setup_fix + SO_GCT_CANVAS_FIX_SIZE + 8, sizeof(code));
+	strcpy(text, name);
+	*calls = 0;
+	r[29] = IF_NAME;
+	r[30] = 0x80C00000u;
+	for (steps = 0; steps < 64 && pc != sizeof(code) - 4; steps++) {
+		u32 w = so_get_u32(code + pc), op = w >> 26, d = (w >> 21) & 31, a = (w >> 16) & 31, u = w & 0xFFFF;
+		u32 s = (u32)(s32)(s16)u;
+		pc += 4;
+		if (op == 32) {			/* lwz: of the name */
+			CHECK(r[a] == IF_NAME && s <= 28);
+			r[d] = so_get_u32((u8 *)text + s);
+		} else if (op == 27) {		/* xoris */
+			r[a] = r[d] ^ u << 16;
+		} else if (op == 10) {		/* cmplwi */
+			eq = r[a] == u;
+		} else if (op == 16) {		/* bne */
+			CHECK((w & 0x03FF0003) == 0x00820000);
+			if (!eq) pc += s - 4;
+		} else if (op == 18) {		/* bl */
+			CHECK((w & 3) == 1);
+			lr = IF_CODE + pc;
+			pc += (u32)((s32)((w & 0x03FFFFFC) << 6) >> 6) - 4;
+		} else if (op == 14 || op == 15) {	/* addi, addis */
+			r[d] = (a ? r[a] : 0) + (op == 14 ? s : u << 16);
+		} else if (op == 24) {		/* ori (nop too) */
+			r[a] = r[d] | u;
+		} else if (op == 36) {		/* stw: into the code's own table, or the game's pointer to it */
+			if (r[a] + s == 0x80005614u)
+				table = r[d];
+			else {
+				CHECK(r[a] + s == IF_CODE + 68);
+				so_put_u32(code + 68, r[d]);
+			}
+		} else if ((w & 0xFC1FFFFF) == 0x7C0802A6) {	/* mflr */
+			r[d] = lr;
+		} else if ((w & 0xFC1FFFFF) == 0x7C0903A6) {	/* mtctr */
+			ctr = r[d];
+		} else if (op == 31 && (w & 0x7FF) == 0x378) {	/* mr */
+			CHECK(d == ((w >> 11) & 31));
+			r[a] = r[d];
+		} else if (w == 0x4E800421) {	/* bctrl */
+			++*calls;
+			if (*calls == 1) {
+				CHECK(ctr == 0x80016BE0u && !strcmp((char *)code + (r[3] - IF_CODE), "SlippiCSS_gui.dat"));
+				r[3] = 0x81000000u;
+			} else {
+				CHECK(ctr == 0x80380358u && r[3] == 0x81000000u && !strcmp((char *)code + (r[4] - IF_CODE), "slpCSS"));
+				r[3] = 0x81037640u;
+			}
+			r[0] = r[4] = r[5] = r[6] = r[7] = r[8] = r[9] = r[10] = r[11] = r[12] = 0xDEADBEEFu;
+			lr = ctr = 0xDEADBEEFu;
+		} else {
+			CHECK(!"an instruction the model does not know");
+			break;
+		}
+	}
+	CHECK(pc == sizeof(code) - 4 && r[3] == 0x80C00000u && r[30] == 0x80C00000u);	/* the archive asked for */
+	return table ? (table == IF_CODE + 64 ? so_get_u32(code + 68) : 1) : 0;
+}
+
+static void test_icons_fix(void)
+{
+	static const char *const others[] = { "GameSetup.dat", "SlippiCSS_gui.dat", "SlippiCSS.dat", "MnExtAll.usd", "PlCo.dat", "" };
+	const u8 *f = so_gct_setup_fix + SO_GCT_CANVAS_FIX_SIZE;
+	u8 g[8 + SO_GCT_SETUP_FIX_SIZE + 8];
+	static const u8 empty[16] = { 0x00, 0xD0, 0xC0, 0xDE, 0x00, 0xD0, 0xC0, 0xDE, 0xF0 };
+	u32 i, len, insn, site;
+	int calls;
+	CHECK(so_get_u32(f) == 0xC2016C44 && SO_GCT_ICONS_FIX_SIZE == 8 + 8 * so_get_u32(f + 4));
+	CHECK(so_get_u32(f + SO_GCT_ICONS_FIX_SIZE - 4) == 0);
+	CHECK(icons_run("GameSetup_gui.dat", &calls) == 0x81037640u && calls == 2);
+	for (i = 0; i < sizeof(others) / sizeof(others[0]); i++)
+		CHECK(icons_run(others[i], &calls) == 0 && calls == 0);
+	/* added with the canvas fix, both linked: this one's branch goes back to 0x80016C48 */
+	memcpy(g, empty, 16);
+	len = so_gct_append(g, 16, sizeof(g), so_gct_setup_fix, SO_GCT_SETUP_FIX_SIZE);
+	CHECK(len == sizeof(g) && so_gct_link(g, len, 0x80400000) == 2);
+	site = 8 + SO_GCT_SETUP_FIX_SIZE - 4;
+	insn = so_get_u32(g + site);
+	CHECK((insn & 0xFC000003) == 0x48000000 && 0x80400000 + site + (u32)((s32)((insn & 0x03FFFFFC) << 6) >> 6) == 0x80016C48);
 }
 
 static void test_gct(void)
@@ -1353,6 +1447,7 @@ static void test_gct(void)
 	}
 
 	test_canvas_fix();
+	test_icons_fix();
 	test_gamesetup_fix();
 
 	{

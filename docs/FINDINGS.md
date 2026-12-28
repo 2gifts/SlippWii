@@ -13,6 +13,55 @@ please add it here. A negative result with numbers saves the next person the sam
 The only fixed things are what the player gets ([CONTRIBUTING.md](../CONTRIBUTING.md), "What stays
 fixed"). How to get there is open.
 
+## Ranked's stage screen after a game: the two crashes of 1.9.0 (2026-12-28)
+
+Players' reports the night 1.9.0 came out: Melee stopped at "Game!", or right after, and the set was abandoned. Two faults, on
+the same screen, that have nothing to do with each other.
+
+### 1. A file's bytes replaced by the last game's: the cache (the player's crash report)
+
+Ice Climbers against Sheik, Battlefield, 194 s, game 1 clean and reported: `HSD_Panic tobj.c:589`
+(`tobj->repeat_s && tobj->repeat_t`) 40 ms after game 2's GameSetup loaded its file. The same in runs 20261217-053638-L2,
+20261228-081447-L2 and 20261228-084100-L4: always after Battlefield, about 1 such screen in 40, never in some 1,600 after other stages.
+
+- **Cause.** Slippi's `FN_EXITransferBuffer`, which hands Melee every file and answer of the kernel's, puts the buffer's cache
+  lines out to memory before a write only; after a read it drops them. A line the last game left dirty, sent out by the cache
+  between the kernel's write and that drop, takes the place of the file's 32 bytes. Dolphin doesn't emulate the data cache as it comes,
+  so Slippi on a PC doesn't show it.
+- **Shown.** A test build compares each large file in the game's memory with the card's, before the screen's first frame, and logs
+  what memory held there in the game. Without the fix (J1228-044) the line at GameSetup_gui.dat + 0xBFDA0, the wrap, repeats and
+  flags of the background's second texture, was the Battlefield game's to the last word; so was the one at + 0xBFB80, and one of
+  SlippiCSS_gui.dat held a fighter's action table. The panic is that line with zeros where the repeats are. Most damage is
+  silent: a few texels.
+- **Fix** (`tools/build_online_boot.py`, `READ_SKIPS_FLUSH`): the flush before a read as well. One instruction.
+- **Numbers:** without the flush (J1228-044) 5 of 26 files checked were damaged over 14 stage screens, all after
+  Battlefield, and the last was the panic itself: the check named the texture's record 0.3 s before it. With it, 0 of 492
+  files over 246 games (J1228-049, -050, -052 to -056; 129 stage screens after Battlefield, 40 of them on the same Wii and
+  seed as the panic), every set complete, no crash, 0 desyncs.
+- **Cost:** none measured. Release code with the flush against without, 81 games each (J1228-057): the engine's EXI waits
+  699 and 699 us, its frame times the same to 0.1%; hitches from frame 84 in 2 games of 81 on both sides (8 frames against 4).
+- The routine serves games too (Pokemon Stadium's files, the answers between frames), so a stale line could have done
+  harm there. None has been seen doing it.
+
+### 2. The rank icons, read after they were freed
+
+- **Cause.** GameSetup draws the rank icons (InitPlayerInfo) from `SlippiCSS_gui.dat` as the character select screen
+  loaded it, by that screen's table (0x80005614). Both are on that scene's heap, freed with it. Game 1's setup comes
+  straight after and finds them whole; later ones find what the game left. Where the game's heap reached that high (file at
+  0x10E9B40), Melee stops in GameSetup's own read (exception 2 at 0x507C of GameSetup.dat).
+- **Shown:** 1.9.0 (with the measuring tools), Ice Climbers against Zelda, Battlefield then Pokemon Stadium: J1228-023, 2 runs of 2
+  crashed at game 3's GameSetup; two Ice Climbers, J1228-026: 2 of 2.
+- **Fix** (`SO_GCT_ICONS_FIX`, so_files.h): a code at the end of `lbArchive_LoadArchive` loads the file again, onto
+  GameSetup's own heap, when GameSetup_gui.dat has been loaded: 2 to 3 ms, 256 KB of a scene that has room, nothing in
+  play. The same seeds with it: 4 runs of 4 played their sets out (J1228-024, -026). Keeping the bytes over the game (as
+  the netcode branch does for its page pool) starts once the game has loaded, which may be too late here.
+
+### What to keep from it
+
+- **A panic seen once in a set is an open bug until explained.** The first had been seen on 12-17 and left.
+- The second fault, found first, explained the player's report well enough to be believed: the wide run (J1228-030) with only its
+  fix panicked again. A fix is shown by the reported failure's own signature going away.
+
 ## 1.9.0 against 1.8.6, and a crash in the OS's floating point switch (2026-12-27)
 
 What was compared: 1.8.6 with the frame marker against the 1.9.0 candidate (Ranked merged onto 1.8.6, cc5449aa), 1 delay

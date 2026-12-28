@@ -91,7 +91,22 @@ int so_gct_fix_capture_check(u8 *gct, u32 len);
  * on as Melee's own code goes on, to "unknow camera" and NULL, as on Dolphin. A list that
  * is not empty is searched as before. */
 #define SO_GCT_CANVAS_FIX_SIZE 72
-extern const unsigned char so_gct_canvas_fix[SO_GCT_CANVAS_FIX_SIZE];
+
+/* The same scene draws the players' rank icons (InitPlayerInfo) from SlippiCSS_gui.dat as the character
+ * select screen loaded it, by that screen's table (its pointer at 0x80005614, the file's root at +4). Both
+ * were freed with that scene. Game 1's setup follows it at once and finds them whole; from game 2 on a
+ * game has been played on that heap. One that reaches so high leaves other bytes there, and InitPlayerInfo
+ * stops on them (exception 2 at GameSetup.dat + 0x507C; J1228-023: after Pokemon Stadium, 1.9.0).
+ *
+ * SO_GCT_ICONS_FIX, one C2 code at 0x80016C44 (the end of lbArchive_LoadArchive), gives the scene its own:
+ * when GameSetup_gui.dat has been loaded, SlippiCSS_gui.dat is loaded too, onto the scene's own heap, and
+ * 0x80005614 points at a table in the code with that file's root. (GameSetup reads only that field. The
+ * character select screen makes a table of its own each time.) */
+#define SO_GCT_ICONS_FIX_SIZE 152
+
+/* Both, one after the other, as they are added to the codeset */
+#define SO_GCT_SETUP_FIX_SIZE (SO_GCT_CANVAS_FIX_SIZE + SO_GCT_ICONS_FIX_SIZE)
+extern const unsigned char so_gct_setup_fix[SO_GCT_SETUP_FIX_SIZE];
 
 /* Slippi's GameSetup.dat (3.7.0's, 29,359 bytes), read where Dolphin forgives a read of an
  * unmapped address and a console does not: CompleteGamePrep (slippi-ssbm-c Scenes/Ranked/

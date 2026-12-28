@@ -62,6 +62,8 @@ CODES_REGION = 0x19AF4C - 0x1910E0  # Patch.c: CODELIST_TOURNAMENT_END, _BASE
 
 GCT_HEADER = bytes.fromhex('00D0C0DE00D0C0DE')
 GCT_FOOTER = bytes.fromhex('F000000000000000')
+# cmpwi r31, 0 (a read?); beq past the flush; li r3, 0; dcbf r30, r3
+READ_SKIPS_FLUSH = bytes.fromhex('2c1f0000 41820020 38600000 7c1e18ac')
 HEARTBEAT_HOOK_ADDRESS = 0x8034E964
 CRASH_HOOK = 0x80345870  # __OSUnhandledException entry (NTSC 1.02)
 PERF_HOOK = 0x8037E328  # HSD_PerfSetTotalTime entry (mflr r0)
@@ -129,6 +131,15 @@ def main():
     boot = BOOTLOADER.read_bytes()
     if boot[:8] != GCT_HEADER or boot[-8:] != GCT_FOOTER:
         raise SystemExit(f'{BOOTLOADER} is not a GCT')
+    # Slippi's EXI transfer (FN_EXITransferBuffer) puts the buffer's cache lines out to memory before a write
+    # only, and drops them after a read. A line the last scene left dirty in the cache and sent out in between,
+    # with the kernel's data already in memory, took its place: 32 bytes of a file were the last game's
+    # (FINDINGS, 1.9.1: Melee stopped on Ranked's stage screen, tobj.c 589). Dolphin doesn't emulate the cache as
+    # it comes, so Slippi on a PC doesn't show it. The branch past the flush, on a read, is a nop.
+    at = boot.find(READ_SKIPS_FLUSH)
+    if at < 0 or boot.find(READ_SKIPS_FLUSH, at + 4) >= 0:
+        raise SystemExit(f'{BOOTLOADER}: not the EXI transfer expected')
+    boot = boot[:at + 4] + bytes.fromhex('60000000') + boot[at + 8:]
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--heartbeat', action='store_true', help='add the diagnostics heartbeat')

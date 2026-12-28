@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.1
+
+- **Fixed two Ranked crashes between games.** After a game, the stage screen for the next one could
+  crash Melee and end the set, depending on the characters and stage of the game before. It could
+  happen before any game after the first.
+- **Fixed a fault in how files and data reach Melee online.** Rarely, a few bytes of the game before
+  could end up in a file that had just loaded.
+
 ## 1.9.0
 
 - **Ranked.** *Online Play* now has Ranked. It plays sets as Slippi Dolphin does, stage strikes
