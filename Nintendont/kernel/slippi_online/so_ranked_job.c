@@ -367,11 +367,14 @@ static void upload(volatile int *cancel)
 static void end_capture(void)
 {
 	SoRupStats st;
+	SoAllocStats mem;
 	so_xr_upload(rk->xr, NULL);
 	so_rup_stop(rk->rup);
 	so_rup_stats(rk->rup, &st);
-	so_log("ranked: the set's replay pool: peak %u of %u KB, %u games without room", (unsigned)(st.pool_peak >> 10),
-		(unsigned)(st.pool_size >> 10), (unsigned)st.pool_fulls);
+	so_alloc_stats(&mem);
+	so_log("ranked: the set's replay pool: peak %u of %u KB, %u games without room; the online heap: peak %u KB, %u failed",
+		(unsigned)(st.pool_peak >> 10), (unsigned)(st.pool_size >> 10), (unsigned)st.pool_fulls, (unsigned)(mem.peak >> 10),
+		(unsigned)mem.failures);
 }
 
 static void close_set(volatile int *cancel)

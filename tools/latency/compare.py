@@ -37,11 +37,11 @@ def one(name, run):
             jumps += p['jumps']
     games = len(re.findall(r'game checksums', log))
     match = len(re.findall(r'game checksums: \d+ frames compared with the opponent\'s, 0 differ', log))
-    earl = [int(v) for v in re.findall(r'earl (\d+) vb', log)]
+    earl = [int(v) for v in re.findall(r'earl (\d+)', log)]
     ndg = [int(v) for v in re.findall(r' ndg (\d+)', log)]
     dirs = re.findall(r' dir (\d+)/(\d+)/(\d+)', log)
     deep = re.findall(r' dir \d+/\d+/\d+/(\d+)', log)  # each game's passes too long for a frame level
-    carry = re.findall(r' dir \d+/\d+/\d+/\d+/(\d+)', log)  # and the opponent's number it began with
+    carry = re.findall(r' dir \d+/\d+/\d+/\d+/(\d+)/[0-9a-f]+\b', log)  # the opponent's number it began with (builds before 2026-11-23)
     waits = re.findall(r'PERF rb w (\d+)/(\d+)/', log)
     p3 = [int(m) for m in re.findall(r'PERF rb p \d+/\d+/\d+ \d+/\d+/\d+ +\| (\d+)/', log)]
     p4 = [int(m) for m in re.findall(r'PERF rb p \d+/\d+/\d+ \d+/\d+/\d+ +\| \d+/\d+/\d+ (\d+)/', log)]

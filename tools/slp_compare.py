@@ -62,6 +62,13 @@ ITEM_SCRATCH = [
 CORE = {'random seed', 'action state', 'x', 'y', 'facing', 'percent', 'character', 'shield', 'stocks',
         'airborne', 'ground id', 'jumps left', 'misc (hitstun)'}
 ROLLBACK_MAX_FRAMES = 7  # (how far a side runs past the other's newest input: Slippi's limit)
+# Mario's and Dr. Mario's capes. Melee picks a cape's state (its ground or its air animation) by asking
+# whether its fighter is in the air, but asks it of the cape itself (it_2725_Logic41_PickedUp calls
+# ftLib_800865CC on the item): what it reads is the cape's own +0xE0, in a table of moving bones a cape
+# has none of, so memory left by whatever was there before. Two PCs' leftovers differ too. Nothing else
+# follows from it: in the 3 capes of 271 that differed (December 2026, Dolphin's the odd one each time)
+# it was the only value to differ in the game.
+CAPES = (0x53, 0x54)
 NAMES = {0x37: 'pre-frame', 0x38: 'post-frame', 0x3A: 'frame start', 0x3B: 'item'}
 
 
@@ -212,6 +219,10 @@ def main():
         if key[1] == 0x3B:
             for name, va, vb in diff(a[key], b[key], ITEM_SCRATCH):
                 scratch.setdefault(name, (key, va, vb))
+            if field(a[key], 0x05, 2, '>H') in CAPES and field(b[key], 0x05, 2, '>H') in CAPES:
+                for name, va, vb in [x for x in d if x[0] == 'state']:
+                    scratch.setdefault("a cape's state", (key, va, vb))
+                d = [x for x in d if x[0] != 'state']
         if key[1] == 0x38:
             # The misc action value is hitstun only in hitstun (DamageHi1..
             # DamageFlyRoll, 0x4B-0x5B); in other actions it is a union that

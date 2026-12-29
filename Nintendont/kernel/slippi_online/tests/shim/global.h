@@ -11,4 +11,7 @@ typedef int8_t s8;
 typedef int16_t s16;
 typedef int32_t s32;
 typedef int64_t s64;
+/* (IOS's, of the PC programs: tests/pc/so_platform_win32.c) */
+int thread_get_id(void);
+int thread_set_priority(int id, unsigned int priority);
 #endif

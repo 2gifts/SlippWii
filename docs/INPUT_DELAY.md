@@ -69,10 +69,10 @@ as the connection allows, in steps, and keeps it the same through a game:
 | 1: the console's other answer of the refresh, 8.3 ms older | 58 ms | 75 ms | about 27 ms |
 | 2: a refresh behind | 67 ms | 83 ms | a whole refresh more |
 
-- **Each game starts at step 0** while the ping allows it (under about 50 ms at 1 delay frame, 85
-  at 2), at step 1 a little above that (to about 70 and 105), and a refresh behind beyond.
-- **The opponent's last games count too**: after a game whose frames did not fit, the next starts
-  a step lower, and games that fit bring it back up.
+- **Each game starts at step 0** while the ping allows it (under about 160 ms at 1 delay frame, 193
+  at 2), at step 1 a little above that (to about 180 and 213), and a refresh behind beyond. Nothing
+  is carried from one game to the next: the same ping gives the same start. (To 1.8.6 step 0 ended at
+  about 52 ms at 1 delay frame, 85 at 2.)
 - **In a game**, a frame that comes late costs one frame shown twice and the next one not shown;
   the timing stays. Only a second late frame within 10 seconds steps the game down, once, for the
   rest of the game. The timing never moves back up within a game, so the lag a player's hands have
@@ -101,8 +101,8 @@ each (bots change their inputs far more often than people, so these are the hard
 whose two later fixes change only games that lost their timing in the countdown and games over
 the limits.)
 
-At 1 delay frame and 100 ms of ping even a refresh behind is not enough for the Wii's rollbacks:
-choose 2 there.
+(Since 2026-12-26 the rollbacks begin before the pad's read, a late frame still goes up in its own refresh and a
+rollback with no room waits a frame: step 0 holds at all of these. `docs/FINDINGS.md` has the numbers.)
 
 ## Slippi on PC
 
@@ -137,10 +137,13 @@ later than a console's, and close to it with WASAPI's exclusive mode.
 
 ## Which delay to choose on SlippWii
 
-- **1** for the tournament console's timing: exactly it under about 50 ms of ping, 8 ms more up to
-  about 70.
-- **2** above that: one frame more than a tournament console, to about 85 ms; 8 ms more again to
-  about 105.
+- **1** for the tournament console's timing, up to about 160 ms of ping (from about 150 the heaviest characters'
+  games may step 8 ms later), and 8 ms more to about 180.
+- **2** is one frame more than a tournament console, for shallower rollbacks.
+
+(Up to 1.8.6: about 50 ms at 1 and 85 at 2, and 8 ms more to about 70 and 105.) The ping is measured as a game starts, and
+the game keeps the timing it starts with. Only two late frames within 10 seconds move it a step
+later (8 ms), for the rest of the game.
 
 Your delay is your own: it changes nothing for your opponent.
 

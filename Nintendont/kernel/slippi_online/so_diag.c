@@ -60,10 +60,11 @@ void so_diag_where(void)
 		(unsigned)(st.rx_failures ? now - st.rx_since_ms : 0),
 		(unsigned)st.send_dropped, (unsigned)st.receive_dropped);
 }
+#define SILENT_S 3
 /* Past ENet's longest peer timeout (30 s): an opponent that vanished without a word (a closed window) is
  * given up by the netcode first, as in a release build. At 3 s it took the Wii away before that
  * (runs 20261216-114136-L3/L4, the PC killed at game 2's start). */
-#define SILENT_S 35
+#define SILENT_HOME_S 35
 #define BOOT_HUNG_S 45
 void so_patch_check_codes(void);	/* Patch.c */
 static int test_control;
@@ -133,39 +134,41 @@ static u32 WatchThread(void *unused)
 				so_exi_report_last();
 				so_diag_launch_loader();
 			}
-			/* The network gone. In a match a datagram comes every frame, and ENet gives the opponent up
-			 * after 5 to 30 s. So none at all for SILENT_S: back to the Homebrew Channel, whose reload of IOS
-			 * brings back a network that IOS had lost, and the sweep goes on by itself. (Not one whose
-			 * cable is loose: 2026-11-09 and 10, four times, the Wii's sends stalled, nothing reached it
-			 * any more and it answered no ARP; it was a cable in an Ethernet splitter. This line reaches
-			 * nobody then: the log goes out by the same network.) Not once the connection has ended
-			 * (a disconnect, either side's: Ranked's quality rule too): nothing is sent to it then, and
-			 * the game ends by itself, or plays on to its timer as Slippi Dolphin's has when its
-			 * DISCONNECTED was undone by that frame's rollback. Run 20261215-122305-L2 was sent away 4 s
-			 * after its own verdict, where a release build goes on. A game that has stopped: GAME STUCK. */
-			{
-				SoSocketStats st;
-				so_socket_stats_peek(&st);
-				if (st.received != received || so_np_status() != SO_NP_CONNECTED) {
-					received = st.received;
-					silent = 0;
-				} else if (++silent == SILENT_S) {
-					so_log("diag: NETWORK SILENT: nothing received for %u s in a match (sent %u, errors %u/%u, dropped %u)",
-						(unsigned)SILENT_S, (unsigned)st.sent, (unsigned)st.send_errors,
-						(unsigned)st.receive_errors, (unsigned)st.send_dropped);
-					/* (not so_diag_launch_loader: it sends the log out first, and a send may never
-					 * come back from a network in this state) */
-					{
-						static const u32 titles[] = { 0x4C554C5A, 0x4A4F4449, 0x48415858 };
-						unsigned i;
-						for (i = 0; i < sizeof(titles) / sizeof(titles[0]); i++)
-							so_launch_title(0x0001000100000000ULL | titles[i]);
-					}
-				}
-			}
 		} else {
 			stuck = 0;
-			silent = 0;
+		}
+		/* The network gone. In a match a datagram comes every frame, and ENet gives the opponent up after 5 to 30 s.
+		 * So none at all for SILENT_S is worth a line. It reaches the PC only if the network comes back
+		 * by itself, as a loose cable's does (2026-11-09 and 10, four times: one in an Ethernet splitter; since then
+		 * 5 in some 2000 runs, on three of the four Wiis, and nobody knows which kind). And one still silent at
+		 * SILENT_HOME_S: back to the Homebrew Channel, whose reload of IOS brings back a network that IOS
+		 * had lost, and the sweep goes on by itself. Not once the connection has ended (a disconnect, either
+		 * side's: Ranked's quality rule too): nothing is sent to it then, and the game ends by itself, or plays
+		 * on to its timer as Slippi Dolphin's has when its DISCONNECTED was undone by that frame's rollback. Run
+		 * 20261215-122305-L2 was sent away 4 s after its own verdict, where a release build goes on. */
+		if (silent >= SILENT_S || (so_client_online_game() && (so_ppc_word(0x00479D30) & 0xFF0000FF) == 0x08000002)) {
+			SoSocketStats st;
+			so_socket_stats_peek(&st);
+			if (st.received != received || so_np_status() != SO_NP_CONNECTED) {
+				if (silent >= SILENT_S && st.received != received)
+					so_log("diag: NETWORK BACK after %u s", (unsigned)silent);
+				received = st.received;
+				silent = 0;
+			} else if (++silent == SILENT_S) {
+				so_log("diag: NETWORK SILENT: nothing received for %u s in a match (sent %u, errors %u/%u, dropped %u)",
+					(unsigned)SILENT_S, (unsigned)st.sent, (unsigned)st.send_errors,
+					(unsigned)st.receive_errors, (unsigned)st.send_dropped);
+			} else if (silent == SILENT_HOME_S) {
+				/* (not so_diag_launch_loader: it sends the log out first, and a send may never
+				 * come back from a network in this state) */
+				static const u32 titles[] = { 0x4C554C5A, 0x4A4F4449, 0x48415858 };
+				unsigned i;
+				so_log("diag: still silent after %u s (sent %u, errors %u/%u)", (unsigned)silent, (unsigned)st.sent,
+					(unsigned)st.send_errors, (unsigned)st.receive_errors);
+				so_sleep_us(1000000);
+				for (i = 0; i < sizeof(titles) / sizeof(titles[0]); i++)
+					so_launch_title(0x0001000100000000ULL | titles[i]);
+			}
 		}
 		/* A PowerPC that has stopped takes no exit request: nothing comes back from
 		 * this but a power cycle, unless the kernel starts the next title itself. */

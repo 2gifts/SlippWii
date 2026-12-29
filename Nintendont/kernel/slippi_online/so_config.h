@@ -153,27 +153,18 @@ typedef struct {
 	u8 test_read_seek_ms;	/* tests: an online read's seek in ms (0: 2) */
 	u8 test_read_pace;	/* tests: online reads at N times 15 MB/s (0: 4) */
 	u8 test_no_frozen_assume;	/* tests: wait in lockstep for the opponent's frozen frames' pads */
-	/* Rollback: savestate copies go on in the background while the game runs, its pages
-	 * write-protected until copied (tools/rollback/rollback.c, bg_*). 0 off, 1 on, 2 (default)
-	 * on while the ping is at least rollback_bg_ping_ms (80: a 30 ms connection reads 70 ms here, a 45 ms one 100): at 90 ms ping they halved the hitches
-	 * a capture card saw, at 60 ms they cost about one in 12 minutes (2026-11-07). */
 	u8 rollback_direct;	/* frames on the screen a refresh sooner (so_exi.c, direct_wanted): 0 never; 1 while the game's frames fit, with the skip in the countdown under rollback_direct_ping_ms; 2 the same, the skip in the countdown at any ping; 3 always */
 	u16 rollback_direct_ping_ms;
 	u16 rollback_direct_try_ms;
 	u16 rollback_direct_early_ms;	/* and up to this much over it, the game begun with the pad read an answer earlier (8.3 ms more: rollback.c, direct_track's step 1); 0: none */	/* and up to this much over it, only against an opponent whose last game was counted and fits (so_pads.h, so_direct_mode); 0: no such band */
-	u8 rollback_bg_saves;
-	u16 rollback_bg_ping_ms;
-	/* Rollback: staying level with the opponent (fine_sync) by reading the pad earlier first, up to
-	 * 8 ms before the retrace, and only then by frames ending a line early (rollback.c, vi_nudge).
-	 * 1 (default) so, 0 frames ending early only, 2 (tests) the pad read earlier only. */
-	u8 rollback_nudge_poll;
 	/* Tests: the pad read 15 ms before the retrace, after the SI's first answer of the field, which it
 	 * then plays (rollback.c, POLL_ANSWER_BEFORE): 8.3 ms more lag, 8 ms more for each frame's work. */
 	u8 rollback_answer_early;
+	/* Tests: staying level with the opponent by reading the pad earlier (so_exi.c, fine_sync): the earliest, us before
+	 * the retrace (0: the engine's 8000); behind by the second (us, by the Wii's reckoning) it starts, ahead of
+	 * minus the third it stops (0: 2500 and 1500) */
 	u16 rollback_sync_most_us;
-	/* staying level: behind by this much (us, by the Wii's reckoning) it starts, ahead of
-	 * minus this it stops (0: 2500 and 1500); frames end early 2 ms past the start */
-	u16 rollback_nudge_on_us, rollback_nudge_off_us;	/* the earliest it reads the pad for that (0: the engine's 8000) */
+	u16 rollback_nudge_on_us, rollback_nudge_off_us;
 	u8 input_suggestions;	/* (3.7.0) predict an opponent's inputs with their input suggestions, as Slippi Dolphin: 1 (default), 0 never */
 	u8 chat;	/* quick chat: 1 on (Slippi's default), 2 in Direct only, 0 off (so_exi.c, chat_on) */
 	u8 rumble;	/* controller rumble in online play (default on; rumble.txt, set on the
@@ -190,12 +181,16 @@ typedef struct {
 	 * late, so rollback predicts (and rolls back) every frame */
 	u8 test_lag_frames;
 	u8 multi_delay_room_ms;	/* more than one opponent: the delay's room past the one-way time (so_exi.c, lobby_delay) */
-	u8 multi_stream;	/* more than one opponent: the game's replay data goes to a mirroring PC a send a frame (1),
-				 * one send in this many ms (2 to 250), or not while the game runs (0)
+	u8 multi_stream;	/* an online game: its replay data goes to a mirroring PC a send a frame (1),
+				 * one send in this many ms (2 to 250), or not while a game with more than one opponent runs (0)
 				 * (SlippiNetwork.c, streamHolds) */
 	u8 multi_hold_ms;	/* more than one opponent, waiting: an input late by up to this is waited for within
 				 * the refresh, not a refresh later (so_exi.c, multi_hold) */
 	u8 test_multi_rollback;	/* tests: roll back against more than one opponent too (so_exi.c, rollback_wanted) */
+	u8 test_hand;		/* tests: the bot plays as a hand on a controller (run_sweep.py --hand), and the input suggestions'
+				 * SI answers are that controller's (so_exi.c, hand_pad) */
+	u8 test_pad_record;	/* tests: each poll whose pad is not the controller's answer at the game's read is
+				 * logged, with the answer and the pad (so_suggest.h, SoPadRecord) */
 	/* tests: every 5 s, the opponent's inputs held back this long, as in a
 	 * lag spike: the game predicts to the rollback limit, waits there, then
 	 * rolls back the most it can */
@@ -233,11 +228,20 @@ typedef struct {
 				 * bad moment does (ISO.c: the read is tried again) */
 	u8 test_disc_no_retry;	/* tests: with test_disc_fail, a failed read as before 1.8.1: not tried again, FatFS's
 				 * error kept, the next read from where this one should have ended */
-	u16 test_mark_page;	/* tests: this MEM1 page's mark is set at boot, as a session before may have left it
-				 * (so_exi_scratch_boot; 1017, 0x803F9: the HUD's table, written at the countdown's end) */
 	/* How long a poll waits for an input not here yet before the game predicts it:
 	 * see input_wait in rollback.c. 0: predict at once, as Slippi Dolphin does. */
 	u8 rollback_wait_ms;
+	u8 rollback_early;	/* 1: a rollback's renewal early, in the frame before's idle time (rollback.c, rb_idle) */
+	/* A rollback's frames run again with the opponent's inputs that came while it ran (rollback.c, rb_refresh;
+	 * so_np_publish_refresh): 0 off; 1 a frame's own input only; 2 that, and the frames after the newest one
+	 * predicted from it, as Slippi predicts */
+	u8 rollback_refresh;
+	u8 rollback_skipcap;	/* a heavy rollback pass's capture left out (rollback.c, skip_capture): 0 none; 1 its new frame's;
+				 * 2 X+1's when its input came during the rollback (rollback_refresh), else the new frame's; in passes
+				 * of 4 loops and more the new frame's, when the pass runs late; never two frames in a row */
+	/* 1: and the receive thread puts an opponent's pad packet's inputs there too as it comes, before the network
+	 * thread takes it (so_netplay.c, early_put): still only predictions to the game */
+	u8 rollback_refresh_early;
 	u16 rollback_poll_early_us;	/* the pad read this long before the retrace, to start with and at
 					 * least while there are rollbacks (rollback.c, poll_early_on); 0: at it */
 	u16 rollback_poll_deep_us;	/* and this much more while rollbacks are 2 frames or deeper (2500) */

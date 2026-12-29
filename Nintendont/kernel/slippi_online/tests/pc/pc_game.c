@@ -73,8 +73,10 @@ static void wait_vi(void)
 	u64 now = so_time_us();
 	if (!next_vi_us || now > next_vi_us + 100000)
 		next_vi_us = now;
-	while (slow_every && next_vi_us < now)
-		next_vi_us += vi_us;	/* a missed refresh is gone */
+	while (slow_every && next_vi_us < now) {
+		next_vi_us += vi_us;	/* a missed refresh is gone, and the engine counts it (T_LOST) */
+		so_set_ppc_word(0x1159F500 + 164, so_ppc_word(0x1159F500 + 164) + 1);
+	}
 	if (next_vi_us > now)
 		so_sleep_us((u32)(next_vi_us - now));
 	next_vi_us += vi_us;

@@ -29,14 +29,14 @@ with and help improve the project.
 
 ### How it plays
 
-- **Like a console.** With *Delay Frames* at 1 and a good connection (under about 50 ms of ping),
+- **Like a console.** With *Delay Frames* at 1 and a steady connection (up to about 150 ms of ping),
   a button press reaches the screen exactly when it does on a tournament console (Slippi Nintendont
   with the polling drift fix). A player has confirmed this with their own test equipment on a CRT.
   The details are in [`docs/INPUT_DELAY.md`](docs/INPUT_DELAY.md).
 - **Which delay?** **1**, the one that plays like a console. It starts there. Try **2** only if a high
   ping gives you hitches.
-- **High ping.** From about 90 ms of ping the Wii is near its limit, and you may see brief hitches.
-  Opponents in your region play best.
+- **High ping.** From about 130 ms of ping the heaviest characters (Ice Climbers, Peach) may hitch a few
+  times in a game. Opponents in your region play best.
 - **Your opponent** needs nothing special: they play you like anyone else on Slippi.
 
 ## What you need
@@ -225,7 +225,7 @@ SlippWii checks everything before Melee starts and explains any problem on the T
 - **Black screen after starting SlippWii:** power the Wii off fully (hold the power button), turn it
   on again and start SlippWii from the Homebrew Channel.
 - **Stutters during games:** play opponents in your region. *Show Ping* shows your ping in a game,
-  and from about 90 ms the Wii has little room left. If it stutters at a low ping, send us your
+  and from about 130 ms the Wii has little room left. If it stutters at a low ping, send us your
   logs (see *Reporting problems*).
 - **The game stops and starts whenever your opponent lags:** check the *Memcard Blocks* setting.
   A very large memory card (1019 blocks or more) leaves no room for rollback. The default (251)

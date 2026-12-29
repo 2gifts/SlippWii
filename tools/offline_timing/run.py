@@ -45,6 +45,9 @@ def shipped(boot, address):
 
 def variants():
     boot = (GECKO / 'g_online_boot.bin').read_bytes()
+    extra = GECKO / 'g_online_extra.bin'
+    if extra.exists():
+        boot += extra.read_bytes()
     xfb_wait = shipped(boot, 0x803761F8)      # tools/ppc/xfb_wait.s
     offline_poll = shipped(boot, 0x801A4DA0)  # tools/ppc/offline_poll.s
     if not xfb_wait:
