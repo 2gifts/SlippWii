@@ -233,6 +233,12 @@ int so_mutex_init(SoMutex *m)
 	return 0;
 }
 
+int so_mutex_try(SoMutex *m)
+{
+	(void)m;
+	return 0;	/* (so_np_send_pad_now is the Wii's) */
+}
+
 void so_mutex_lock(SoMutex *m)
 {
 	EnterCriticalSection(&mutexes[m->queue]);
@@ -251,6 +257,11 @@ int so_event_init(SoEvent *e)
 	e->queue = event_count++;
 	return 0;
 }
+
+volatile u32 so_main_loop_waited;
+int so_main_loop_init(void) { return 0; }
+void so_main_loop_wake(void) {}
+int so_main_loop_woken(void) { return 0; }
 
 void so_event_signal(SoEvent *e)
 {
@@ -467,6 +478,12 @@ u32 so_optional_codes(u8 *out, u32 room)
 	return 0;	/* (the loader's settings: none on a PC) */
 }
 
+const u8 *so_online_codes(u32 *len)
+{
+	*len = 0;	/* (codes for the PowerPC) */
+	return 0;
+}
+
 int so_read_file(const char *path, void *buf, u32 size)
 {
 	char full[400];
@@ -488,6 +505,18 @@ void so_capture_main_thread(void)
 int so_set_main_thread_priority(int priority)
 {
 	(void)priority;
+	return 0;
+}
+
+int thread_get_id(void)
+{
+	return (int)GetCurrentThreadId();
+}
+
+int thread_set_priority(int id, unsigned int priority)
+{
+	if (id == thread_get_id())
+		pc_priority = priority;
 	return 0;
 }
 

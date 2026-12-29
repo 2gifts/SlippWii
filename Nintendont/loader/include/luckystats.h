@@ -16,4 +16,10 @@ int LuckyStats_Run(u32 now, int send);
  * account's key does not send it. Says so when a key was there. Instant when nothing is waiting. */
 void LuckyStats_AccountChange(void);
 
+/* The network, the connection and the progress screen (luckystats/ls_core.h: ls_plat_*, ls_request) for
+ * another part of the loader (reports.c): its title, what is said under the progress, and how long all of it
+ * may take. LuckyStats_Return ends that: 1 when B skipped it. */
+void LuckyStats_Lend(const char *title, const char *note, u32 most_ms);
+int LuckyStats_Return(void);
+
 #endif

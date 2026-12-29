@@ -52,7 +52,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools/sweep'))
 import sign_update  # noqa: E402
 import wii_boot  # noqa: E402
-import decode_marker  # noqa: E402
+import capture_card  # noqa: E402
 
 INC = ROOT / 'Nintendont/loader/source/update_test.inc'
 DOL = ROOT / 'Nintendont/loader/loader.dol'
@@ -174,9 +174,7 @@ def one_run(args, srv, dol, label, url, extra, expect):
     for old in OUT.glob(f'{label}-*.png'):
         old.unlink()
     srv.reports.clear()
-    shots = subprocess.Popen([decode_marker.FFMPEG, '-y', '-loglevel', 'error', '-f', 'dshow', '-rtbufsize', '100M',
-                              '-vcodec', 'mjpeg', '-video_size', '720x480', '-framerate', '25', '-i', f'video={args.device}',
-                              '-vf', 'fps=1/3', '-t', '75', str(OUT / f'{label}-%02d.png')],
+    shots = subprocess.Popen(capture_card.still_cmd(args.card, OUT / f'{label}-%02d.png', '-vf', 'fps=1/3', '-t', '75'),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     start = time.time()
     with socket.create_connection((args.wii_ip, wii_boot.WIILOAD_PORT), timeout=10) as s:
@@ -215,8 +213,10 @@ def main():
     ap.add_argument('--zip', default=str(ROOT / 'dist/SlippWii-v1.4.0.zip'), help="SlippWii 1.4.0's zip as published")
     ap.add_argument('--old-zip', default=str(ROOT / 'dist/SlippWii-v1.3.1.zip'), help="replace: an older release's zip")
     ap.add_argument('--skip-build', action='store_true', help="send build/update-wii-test/loader-test.dol and use its key again")
-    ap.add_argument('--device', default='AV TO USB2.0', help='the capture device (DirectShow name)')
+    ap.add_argument('--capture-card', default='auto', choices=['auto', *capture_card.CARDS],
+                    help='the capture card (tools/sweep/capture_card.py); auto takes the one plugged in')
     args = ap.parse_args()
+    _, args.card = capture_card.pick(args.capture_card)
 
     OUT.mkdir(parents=True, exist_ok=True)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:

@@ -248,6 +248,12 @@ void so_mutex_lock(SoMutex *m)
 	mqueue_recv(m->queue, &token, 0);
 }
 
+int so_mutex_try(SoMutex *m)
+{
+	struct ipcmessage *token;
+	return mqueue_recv(m->queue, &token, 1) >= 0;
+}
+
 void so_mutex_unlock(SoMutex *m)
 {
 	mqueue_send(m->queue, (struct ipcmessage *)1, 0);
@@ -306,6 +312,60 @@ int so_event_wait(SoEvent *e, u32 timeout_us)
 	return signalled;
 }
 
+/* ---- the main loop's sleep ----------------------------------------------- */
+
+#define WOKEN_TICKS 570u	/* 300 us */
+static SoEvent main_wake;
+static volatile u32 main_wake_ready, woken_hw;
+volatile u32 so_main_loop_waited;
+
+int so_main_loop_init(void)
+{
+	int res = so_event_init(&main_wake);
+	main_wake_ready = res >= 0;
+	return res;
+}
+
+void so_main_loop_nap(u32 us)
+{
+	struct ipcmessage *msg;
+	s32 timer;
+	if (!main_wake_ready || us <= 20) {
+		udelay((int)us);
+		return;
+	}
+	/* (so_event_wait, but for the timer that cannot be had: the loop may not stop for that) */
+	timer = TimerCreate((int)us, 0, main_wake.queue, (int)EVENT_TIMEOUT);
+	if (timer < 0) {
+		so_timer_failures++;
+		return;
+	}
+	mqueue_recv(main_wake.queue, &msg, 0);
+	TimerDestroy(timer);
+	while (mqueue_recv(main_wake.queue, &msg, 1) >= 0)
+		;
+	main_wake.pending = 0;
+}
+
+void so_main_loop_wake(void)
+{
+	if (!so_main_loop_waited || !main_wake_ready)
+		return;
+	woken_hw = read32(HW_TIMER) | 1;
+	so_event_signal(&main_wake);
+}
+
+int so_main_loop_woken(void)
+{
+	u32 at = woken_hw;
+	if (!at)
+		return 0;
+	if (so_main_loop_waited && read32(HW_TIMER) - at < WOKEN_TICKS)
+		return 1;
+	woken_hw = 0;
+	return 0;
+}
+
 /* ---- threads ------------------------------------------------------------- */
 
 /* do_thread_create (global.h) passes the entry point through one shared word
@@ -350,7 +410,7 @@ s32 so_thread_start(u32 (*entry)(void *), void *arg, void *stack_top, u32 stack_
 
 /* ---- logging ------------------------------------------------------------- */
 
-#define LOG_LINES 56
+#define LOG_LINES 54
 #define LOG_LINE_SIZE 160
 
 static struct {
@@ -565,6 +625,13 @@ u32 SlippWiiOptionalCodes(u8 *out, u32 room, int screen);	/* Patch.c */
 u32 so_optional_codes(u8 *out, u32 room)
 {
 	return SlippWiiOptionalCodes(out, room, 1);
+}
+
+const u8 *SlippWiiOnlineCodes(u32 *len);	/* Patch.c */
+
+const u8 *so_online_codes(u32 *len)
+{
+	return SlippWiiOnlineCodes(len);
 }
 
 static SoMutex fs_mutex;

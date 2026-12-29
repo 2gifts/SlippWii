@@ -69,10 +69,13 @@ int ls_drop(int devs, int *dropped);
 
 /* ---- ls_http.c ---- */
 
+enum { LS_TO_STORAGE = 1, LS_TO_REPORTS };	/* (LS_TO_REPORTS: the problem reports' inbox, reports/rep_core.c) */
+
 typedef struct {
 	const char *host;
 	uint16_t port;
-	int storage;		/* the file store's authorities, not the site's */
+	int storage;		/* 0: the site; LS_TO_STORAGE, LS_TO_REPORTS: theirs are other authorities, and their
+				 * answer is its status only */
 	const char *method, *path;
 	const char *headers;	/* more lines, each with its "\r\n" */
 	const char *content_type;
@@ -80,6 +83,7 @@ typedef struct {
 	uint32_t body_len;
 	void *file;
 	const uint8_t *secret;	/* the key: its hash is in the connection's random numbers */
+	uint32_t now;		/* seconds since 1970, for the certificates' dates; 0: by the console's clock */
 } LsRequest;
 
 typedef struct {

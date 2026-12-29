@@ -14,8 +14,10 @@
 #include "so_mq.h"
 #include "so_netplay.h"
 #include "so_prefetch.h"
+#include "so_ranked_day.h"
 #include "so_ranked_job.h"
 #include "so_report.h"
+#include "so_sched.h"
 #include "so_socket.h"
 #include "so_platform.h"
 #include "so_suggest.h"
@@ -27,7 +29,13 @@
 
 /* (3.7.0) input suggestions, the sending side: its state (see suggest_on_poll) */
 static SoSuggestSend suggest_send;
+static SoPadRecord pad_record;	/* (tests: test_pad_record) */
 static u32 suggest_poll_hw, suggest_done_hw, suggest_logged;
+#define ENGINE_GAME_FRAMES 0x1159F500	/* (T_GAME_FRAMES) */
+#define ENGINE_TICK (ENGINE_GAME_FRAMES + 168)	/* (T_TICK: the same, in a line the kernel writes no word of) */
+#define ENGINE_POLL_HW (ENGINE_GAME_FRAMES + 104)
+static u32 last_poll_hw;	/* ENGINE_POLL_HW of the last refresh whose 0xB0 (or early-renewal 0xE0) completed */
+static u32 rest_us;	/* the main loop's next sleep, if not 0 (so_exi_loop_nap) */
 static u8 suggest_port;
 static u32 snap_hw, snap_hi, snap_lo;	/* (suggest_snap) */
 static u8 snap_ok, snap_pad[8];
@@ -280,7 +288,17 @@ static struct {
 		s32 delay_from;	/* the first of the delay frames' pads not sent yet */
 		SoLocalPad pad;
 	} pend;
+	/* What a poll leaves until its pad is on its way (do_later): the second packet's steer, the pad's suggestion. */
+	struct {
+		u8 steer, suggest, resp, port;
+		s32 frame, behind, pad_frame;
+		u8 pad[SO_SUGGEST_PAD];
+	} later;
 	int answer_read;	/* the game read the last answer */
+	u8 b0_done_pending;	/* last_poll_hw is b0_hw once this 0xB0's read completes */
+	u32 b0_hw;	/* ENGINE_POLL_HW as this 0xB0 came, the game waiting for it: its own refresh. Read once the
+			 * game runs on, it may be the next one's already, whose 0xB0 would then wait for the loop's sleep */
+	u8 b0_ack_pending;	/* arm B0-to-next-EXI gap timer once 0xB0's read completes */
 
 	/* This game's netcode, logged when it ends: frames played, polls
 	 * answered SKIP (each one a whole frame the game waited), frames that
@@ -300,7 +318,7 @@ static struct {
 		u32 slow_polls, max_gap_us;
 		u32 gap_logs;	/* "poll gap" lines so far */
 		/* the polls over 20 ms after the one before, in play: frame << 8 | ms (the report's) */
-		u32 slow_at[24], slow_n;
+		u32 slow_at[12], slow_n;
 		/* In rollback games: how far each 0xB0 poll came from a 60th of a
 		 * second after the last (Slippi sends the inputs from the controller
 		 * alarm, every 60th): within 0.5, 1, 2, 4, 8 ms, more */
@@ -326,12 +344,12 @@ static struct {
 		u64 early_us;	/* when the early pad came: its poll's real time */
 		u32 frozen_advances;
 		u32 predicted, limit_stalls, sync_skips, advances;
-		/* Time the game has fallen behind the clock (catch_up), the frames
-		 * made up so far, and whether the next poll is an advance's extra one */
-		s32 behind_us;
+		/* Refreshes the game lost in rollbacks (catch_up): the engine's count
+		 * at frame 120, those lost since and made up (by catch_up or the time sync),
+		 * catch_up's advances and its last */
+		u32 lost_base, lost, lost_done;
 		u32 caught_up;
 		s32 caught_up_frame;
-		int extra_poll;
 		/* The offset from the opponent (time_sync_advance), summed every 30
 		 * frames for the fine sync and the report, and the frames the fine
 		 * sync advanced */
@@ -341,15 +359,22 @@ static struct {
 		 * waited for came (ms after it: under 1/2/3/4/6/8/12/16, more), how many a hold took in */
 		u64 late_t0;
 		u32 late[9], holds;
-		u32 nudging, nudges, nudges_far;
+		u32 nudging, nudges, nudges_far;	/* fine_sync: behind (2: by over SYNC_BEHIND_FAR_US), how often */
 		u32 frozen_assumed;	/* frames run on the opponent's frozen pads, not yet here */
-		int reported;	/* its end logged (CMD_REPORT_GAME); its last frames still run */	/* fine_sync: asked (2: frames ending early too), how often */
+		int reported;	/* its end logged (CMD_REPORT_GAME); its last frames still run */
 		/* Pads sent ahead of their 0xB0 (CMD_EARLY_PAD): the frame and the pad
 		 * still to come in a 0xB0, how many, how many its 0xB0 did not match;
 		 * and the last 0xB0's finalized frame and checksum, which they carry */
 		s32 early_frame;
 		u8 early_pad[SO_PAD_SIZE];
 		u32 early_pads, early_wrong;
+		/* A renewal the engine made early, for a rollback (rollback.c, rb_idle; bit 7 of its delay): its pad,
+		 * held back until the engine's 0xE0 brings the one read at the usual moment; how many */
+		s32 er_frame;
+		SoLocalPad er_pad;
+		u8 er_port;	/* (its 0xB0's controller port: the 0xE0 has none) */
+		u32 er_polls, er_offs;	/* (and rollbacks put off to the next frame's: er_put_off) */
+		u32 er_word_frame, er_odd;	/* (the last 0xB0's frame (on_early_pad); 0xE0s not an early renewal's, logged) */
 		s32 last_finalized;
 		u32 last_checksum;
 		/* Desync detection (check_sums) */
@@ -361,6 +386,13 @@ static struct {
 		u8 setup_said;	/* say_setup's line is in the log */
 		u8 gone_said;	/* a bit an opponent: fill_gone's line is */
 		u8 left_said;	/* every opponent gone in the middle of the game: kept for a report */
+		SoDirectGame direct;	/* the ping's part of the engine's word, this game (direct_wanted) */
+		u32 direct_mode;	/* direct_wanted as last told (direct_tell) */
+		s32 file_frame;			/* the last frame polled when the game was handed a file, 0 none (ack_late) */
+		u8 startup_hold_1f;		/* DIRECT_HOLD_1F (T_DIRECT bit 11): hold 1 refresh at poll_early_on */
+		SoStartOffsets start_offsets;	/* what that goes by */
+		u8 startup_hold_logged;		/* intentional countdown hold gap excluded once from slow_polls */
+		SoB0GapHist b0_gap;	/* B0-to-next-EXI inter-arrival histogram */
 	} game;
 	int initialised;
 	SoStartWatch start;	/* a game set up and not yet polled (so_exi_start_watch) */
@@ -368,6 +400,7 @@ static struct {
 	u8 multi_more;	/* more than one opponent: frames added to the delay after a game that waited (lobby_delay) */
 	int drive_runs;	/* the drive's runs since the last game still to log, a line a poll */
 	u8 poll_delay;	/* the last 0xB0's delay (diagnostics: a change is logged) */
+	u8 direct_was;	/* so_direct_band() state of the last game (bit 7 = step 1), reset between connections */
 	u8 rng_bits[16], rng_left;	/* (3.6.5) random bytes for RXB_NEXT_RNG, one an answer */
 	/* so_prefetch may use the engine's scratch again: once this game is over, and
 	 * the engine (when it was asked to run) has reported, so is done with it */
@@ -514,6 +547,10 @@ static void cleanup(void)
 	x.last_frame = 0;	/* the next frame 1 starts a game */
 	so_sw_clear(&x.start);
 	x.multi_more = 0;	/* (a new lobby starts from its ping again) */
+	x.direct_was = 0;
+	last_poll_hw = 0;
+	x.b0_done_pending = 0;
+	x.b0_ack_pending = 0;
 }
 
 /* ---- 0xEF PING_DISPLAY ----------------------------------------------------- */
@@ -860,6 +897,14 @@ static void late_note(u32 ms)
  * a few ms fit. The client lock is held, and given up while waiting: the network thread brings the
  * input. */
 static s32 visible_head(int i, s32 frame, u64 now);
+
+/* Opponent i has left, and the game goes on without it. (3.6.5: only once its last input is settled: until then the
+ * others' reports may still add to its inputs, so it is waited for like anyone.) */
+static int gone_for_good(int i)
+{
+	return !so_np_player_active(so_np_remote_player_idx(i)) && (!next_mode() || so_np_despawn_frame(i));
+}
+
 static int multi_hold(s32 frame, s32 *heads, int remotes, u64 t_in)
 {
 	u32 hold = so_client_config()->multi_hold_ms * 1000u;
@@ -870,7 +915,7 @@ static int multi_hold(s32 frame, s32 *heads, int remotes, u64 t_in)
 		u64 now;
 		ok = 1;
 		for (i = 0; i < remotes; i++)
-			if (heads[i] < frame && so_np_player_active(so_np_remote_player_idx(i)))
+			if (heads[i] < frame && !gone_for_good(i))
 				ok = 0;
 		now = so_time_us();
 		if (ok) {
@@ -939,11 +984,16 @@ static int rollback_wanted(void)
 static void reset_game(void)
 {
 	memset(&x.game, 0, sizeof(x.game));
+	last_poll_hw = 0;
+	x.b0_done_pending = 0;
+	x.b0_ack_pending = 0;
 	if (sums)
 		memset(sums, 0, sizeof(*sums) * SUMS);
 }
 
 static void say_last(void);
+static void echo_report(void);
+static void mq_note(s32 frame, int judged);
 
 /* This game's numbers, when it ends: its frames and waits, its pacing, the
  * checksums compared, and with rollback its predictions and time sync. */
@@ -959,8 +1009,12 @@ static void log_game(int keep)
 		reset_game();
 		return;
 	}
-	if (x.game.frames < 300) {	/* the results screen's polls, not a game */
-		reset_game();
+	if (x.game.frames < 300) {	/* the results screen's polls, not a game (or one just begun: its steer ends too) */
+		so_np_ack_back(0);
+		if (keep)
+			x.game.reported = 1;
+		else
+			reset_game();
 		return;
 	}
 	us = so_time_us() - x.game.start_us;
@@ -1009,16 +1063,47 @@ static void log_game(int keep)
 			(unsigned)st.send_hist[1], (unsigned)st.send_hist[2], (unsigned)st.send_hist[3], (unsigned)st.send_hist[4],
 			(unsigned)st.send_hist[5]);
 	}
+	{
+		SoSendStages ss;
+		so_socket_take_send_stages(&ss);
+		if (ss.count) {
+			u32 n = ss.count;
+			u32 ni = ss.txq_count[0], na = ss.txq_count[1];
+			so_log("game pad stages (%u): q->net %u/%u, enet %u/%u, txq %u/%u, sendto %u/%u, tot %u/%u us",
+				(unsigned)n,
+				(unsigned)(ss.sum_us[0] / n), (unsigned)ss.max_us[0],
+				(unsigned)(ss.sum_us[1] / n), (unsigned)ss.max_us[1],
+				(unsigned)(ss.sum_us[2] / n), (unsigned)ss.max_us[2],
+				(unsigned)(ss.sum_us[3] / n), (unsigned)ss.max_us[3],
+				(unsigned)(ss.sum_us[4] / n), (unsigned)ss.max_us[4]);
+			so_log("game pad txq split: idle %u (%u/%u us), ack_busy %u (%u/%u us)",
+				(unsigned)ni, (unsigned)(ni ? ss.txq_sum_us[0] / ni : 0), (unsigned)ss.txq_max_us[0],
+				(unsigned)na, (unsigned)(na ? ss.txq_sum_us[1] / na : 0), (unsigned)ss.txq_max_us[1]);
+		}
+	}
+	if (x.game.b0_gap.count)
+		so_log("game b0->exi (<250/500/1k/2k/2k+ us): %u %u %u %u %u (min %u us cmd %02x)",
+			(unsigned)x.game.b0_gap.hist[0], (unsigned)x.game.b0_gap.hist[1],
+			(unsigned)x.game.b0_gap.hist[2], (unsigned)x.game.b0_gap.hist[3],
+			(unsigned)x.game.b0_gap.hist[4], (unsigned)x.game.b0_gap.min_us,
+			(unsigned)x.game.b0_gap.min_cmd);
 	if (x.game.rb)
-		so_log("game input timing: 0xB0 polls a 60th apart, within 0.5/1/2/4/8 ms/more: %u %u %u %u %u %u; %u pads sent ahead",
-			(unsigned)x.game.spacing[0], (unsigned)x.game.spacing[1], (unsigned)x.game.spacing[2],
+		so_log("game input timing: 0xB0 polls a 60th apart, within 0.5/1/2/4/8 ms/more: %u %u %u %u %u %u; %u pads sent ahead; "
+			"%u renewals early, %u rollbacks put off a frame", (unsigned)x.game.spacing[0], (unsigned)x.game.spacing[1], (unsigned)x.game.spacing[2],
 			(unsigned)x.game.spacing[3], (unsigned)x.game.spacing[4], (unsigned)x.game.spacing[5],
-			(unsigned)x.game.early_pads);
+			(unsigned)x.game.early_pads, (unsigned)x.game.er_polls, (unsigned)x.game.er_offs);
 	so_np_suggest_report();
+	so_np_refresh_report();
 	if (next_mode() && x.game.rb && so_np_suggest_on())
 		so_log("game suggestions sent: %u; the controller's answer made the game's pad in %u of %u polls (%u not taken in "
 			"time; at the 0xB0 itself %u)", (unsigned)suggest_send.sent, (unsigned)suggest_send.agreed,
 			(unsigned)suggest_send.polls, (unsigned)suggest_send.unknown, (unsigned)suggest_send.late_agreed);
+	if (so_client_config()->test_pad_record && x.game.rb)
+		so_log("game pad record: %u polls: the answer at the read %u, the answer before %u, neither %u, not sampled %u",
+			(unsigned)pad_record.polls,
+			(unsigned)pad_record.kinds[SO_PAD_SAME], (unsigned)pad_record.kinds[SO_PAD_BEFORE],
+			(unsigned)pad_record.kinds[SO_PAD_OTHER], (unsigned)pad_record.kinds[SO_PAD_UNKNOWN]);
+	so_pad_record_reset(&pad_record);
 	so_suggest_send_reset(&suggest_send);
 	suggest_poll_hw = suggest_done_hw = suggest_logged = snap_hw = 0;
 	so_log("game checksums: %u frames compared with the opponent's, %u differ%s (first at frame %d: %08x/%08x); "
@@ -1035,8 +1120,12 @@ static void log_game(int keep)
 			(unsigned)x.game.advances, (unsigned)x.game.fine_advances, (unsigned)x.game.frozen_advances,
 			(unsigned)x.game.caught_up, x.game.offset_n ? (int)(x.game.offset_sum / x.game.offset_n) : 0);
 	if (x.game.rb)
-		so_log("game staying level: %u times behind, %u of them far enough for frames ending early",
-			(unsigned)x.game.nudges, (unsigned)x.game.nudges_far);
+		so_log("game staying level: %u times behind, %u of them by over 4.5 ms; "
+			"refreshes lost in rollbacks %u, made up %u",
+			(unsigned)x.game.nudges, (unsigned)x.game.nudges_far,
+			(unsigned)x.game.lost, (unsigned)x.game.lost_done);
+	if (x.game.rb)
+		echo_report();
 	{
 		char line[150];
 		int len = so_snprintf(line, sizeof(line), "game rollback depth needed (frames 0..8+):"), i;
@@ -1046,14 +1135,16 @@ static void log_game(int keep)
 	}
 	if (x.game.mq.intervals) {	/* (two lines: a log line holds 150 characters) */
 		const SoMq *q = &x.game.mq;
-		u32 n = q->game_depth_samples ? q->game_depth_samples : 1, d = (u32)((u64)q->game_depth_sum * 100 / n);
+		u32 n = (q->game_depth_samples ? q->game_depth_samples : 1) * SO_FRAME_US;
+		u32 d = (u32)(q->game_depth_us * 100 / n), own = (u32)(q->game_ahead_us * 100 / n);
 		so_log("game quality (Slippi's rule): %u intervals, delay %u, debt at most %d of %d, %d at the end, depth %u.%02u; Ranked: %s (frame %d)",
 			(unsigned)q->intervals, (unsigned)q->delay, (int)q->max_debt, SO_MQ_TERMINATE_DEBT, (int)q->debt,
 			(unsigned)(d / 100), (unsigned)(d % 100), q->verdict ? "ended" : "not ended", (int)q->verdict_frame);
-		so_log("game quality, unhealthy intervals: time %u/%u/%u, depth %u/%u/%u (mild/bad/severe), stalls %u short, %u with an event (%u events)",
+		so_log("game quality, unhealthy intervals: time %u/%u/%u, depth %u/%u/%u (mild/bad/severe), stalls %u short, %u with an event (%u events); own lead %u.%02u",
 			(unsigned)q->tiers[SO_MQ_TIME][1], (unsigned)q->tiers[SO_MQ_TIME][2], (unsigned)q->tiers[SO_MQ_TIME][3],
 			(unsigned)q->tiers[SO_MQ_DEPTH][1], (unsigned)q->tiers[SO_MQ_DEPTH][2], (unsigned)q->tiers[SO_MQ_DEPTH][3],
-			(unsigned)q->tiers[SO_MQ_STALLS][1], (unsigned)q->tiers[SO_MQ_STALLS][2], (unsigned)q->stall_events);
+			(unsigned)q->tiers[SO_MQ_STALLS][1], (unsigned)q->tiers[SO_MQ_STALLS][2], (unsigned)q->stall_events,
+			(unsigned)(own / 100), (unsigned)(own % 100));
 	}
 	if (x.game.waits_logged) {
 		char line[150];
@@ -1081,10 +1172,12 @@ static void log_game(int keep)
 		desync->over = 1;
 	else
 		so_logfile_report_end();
-	if (keep)
+	if (keep) {
 		x.game.reported = 1;
-	else
+		so_np_ack_back(0);	/* (its last frames are not steered) */
+	} else {
 		reset_game();
+	}
 }
 
 static void check_sums(s32 finalized, u32 checksum, int remotes)
@@ -1141,21 +1234,112 @@ static void check_sums(s32 finalized, u32 checksum, int remotes)
  * wait out up to 5 frames when ahead by over 10 ms; after that, when behind
  * by over a frame and 10 ms, run up to 3 frames twice (one every 5 frames).
  * The client lock is held. */
-#define ENGINE_VI_NUDGE (0x1159F500 + 24)	/* (T_VI_NUDGE) */
-#define ENGINE_BG_SAVES (0x1159F500 + 56)	/* (T_BG_SAVES) */
+#define ENGINE_SYNC_EARLY (0x1159F500 + 24)	/* (T_SYNC_EARLY) */
 #define ENGINE_DIRECT (0x1159F500 + 28)	/* (T_DIRECT) */
-#define SKIP_LEAVE_US 3000
+#define DIRECT_HOLD_1F 0x800u		/* T_DIRECT bit 11: hold 1 refresh at poll_early_on (f40) */
+#define ENGINE_NET_LATE (0x1159F500 + 12)	/* (T_NET_LATE) */
+#define ENGINE_REFRESH 0x1159FE40	/* (T_REFRESH: the opponent's inputs for a rollback's frames, so_np_publish_refresh; to 0x1159FF60,
+				 * and the receive thread's (T_EARLY) 0x1159FF60-0x1159FF80 and 0x1159FFC0-0x115A0000) */
+/* The start's steer. A game mostly begins with the Wii 10 to 25 ms ahead of where it settles
+ * (about 4 ms by this reading), and Dolphin takes that back at a speed of 1% for every 50 ms it
+ * reads itself behind: 7 to 10 s, in which the Wii predicts a frame deeper. Dolphin times its
+ * ping by the frame an ack names, so an ack for an older frame reads there as 8.3 ms further
+ * behind each. For the game's first seconds the acks name the frame that makes Dolphin take back
+ * in its next 30 frames what is left to STEER_TO_US, and no more: a game brought behind
+ * Dolphin's own reading stays there (it does not slow down when ahead by under 8 ms). Dolphin
+ * decides every 30 frames by the middle of its last 30 readings, and runs frames in one go when
+ * behind by over 26.7 ms after frame 120: from there on it is kept under 22. */
+static SoStartSteer steer;
+static SoEchoSteer echo;	/* (so_pads.h, so_echo_steer: the gap's rule, and what a lag spike does not count) */
+static u32 direct_word(void);
+static int startup_high_ping(s32 frame);
+/* How much earlier the pad is read from the engine's tick 40 on (rollback.c, poll_early_on): at step 1 the
+ * answer before, half a millisecond more a refresh from there (POLL_ANSWER_BEFORE, POLL_STEP_UP) */
+static s32 startup_poll_early_us(void)
+{
+	const SoConfig *c = so_client_config();
+	s32 us;
+	if (!c->rollback_poll_early_us)
+		return 0;
+	if (direct_word() & 0x400)
+		return 15000;
+	us = (s32)c->rollback_poll_early_us + (s32)c->rollback_poll_deep_us;
+	if (us < 2000)
+		us = 2000;
+	if (us > 7000)
+		us = 7000;
+	return us;
+}
+static s32 steer_coming(void)	/* (what Dolphin takes back by what it has read so far) */
+{
+	return so_start_steer_coming(&steer);
+}
+static void start_steer(s32 frame)
+{
+	u8 prev_k = steer.k;
+	s32 poll_shift = startup_poll_early_us();
+	int k;
+	if ((direct_word() & DIRECT_HOLD_1F) && poll_shift > 0)
+		poll_shift -= SO_FRAME_US;
+	steer.ahead = echo.to;
+	k = so_start_steer_step(&steer, frame, so_np_newest_offset_us(), so_echo_hold(&echo),
+		poll_shift, startup_high_ping(frame));
+	if (k < 0)
+		return;
+	if (frame <= SO_STEER_LAST && so_client_config()->test_control && (k || prev_k))
+		so_log("steer %d: %d, %d a frame, back %d", (int)frame, (int)steer.x, (int)steer.rate, k);
+	so_np_ack_back(k);
+}
+
+/* A lag spike toward the opponent: our pads held on their way, which its inputs never show (they keep
+ * coming). Seen as our oldest pad not yet acked 50 ms past the smoothed round trip, as so_net_deep takes a
+ * spike of 50 ms over the ping the other way (depth_note). The engine reads the frame of the last poll that found it
+ * so (T_NET_LATE): a network event, for the late frames that follow (rollback.c, NET_GRACE).
+ * And a file handed to the game in play, a transformation of Pokemon Stadium's: 300 KB in one frame, and heavier
+ * frames after it. As a spike, no measure of whether the game fits its step: of 5 games on Stadium that took the
+ * 8 ms step in the night of 2026-12-26 two did 25 and 27 frames after its file (one of them Luigi's), one within DIRECT_STEP_WINDOW of it.
+ * (rollback.c's load_waits is for the disc's own loads: these never wait there.) */
+#define ACK_LATE_US 50000
+static void ack_late(s32 frame)
+{
+	if (so_np_unacked_over_us(0) > ACK_LATE_US || (x.game.file_frame && (u32)(frame - x.game.file_frame) <= 2))
+		so_set_ppc_word(ENGINE_NET_LATE, (u32)frame);
+}
+
+/* A game ahead by more than this at its start waits a frame out; 19683 leaves it 3 ms ahead (12350 was
+ * worse: docs/FINDINGS.md) */
+#define SKIP_AT_US 19683
+static s32 fresh_sum;
+static u8 fresh_n;
 static int time_sync_skip(s32 frame)
 {
-	if (frame % TIME_SYNC_INTERVAL == 0 && !x.game.skipping && frame <= 120) {
-		s32 offset = so_np_time_offset_us();
+	/* At frames 20, 50 and 80, not 30 to 120: players move from frame 84, and the reading at 60
+	 * still has pads of the catching up after the load in it, so the frame was mostly waited out at
+	 * 90, in play (2026-11-22, a capture of the picture: a frame left out at frames 87 to 90 in 3 of
+	 * 8 games at 85 and 100 ms of ping, half of all that was seen there; with a look at 110 too, a
+	 * frame shown twice at 111 in the first game of both runs). At 80 it is a still picture held a
+	 * refresh longer. Never in play: a game that is still ahead there predicts a frame deeper for
+	 * the seconds Dolphin takes to catch up (slow polls of 20 to 22 ms, none of them seen on the
+	 * picture). 30 frames apart, as the reading is the middle of the last 30 pads. */
+	/* (The look at 80 goes by the 10 newest pads alone: the middle of 30 was still climbing there,
+	 * 6.6 ms at frame 60 and 19 at 90 in a game that then ran 19 ms ahead for 3 s.) */
+	if (frame >= 70 && frame < 80) {
+		if (frame == 70)
+			fresh_sum = fresh_n = 0;
+		fresh_sum += so_np_newest_offset_us();
+		fresh_n++;
+	}
+	if ((frame + 10) % TIME_SYNC_INTERVAL == 0 && !x.game.skipping && frame <= 80) {
+		s32 offset = (frame == 80 && fresh_n >= 5 ? fresh_sum / fresh_n : so_np_time_offset_us()) - steer_coming();
+		s32 leave = SKIP_AT_US - FRAME_US;
+		if (frame == 80 && so_client_config()->test_control)
+			so_log("sync 80 %d", (int)offset);
 		/* (not as Dolphin's, over 10 ms: a frame waited out from 10-16 ms ahead left the Wii up
 		 * to 6 ms behind, and the pad read moving earlier from frame 40 on reads as up to 6 ms
-		 * ahead; behind by 3 ms takes frames ending early, which a capture card shows (seen at
-		 * frame 120). So only whole frames that leave it ahead: Dolphin, behind, catches up.) */
-		if (offset > FRAME_US + SKIP_LEAVE_US) {
+		 * ahead, and the Wii then stays behind for seconds. So only whole frames that leave it ahead: Dolphin, behind, catches up.) */
+		if (offset > FRAME_US + leave) {
 			x.game.skipping = 1;
-			x.game.to_skip = (offset - SKIP_LEAVE_US) / FRAME_US;
+			x.game.to_skip = (offset - leave) / FRAME_US;
 			if (x.game.to_skip > 5)
 				x.game.to_skip = 5;
 		}
@@ -1175,118 +1359,164 @@ static int time_sync_skip(s32 frame)
  * inputs reach the opponent that much later every frame (more rollbacks for them
  * than against a PC; measured: 5.5 ms, 2.7 times the rollbacks at 30 ms).
  *
- * The Wii nudges too: while it is behind its frames end a line early
- * (vi_nudge in rollback.c), bringing it back at about 2 ms a second. Advancing a
- * frame stays for a real loss of time, over FINE_SYNC_FAR_US on average over 2 s:
- * a frame the player does not see, and then 2 s of the opponent catching up. */
+ * So the Wii, while behind, reads its pad earlier, a line a frame (sync_early in rollback.c: at the
+ * opponent that is the same as a Wii that runs faster, and no picture shows it); the second pad packet
+ * has the PC run a little slower (so_echo_pull). Advancing a frame stays for a real loss of time, over
+ * FINE_SYNC_FAR_US on average over 2 s: a frame the player does not see, and then 2 s of the opponent
+ * catching up. */
 /* (behind by 1 ms on, 0.3 off: Dolphin reads itself at about the opposite, 0.3 ahead, its noise
  * puts it behind often, and it runs faster whenever it is, proportionally (100.012% on average,
- * some 70 ppm): the Wii followed it all game, and once the pad read was at its earliest, frames
- * ended early. 2.5 and 1.5: Dolphin less often behind, 30 ms one way, 12 games: capture odd
- * steps 10 -> 1, the Wii's inputs at the PC no later (2.6 -> 1.8 ms); 45 ms: 2 -> 0.) */
-#define VI_NUDGE_ON_US 2500
-#define VI_NUDGE_OFF_US 1500
-/* First (rollback_nudge_poll) by the pad read earlier only, which the picture doesn't show; frames
- * end early only when that is not enough, behind by this much */
-#define VI_NUDGE_FAR_US 4500
+ * some 70 ppm): the Wii followed it all game. 2.5 and 1.5: Dolphin less often behind, 30 ms one way, 12
+ * games: the Wii's inputs at the PC no later (2.6 -> 1.8 ms).) */
+#define SYNC_EARLY_ON_US 2500
+#define SYNC_EARLY_OFF_US 1500
+#define SYNC_BEHIND_FAR_US 4500	/* (only counted, for the log) */
 #define FINE_SYNC_FAR_US 8000
 #define FINE_SYNC_SAMPLES 4
 /* Each advance leaves Dolphin behind by over 10 ms for about 2 s; 25 s of that in a
  * game and it warns its player of poor match performance. */
 #define FINE_SYNC_MOST 12
 
-/* Background saves (rollback_bg_saves): on, off, or by the ping, looked at with each
- * fine sync sample (the engine reads the word at each capture) */
-static u32 bg_saves_wanted(void)
+/* The second pad packet's gap (so_client.c, send_queued_pads), with the engine's long wait for a late input
+ * (rollback.c, input_wait). The gap moves the opponent's time sync by about half of itself: its frames
+ * later against the Wii's, so the Wii's inputs reach it in time and its own reach the Wii later; the
+ * wait takes those up to some 8 ms late without a prediction. 2026-11-21, 70 ms of ping, 2 delay
+ * frames, 4 bot games: the PC rolled back 132 times a minute (1157 without either; two PCs: 760), its
+ * opponent's input late on 1-8% of frames; the Wii as before (670-880 rollbacks a game, one frame
+ * deep, no frame late). A gap that grew by what the Wii predicted was tried first: it never settled
+ * in a 40 s game, and a 12 ms gap put the Wii two frames deep (10 frames late in 12 games).
+ * The full gap from a game's start; 2 ms less each time 4 frames of 128 were predicted two deep.
+ * In a game off its first timing step (the engine's word, T_PASS2 0xFFFF) a gap of its own,
+ * SO_ECHO_STEP_US, and steady: such a game has 8 ms more room, and passes with two frames run again
+ * fit in it. Until 2026-11-22 there was none there, and at 100 ms of ping the PC's rollbacks were two
+ * frames deep on nearly half (2397 of 5012 in 4 games; between two PCs 837 of 1353 a minute). With
+ * 5 ms: 261 of 5584, the frames it ran again 7409 to 5845, and the Wii as before (its passes with
+ * two frames run again 515 to 600 a game either way, the inputs changing no more often; 2 slow
+ * polls against 4 to 6). 8 ms put the Wii three deep in places. */
+#define ENGINE_PASS2 (0x1159F500 + 160)	/* (T_PASS2: read only, and no word the kernel writes within its 32 bytes, see rollback.c) */
+
+/* The gap of `frame`'s second packet, in microseconds; 0: none. */
+u32 so_exi_echo_gap(s32 frame)
 {
-	const SoConfig *c = so_client_config();
-	if (c->rollback_bg_saves < 2)
-		return c->rollback_bg_saves;
-	return so_np_ping_us(0) >= (u32)c->rollback_bg_ping_ms * 1000;
+	return so_echo_second(&echo, frame);
+}
+
+u32 so_exi_echo_again(void)
+{
+	return echo.pull ? SO_ECHO_PULL_AGAIN_US : 0;
+}
+
+static void echo_report(void)
+{
+	u32 pass3 = so_ppc_word(ENGINE_PASS2);
+	so_log("game second packet: %u us after the first, this side %d us ahead; 3 loops %u us (%u); "
+		"PC brought level %u times, %u frames fast%s", (unsigned)echo.gap, (int)echo.lead, (unsigned)(pass3 & 0xFFFF),
+		(unsigned)(pass3 >> 16), (unsigned)echo.pulls, (unsigned)echo.far,
+		echo.pulled >= SO_ECHO_PULL_MOST ? ", in vain" : "");
+	so_log("game inputs: the opponent's %d us after the read at the end; round trips %d us apart%s", (int)so_ppc_word(ENGINE_REFRESH + 8),
+		(int)so_np_ping_mid()->spread, so_np_ping_mid()->unsteady ? ", unsteady" : "");
+}
+
+static void echo_steer(s32 frame, s32 behind)
+{
+	u32 pass3 = frame >= SO_ECHO_FROM ? so_ppc_word(ENGINE_PASS2) : 0;	/* (until then the last game's) */
+	int off_step = frame >= SO_ECHO_FROM && pass3 == 0xFFFF;
+	int pre_ok = frame >= SO_ECHO_PRE_FROM && frame < SO_ECHO_FROM && !(direct_word() & 0x400) && startup_high_ping(frame);
+	so_echo_room(&echo, pass3, (s32)so_np_ping_mid()->mid - ((s32)x.poll_delay - 1) * 33000);
+	so_echo_steer(&echo, frame, behind, off_step, pre_ok);
+	so_echo_pull(&echo, frame, frame > 1 ? so_np_newest_offset_us() : 0,
+		!off_step && !(direct_word() & 0x400) && so_np_remote_count() == 1 && so_np_ping_us(0));
 }
 
 /* Frames on the screen a refresh sooner (rollback_direct; rollback.c, direct_track). The engine decides
  * by the frames' work, which it measures; this says how it starts a game (its word, T_DIRECT): 0 never;
- * 1 with the skip in the countdown, unless the last game's frames did not fit; 3 the same, and only against an opponent whose
- * last game the engine has counted; 2 level whatever comes (tests). rollback_direct 1, the ping's
+ * 1 with the skip in the countdown; 3 the same, but not in the first game against this opponent (bit 9);
+ * 2 level whatever comes (tests). Nothing is carried from one game to the next (rollback.c, direct_track). rollback_direct 1, the ping's
  * part: 1 under rollback_direct_ping_ms less 33 ms for each delay frame under 2 (a frame less of delay
  * is a frame more of each rollback, as 33 ms more ping), once the ping is measured (a new connection
  * reads 0), and once there until 5 ms over it; 0 over it (so_pads.h, so_direct_mode); 3 with the ping
  * not measured yet, and in a band of rollback_direct_try_ms over the limit, 0 as set: the first game
- * against someone is played a refresh behind and counted, and the next starts level if it fits.
+ * against someone is played a refresh behind, and the next starts level.
  * That band was 15 ms for a morning (2026-11-10): at 100 ms, before it, 1 game in 3 that started
  * level lost the run in play, a frame shown twice; at 83 ms, in 36 games, 13 were level throughout,
  * 10 lost the run (9 of them in the first second of play: the first rollbacks of two frames come
  * before the pad's read is as early as they need, and the one more skip at DIRECT_SETTLED is then
  * past its last tick, the ticks counting a rollback's loops), and most of the rest were a refresh
- * behind by the opponent's number: no frames to speak of shown twice (1 in 23 minutes), but a player's lag
+ * behind by the opponent's number (the engine's memory from game to game, taken out 2026-11-23): no frames to speak of shown twice (1 in 23 minutes), but a player's lag
  * 58 ms in one game and 75 in the next. Over the limit a game is what it is with the setting off,
  * until level play holds there. Never a skip in play: it would change the game's timing under the
- * player's hands. rollback_direct 2: 1 at any ping; 3: level whatever comes. Looked at with each
- * fine sync sample; the engine reads it at each frame. */
+ * player's hands. So the ping's part is held from the engine's start of the game on (so_direct_in_game),
+ * and goes by the middle of the last round trips: until 2026-12-25 it followed each pad's own all game, and
+ * one over a band's edge moved a step-1 game's pad read by 8 ms. rollback_direct 2: 1 at any ping; 3: level
+ * whatever comes. Looked at with each poll to frame 160 and each fine sync sample; the engine reads it at
+ * each frame. */
 static u32 direct_wanted(void)
 {
 	const SoConfig *c = so_client_config();
-	static u8 was;
-	u32 ping;
 	/* (more than one opponent, which only a test rolls back against: never. It goes by one
 	 * opponent's ping and inputs.) */
 	if (so_np_remote_count() > 1)
 		return 0;
 	if (c->rollback_direct != 1)
 		return c->rollback_direct > 1 ? c->rollback_direct - 1 : 0;
-	ping = so_np_ping_us(0);
-	if (!ping)
-		return 3;
 	{
 		/* (under the limit, the engine may begin a game at its step 0, the tournament console's timing;
 		 * in rollback_direct_early_ms over it, at step 1 at best, the pad read an answer earlier: 8.3 ms
 		 * more and 8 ms more for each frame's work; DIRECT_ANSWER_EARLY, bit 10 of the word) */
 		s32 limit = (s32)c->rollback_direct_ping_ms + ((s32)x.poll_delay - 2) * 33;
-		u8 mode = (u8)so_direct_mode(ping, limit, (s32)c->rollback_direct_try_ms, was & 0xFF);
-		u32 early = 0;
-		if (!mode && c->rollback_direct_early_ms &&
-		    so_direct_mode(ping, limit + (s32)c->rollback_direct_early_ms, 0, (was & 0xFF) == 1) == 1) {
-			mode = 1;
-			early = 0x400;
-		}
-		was = mode;
-		return mode | early;
+		return so_direct_in_game(&x.game.direct, so_ppc_word(ENGINE_TICK), so_np_ping_mid(), limit,
+			(s32)c->rollback_direct_try_ms, (s32)c->rollback_direct_early_ms, &x.direct_was);
 	}
 }
 
-/* (the engine's word: how; in bit 9 the first game against this opponent, whose frames the engine has
- * not counted yet) */
+/* (the engine's word, as last told: how; in bit 9 the first game against this opponent,
+ * bit 10 DIRECT_ANSWER_EARLY, bit 11 DIRECT_HOLD_1F) */
 static u32 direct_word(void)
 {
-	/* (bit 10, tests: the pad read an answer earlier, rollback_answer_early) */
-	return direct_wanted() | (so_np_first_game() ? 0x200 : 0) | (so_client_config()->rollback_answer_early ? 0x400 : 0);
+	u32 word = x.game.direct_mode | (so_np_first_game() ? 0x200 : 0) |
+		(so_client_config()->rollback_answer_early ? 0x400 : 0);
+	if (x.game.startup_hold_1f && (word & 0xFF))
+		word |= DIRECT_HOLD_1F;
+	return word;
+}
+
+/* Decided and told to the engine. What else goes by the word (the steer, the hold, the second packet's gap)
+ * goes by the one told, not by a decision of its own. */
+static void direct_tell(void)
+{
+	x.game.direct_mode = direct_wanted();
+	so_set_ppc_word(ENGINE_DIRECT, direct_word());
+}
+
+static int startup_high_ping(s32 frame)
+{
+	int off_step;
+	if (so_np_remote_count() != 1)
+		return 0;
+	/* (a game a refresh behind; one at step 1 has the same word there) */
+	off_step = !(direct_word() & 0x400) && frame >= SO_ECHO_PRE_FROM && so_ppc_word(ENGINE_PASS2) == 0xFFFF;
+	return so_startup_high_ping(so_np_ping_mid()->mid, x.poll_delay, off_step);
 }
 
 static void fine_sync(s32 offset, int countdown)
 {
-	so_set_ppc_word(ENGINE_BG_SAVES, bg_saves_wanted());
-	so_set_ppc_word(ENGINE_DIRECT, direct_word());
+	direct_tell();
 	const SoConfig *cfg = so_client_config();
-	s32 on = cfg->rollback_nudge_on_us ? cfg->rollback_nudge_on_us : VI_NUDGE_ON_US;
-	s32 off = cfg->rollback_nudge_off_us ? cfg->rollback_nudge_off_us : VI_NUDGE_OFF_US;
-	s32 far = on + VI_NUDGE_FAR_US - VI_NUDGE_ON_US;
+	s32 on = cfg->rollback_nudge_on_us ? cfg->rollback_nudge_on_us : SYNC_EARLY_ON_US;
+	s32 off = cfg->rollback_nudge_off_us ? cfg->rollback_nudge_off_us : SYNC_EARLY_OFF_US;
 	if (offset < -on) {
-		u32 mode = so_client_config()->rollback_nudge_poll, was = x.game.nudging;
 		if (!x.game.nudging) {
 			x.game.nudging = 1;
 			x.game.nudges++;
+			so_set_ppc_word(ENGINE_SYNC_EARLY, 1 | (u32)cfg->rollback_sync_most_us << 16);
 		}
-		if (offset < -far && x.game.nudging < 2 && !countdown) {
+		if (offset < -SYNC_BEHIND_FAR_US && x.game.nudging < 2 && !countdown) {
 			x.game.nudging = 2;
 			x.game.nudges_far++;
 		}
-		if (x.game.nudging != was)
-			so_set_ppc_word(ENGINE_VI_NUDGE, (!mode ? (countdown ? 0 : 1) : mode == 2 || x.game.nudging < 2 ? 7 : 3) |
-				(u32)so_client_config()->rollback_sync_most_us << 16);
 	} else if (offset > -off) {
 		x.game.nudging = 0;
-		so_set_ppc_word(ENGINE_VI_NUDGE, 0);
+		so_set_ppc_word(ENGINE_SYNC_EARLY, 0);
 	}
 	if (countdown)
 		return;
@@ -1315,10 +1545,8 @@ static int time_sync_advance(s32 frame)
 			if (x.game.to_advance > most)
 				x.game.to_advance = most;
 		}
-		/* (from the engine's early pad read, frame 40, by the read alone until 120: then it's
-		 * 2 ms before the retrace, and up to 6 ms of a start's offset go with no frame ending
-		 * early; from the first rollbacks on it's up to 8 ms early already, and a start 3 ms
-		 * behind took 8-11 frames ending early at frame ~200 in 4 games of 12) */
+		/* (from the engine's early pad read, frame 40: until the first rollbacks it's 2 ms before the
+		 * retrace, so up to 6 ms of a start's offset go by it; then it's up to 8 ms early already) */
 		if (frame >= 60)
 			fine_sync(offset, frame <= 120);
 	}
@@ -1332,42 +1560,47 @@ static int time_sync_advance(s32 frame)
 	return 0;
 }
 
-/* A frame the game took more than a refresh for leaves it a frame behind for
- * good: its loop runs a frame a refresh. Slippi Dolphin's frame limiter makes
- * up such a frame at once, as it paces by the clock; here the game is told to
- * advance (two frames in one refresh), one every 3 frames at most, so that the
- * opponent does not end up waiting at its rollback limit. Dolphin's network time
- * sync (time_sync_advance) still corrects the drift that is left.
+/* A refresh lost in a rollback leaves the game a frame behind for good: Melee runs a
+ * frame a retrace's pad renewal, and Slippi puts off a renewal that comes during a
+ * rollback until the rollback is over, so a rollback over two retraces renews once
+ * for both. Slippi Dolphin's frame limiter makes up such a frame at once, as it paces
+ * by the clock; here the game is told to advance (two frames in one refresh), one
+ * every 3 frames at most, so that the opponent does not end up waiting at its
+ * rollback limit. Dolphin's network time sync (time_sync_advance) still corrects the
+ * drift that is left.
  *
- * Behind by the clock, not by one long gap between polls: Slippi puts a retrace's
- * poll off while a rollback runs, and a late poll is followed by a short gap,
- * with no refresh lost. So every poll owes a refresh's time, and an advance's
- * extra poll, in the refresh it was told to share, owes none. Rollback games
- * after the first 2 s; at most 4 frames owed (a longer stop, the opponent has
- * waited out at its limit anyway). */
-#define BEHIND_ENOUGH_US (FRAME_US * 3 / 4)
-#define BEHIND_MOST_US (FRAME_US * 4)
-#define BEHIND_LEAST_US (-FRAME_US / 2)
+ * The engine counts those renewals (rollback.c, rb_vi_interrupt: T_LOST), so a frame
+ * is made up only for a refresh that was lost. Until 2026-11-24 this was guessed from
+ * the time between polls, less a refresh each: the input wait and the pad read's moves
+ * add up there with no refresh lost, and at a 70 ms ping 12 advances in 84 games were
+ * for nothing, each a frame the player never saw (none was owed: the Wii ran that
+ * many frames more than its refreshes). Rollback games after the first 2 s; at most 4
+ * frames owed (a longer stop, the opponent has waited out at its limit anyway). */
+#define ENGINE_LOST (0x1159F500 + 164)	/* (T_LOST: read only, beside T_PASS2 in its line) */
+#define LOST_MOST 4
 #define CATCH_UP_EVERY 3
 
-static void catch_up_note(s32 frame, u32 gap)
+/* The refreshes lost and not made up yet */
+static u32 lost_owed(s32 frame)
 {
-	int extra = x.game.extra_poll;
-	x.game.extra_poll = 0;
-	if (!x.game.rb || frame <= 120)
-		return;
-	x.game.behind_us += (s32)gap - (extra ? 0 : FRAME_US);
-	if (x.game.behind_us > BEHIND_MOST_US)
-		x.game.behind_us = BEHIND_MOST_US;
-	if (x.game.behind_us < BEHIND_LEAST_US)
-		x.game.behind_us = BEHIND_LEAST_US;
+	u32 lost = so_ppc_word(ENGINE_LOST);
+	if (frame <= 120) {
+		x.game.lost_base = lost;
+		x.game.lost_done = 0;
+		return 0;
+	}
+	lost -= x.game.lost_base;
+	x.game.lost = lost;
+	if (lost - x.game.lost_done > LOST_MOST)
+		x.game.lost_done = lost - LOST_MOST;
+	return lost - x.game.lost_done;
 }
 
 static int catch_up(s32 frame)
 {
-	if (x.game.behind_us < BEHIND_ENOUGH_US || frame - x.game.caught_up_frame < CATCH_UP_EVERY)
+	if (!lost_owed(frame) || frame - x.game.caught_up_frame < CATCH_UP_EVERY)
 		return 0;
-	x.game.behind_us -= FRAME_US;
+	x.game.lost_done++;
 	x.game.caught_up++;
 	x.game.caught_up_frame = frame;
 	return 1;
@@ -1387,7 +1620,6 @@ static int catch_up(s32 frame)
 #define ENGINE_REMOTE_CHANGED (ENGINE_GAME_FRAMES + 16)	/* (T_REMOTE_CHANGED) */
 #define ENGINE_POLL_EARLY (ENGINE_GAME_FRAMES + 20)	/* (T_POLL_EARLY) */
 #define ENGINE_REMOTE_HEAD (ENGINE_GAME_FRAMES + 8)	/* (T_REMOTE_HEAD) */
-#define ENGINE_GAME_FRAMES 0x1159F500	/* (T_GAME_FRAMES) */
 #define CATCHING_LAST 240	/* (a game this late is left to the time sync) */
 static int catch_up_after_load(s32 frame, u8 delay, s32 frozen_head)
 {
@@ -1399,7 +1631,7 @@ static int catch_up_after_load(s32 frame, u8 delay, s32 frozen_head)
 		x.game.catching = 0;
 		return 0;
 	}
-	if (frame - 1 - (s32)so_ppc_word(ENGINE_GAME_FRAMES) > 1)
+	if (frame - 1 - (s32)so_ppc_word(ENGINE_TICK) > 1)
 		return 0;
 	x.game.frozen_advanced = 1;
 	x.game.frozen_advances++;
@@ -1439,13 +1671,121 @@ static int within_rollback_limit(s32 frame, s32 finalized, s32 head)
 /* 0xE0: the frame's pad, to the opponent now, if its 0xB0 will not have to wait
  * (or else its pad would have been sent and the game not gone on). The 0xB0
  * then does not wait, nor send it again. */
+static void suggest_on_poll(s32 frame, u8 resp, const u8 *pad, u8 port);
+static void suggest_later(s32 frame, u8 resp, const u8 *pad, u8 port)
+{
+	x.later.pad_frame = frame;
+	x.later.resp = resp;
+	x.later.port = port;
+	memcpy(x.later.pad, pad, SO_SUGGEST_PAD);
+	x.later.suggest = 1;
+}
+
+/* How far behind the opponent's inputs are at a frame's read. Far more than the ping makes them is a network event, for
+ * the engine (ack_late, the other way's). Until 2026-12-26 the engine's own rule, 5 frames at any ping: from about
+ * 135 ms on that is the ping, so no late frame ever counted, and a game too heavy for its step stayed at it (166 ms:
+ * 45 frames shown twice a game, J1226-130). */
+static void depth_note(s32 frame, s32 behind)
+{
+	if (behind < 0)
+		behind = 0;
+	if (x.game.rb && behind >= so_net_deep(so_np_ping_mid()->mid, x.poll_delay))	/* (else the word may be the game's) */
+		so_set_ppc_word(ENGINE_NET_LATE, (u32)frame);
+	x.game.depth[behind > 8 ? 8 : behind]++;
+	x.later.frame = frame;
+	x.later.behind = behind;
+	x.later.steer = 1;
+	x.game.depth_frame = frame;
+}
+
+/* 0xE0's pad, as a 0xB0's (so_exi_after_ack): there is no answer to wait for */
+static void send_after_ack(const SoLocalPad *pad)
+{
+	x.pend.pad = *pad;
+	x.pend.valid = x.pend.has_pad = 1;
+	x.answer_read = 1;
+	rest_us = so_main_loop_sleep_us;
+}
+
+/* One pass by Slippi's match quality rule (so_mq.h), as Dolphin counts it: every pass, halted or not, by the first
+ * opponent's newest input of the 7 it would hand the game from the finalized frame on (GetSlippiRemotePad's
+ * latest_frame). Until the game's end: Dolphin ends the rule at its Game End, while GAME! polls on; judged there, run
+ * 20261215-173503-L2 ended a set between its games.
+ * `head` is the newest input that has come by the frame's usual moment, the pad's read, and not what this engine has
+ * the game play: a renewal made early has fewer in (some 10 ms of them), and one put off is given those it had. By
+ * those, the depth read half a frame to a frame more than the connection's: Ranked matches at 100 to 116 ms of ping,
+ * which 1.9.0 and Dolphin play, would have been ended for a poor connection (8 bot games of 8 at 116 ms).
+ * And this side's own lead, as far as it is meant to have one, is not the connection's (so_mq.h). */
+static void quality_pass(s32 frame, u64 now, int stalled, s32 head)
+{
+	s32 cap = x.game.last_finalized + ROLLBACK_MAX_FRAMES - 1;
+	int judged;
+	u16 forced = so_client_config()->test_quality_frame;
+	if (x.game.reported)
+		return;
+	so_mq_ahead(&x.game.mq, echo.lead < echo.to ? echo.lead : echo.to);
+	judged = so_mq_frame(&x.game.mq, frame, now, stalled, head < cap ? head : cap);
+	if (judged == 2)
+		quality_ended = 1;
+	if (judged == 1 && forced && frame >= forced && !quality_ended) {	/* (a test build's: so_config.h) */
+		quality_ended = 1;
+		x.game.mq.verdict = 1;
+		x.game.mq.verdict_frame = frame;
+		judged = 2;
+	}
+	mq_note(frame, judged);
+	/* Ranked: the verdict ends the match (handleMatchQuality): poor_performance queued, the
+	 * opponent told why (reason 1); the game ends by the disconnect, as any other. Never on a
+	 * reason 1 received: that is the opponent's measurement. */
+	if (judged == 2 && ranked() && so_xr_quality(xr)) {
+		so_log("quality: frame %d: Ranked: the match ends for poor connection quality", (int)frame);
+		so_np_force_disconnect(SO_DISCONNECT_POOR_PERFORMANCE);
+	}
+}
+
 static void on_early_pad(const u8 *p)
 {
 	s32 frame = (s32)so_get_u32(p + 1);
 	u64 now = so_time_us();
 	SoLocalPad pad;
 	int remotes, i, ok;
-	if (!client_up() || !x.game.rb || frame <= 120 || x.game.early_frame)
+	if (x.game.er_frame && frame == x.game.er_frame) {
+		/* (the pad of a renewal made early: read now, at the usual moment, and sent as its 0xB0's
+		 * would have been; the frame's time is now, for the poll's spacing too) */
+		x.game.er_frame = 0;
+		if (x.game.last_poll_us) {
+			u32 gap = (u32)(now - x.game.last_poll_us);
+			if (gap > 20000) {
+				x.game.slow_polls++;
+				if (x.game.slow_n < 12)
+					x.game.slow_at[x.game.slow_n++] = (u32)frame << 8 | (gap / 1000 > 255 ? 255 : gap / 1000);
+			}
+			if (gap > x.game.max_gap_us)
+				x.game.max_gap_us = gap;
+		}
+		x.game.last_poll_us = now;
+		if (x.game.rb)
+			last_poll_hw = so_ppc_word(ENGINE_POLL_HW);
+		if (!client_up())
+			return;
+		memcpy(x.game.er_pad.pad, p + 14, SO_PAD_SIZE);
+		send_after_ack(&x.game.er_pad);
+		so_client_lock();	/* (what the 0xB0 left for the usual moment) */
+		if (frame != x.game.depth_frame)
+			depth_note(frame, frame - so_np_remote_head_frame(0));
+		if (so_np_status() == SO_NP_CONNECTED && so_np_remote_count())
+			quality_pass(frame, now, 0, visible_head(0, frame, now));
+		so_client_unlock();
+		if (next_mode())
+			suggest_later(x.game.er_pad.frame, RESP_NORMAL, p + 14, x.game.er_port);
+		return;
+	}
+	if (so_client_config()->rollback_early && frame > 90 && x.game.er_odd++ < 6)
+		so_log("exi: 0xE0 of frame %d, not an early renewal's (the last 0xB0's frame %u, the kernel's er_frame %d)",
+			(int)frame, (unsigned)x.game.er_word_frame, (int)x.game.er_frame);
+	/* (and only for a frame not polled yet: one polled already has its pad with the opponent, or is to be
+	 * polled again after a skip, and a second pad for it is not the one the game plays) */
+	if (!client_up() || !x.game.rb || frame <= 120 || x.game.early_frame || frame <= (s32)x.game.er_word_frame)
 		return;
 	so_client_lock();
 	ok = so_np_status() == SO_NP_CONNECTED;
@@ -1466,7 +1806,10 @@ static void on_early_pad(const u8 *p)
 	x.game.early_us = now;
 	x.game.early_pads++;
 	x.stats.early_pads++;
-	so_client_queue_pad(&pad);
+	send_after_ack(&pad);
+	/* (the game now waits for the opponent's input: its 0xB0 comes with that, so_main_loop_wake) */
+	last_poll_hw = so_ppc_word(ENGINE_POLL_HW);
+	so_main_loop_waited = 1;
 }
 
 /* The last polls, for a report of what went wrong (so_exi_report_last). */
@@ -1488,7 +1831,6 @@ static u32 last_poll_n;
 #define ENGINE_SLOW_FRAME (ENGINE_EVENTS + 4 + ENGINE_EVENTS_N * 4)	/* (T_SLOW_FRAME) */
 
 static int scratch_junked;
-static u32 marks_found, marks_first[8];	/* (so_exi_scratch_boot) */
 
 /* MEM2 outlives a reboot, and after a power cut holds anything: what the engine reads
  * from the kernel starts at 0, and the diagnostics this session reports are its own.
@@ -1593,45 +1935,28 @@ static void logfile_dump(void)
 void so_exi_scratch_boot(void)
 {
 	static const u32 zero_words[] = {
-		ENGINE_SLOW_FRAME, ENGINE_INPUT_WAIT, ENGINE_POLL_EARLY, ENGINE_BG_SAVES, ENGINE_VI_NUDGE, ENGINE_DIRECT,
-		ENGINE_REMOTE_HEAD, ENGINE_REMOTE_CHANGED, ENGINE_EVENTS,
-		0x1159EA00u,	/* T_BG_RING's count */
+		ENGINE_SLOW_FRAME, ENGINE_INPUT_WAIT, ENGINE_POLL_EARLY, ENGINE_SYNC_EARLY, ENGINE_DIRECT,
+		ENGINE_REMOTE_HEAD, ENGINE_NET_LATE, ENGINE_REMOTE_CHANGED, ENGINE_EVENTS,
+		0x1159EA00u,	/* T_HANG_RING's count */
+		0x1159FE40u,	/* T_REFRESH's mode (ENGINE_REFRESH, defined below) */
 	};
 	u32 a;
 	if (!so_ppc_scratch_free)
 		return;
-	/* The engine's page marks (rollback.c T_MARK, a bit a MEM1 page: on a load's list) as this boot
-	 * found them, for the log (CMD_ROLLBACK's line: this early the log's lines are dropped). A load
-	 * sets and clears its own, and the engine clears them all at a game's start; until 2026-11-10 it
-	 * did not, and a bit set here was a page no load took from a later capture: not put back. */
-	marks_found = 0;
-	for (a = 0; a < 0x300; a += 4) {
-		u32 w = so_ppc_word(0x11570000u + 0x14C00u + a);
-		if (w && marks_found++ < 4) {
-			marks_first[2 * (marks_found - 1)] = 0x80000u + a * 8;
-			marks_first[2 * (marks_found - 1) + 1] = w;
-		}
-	}
-	if (so_client_config()->test_mark_page) {
-		/* tests: one page's mark set, the rest as found: the engine clears them at a game's start;
-		 * one that did not (before 24f5ab6) never took this page from a later capture */
-		u32 p = so_client_config()->test_mark_page, at = 0x11570000u + 0x14C00u + ((p >> 3) & ~3u);
-		so_set_ppc_word(at, so_ppc_word(at) | 1u << ((p & 7) + 8 * (3 - ((p >> 3) & 3))));
-	}
 	if (so_client_config()->test_scratch_junk) {
-		/* tests: the engine's tables and rings (below the prefetch's 0x60000) hold junk, so
+		/* tests: the engine's tables and rings (below the prefetch's 0x70000) hold junk, so
 		 * anything trusted before this boot set it shows (the freeze fixed in 8bdfbeb) */
 		u32 *junk = so_malloc(256);	/* (the heap's blocks are 32-byte aligned) */
 		for (a = 0; junk && a < 64; a++)
 			junk[a] = 0xA5A5A5A5u;
-		for (a = 0x11570000u; junk && a < 0x11570000u + 0x60000u; a += 256)
+		for (a = 0x11570000u; junk && a < 0x11570000u + 0x70000u; a += 256)
 			so_ppc_set_block(a, junk, 256);
 		so_free(junk);
 		scratch_junked = 1;
 	}
 	for (a = 0; a < sizeof(zero_words) / sizeof(zero_words[0]); a++)
 		so_set_ppc_word(zero_words[a], 0);
-	for (a = 64; a <= 100; a += 4)	/* T_BG_DIAG and the DMA wait's HID2 */
+	for (a = 64; a <= 100; a += 4)	/* T_HANG_DIAG and the DMA wait's HID2 */
 		so_set_ppc_word(ENGINE_GAME_FRAMES + a, 0);
 }
 
@@ -1685,19 +2010,18 @@ static void say_last(void)
 	u32 i, n = so_ppc_word(ENGINE_EVENTS);
 	/* few lines, each full: the log's ring is short, and what came just before this
 	 * (the report that asked for it) is what matters most */
-	so_log("rb bg: hid2 when a DMA wait went on %08x", (unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 100));
+	so_log("rb hang: hid2 when a DMA wait went on %08x", (unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 100));
 	{
-		u32 n = so_ppc_word(0x1159EA00), k;	/* (rollback.c T_BG_RING) */
+		u32 n = so_ppc_word(0x1159EA00), k;	/* (rollback.c T_HANG_RING) */
 		for (k = n > 16 ? n - 16 : 0; k < n; k++) {
 			u32 at = 0x1159EA04 + (k & 15) * 8;
-			so_log("rb bg ring %u: %08x at %08x", (unsigned)k, (unsigned)so_ppc_word(at), (unsigned)so_ppc_word(at + 4));
+			so_log("rb hang ring %u: %08x at %08x", (unsigned)k, (unsigned)so_ppc_word(at), (unsigned)so_ppc_word(at + 4));
 		}
 	}
-	so_log("rb bg: faults %u dar %08x srr0 %08x pte %08x same %u spurious %u ticks %u state %08x flushed %u",
+	so_log("rb hang: write faults %u dar %08x srr0 %08x pte %08x same %u spurious %u flushed %u",
 		(unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 64), (unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 68),
 		(unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 72), (unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 76),
 		(unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 80), (unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 84),
-		(unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 88), (unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 92),
 		(unsigned)so_ppc_word(ENGINE_GAME_FRAMES + 96));
 	so_log("last polls, frame/finalized/head/answer@ms:");
 	for (i = !last_polls ? last_poll_n : last_poll_n > LAST_POLLS ? last_poll_n - LAST_POLLS : 0; i < last_poll_n; i++) {
@@ -1803,13 +2127,29 @@ static void panic_where(u32 f[5])
 #define EG_REC_STORE 0x21000u
 #define EG_REC_PAGE 0x23000u
 #define EG_REC_PREV 0x25000u
-#define EG_STORES 0x50000u
+#define EG_STORES 0x70000u
+#define EG_STORES_N ((0x1000000u - EG_STORES) >> 12)
 #define EG_NONE 0xFFFFu
+/* where the tables from EG_PTE_OF on are, and the page table: in MEM1 in a match (T_HOT_AT) */
+#define EG_HOT (so_ppc_word(ENGINE_GAME_FRAMES + 172) - EG_PTE_OF)
+#define EG_HTAB so_ppc_word(ENGINE_GAME_FRAMES + 176)
 
 static u32 eg16(u32 table, u32 i)
 {
-	u32 w = so_ppc_word(EG + table + ((i * 2) & ~3u));
+	u32 w = so_ppc_word(EG_HOT + table + ((i * 2) & ~3u));
 	return (i & 1) ? (w & 0xFFFF) : (w >> 16);
+}
+
+/* A copy's place: in MEM2, or in the pool under the tables in MEM1, counted from its top down (store_phys). After a
+ * crash the tables may hold anything: a number no copy has reads the scratch's start, not an address outside memory,
+ * which would stop the kernel, and the report with it. */
+static u32 eg_store(u32 s)
+{
+	u32 hot = EG_HOT + EG_PTE_OF, htab = EG_HTAB, top = hot < htab ? hot : htab;
+	if (s < EG_STORES_N)
+		return EG + EG_STORES + (s << 12);
+	s = (s - EG_STORES_N + 1) << 12;
+	return s < top ? top - s : EG;
 }
 
 static void post_line(const char *what, u32 n, u32 phys)
@@ -1833,7 +2173,7 @@ static void post_mortem(const u8 *report)
 		for (j = 0; j < n_seen && seen[j] != a; j++)
 			;
 		page = (a - 0x80000000u) >> 12;
-		cls = (so_ppc_word(EG + EG_CLASS + (page & ~3u)) >> (24 - 8 * (page & 3))) & 0xFF;
+		cls = (so_ppc_word(EG_HOT + EG_CLASS + (page & ~3u)) >> (24 - 8 * (page & 3))) & 0xFF;
 		if (j < n_seen || !cls)
 			continue;
 		seen[n_seen++] = a;
@@ -1848,12 +2188,12 @@ static void post_mortem(const u8 *report)
 			}
 		so_log("post: r%u line %08x: class %u, C %u, in the last pages at %u, newest record %04x, base copy %04x",
 			(unsigned)regs[i], (unsigned)a, (unsigned)cls,
-			(unsigned)((so_ppc_word(EG + eg16(EG_PTE_OF, page) * 8 + 4) >> 7) & 1), (unsigned)in_work, (unsigned)head,
+			(unsigned)((so_ppc_word(EG_HTAB + (eg16(EG_PTE_OF, page) & 0x1FFF) * 8 + 4) >> 7) & 1), (unsigned)in_work, (unsigned)head,
 			(unsigned)base);
 		for (k = 0; k < lines; k++)
 			post_line("now   ", k, (a & 0x7FFFFFFFu) + k * 32);
 		for (k = 0; k < lines; k++)
-			post_line("copy  ", k, EG + EG_STORES + ((head != EG_NONE ? eg16(EG_REC_STORE, head) : base) << 12) + off + k * 32);
+			post_line("copy  ", k, eg_store(head != EG_NONE ? eg16(EG_REC_STORE, head) : base) + off + k * 32);
 		for (k = 0; k < 4096 && shown < 7; k++) {
 			u32 r, kept = 0, steps;
 			if (k == head || eg16(EG_REC_PAGE, k) != page)
@@ -1862,11 +2202,11 @@ static void post_mortem(const u8 *report)
 				if (r == k)
 					kept = 1;
 			for (j = 0; j < lines; j++)
-				post_line(kept ? "older " : "dropped", k << 4 | j, EG + EG_STORES + (eg16(EG_REC_STORE, k) << 12) + off + j * 32);
+				post_line(kept ? "older " : "dropped", k << 4 | j, eg_store(eg16(EG_REC_STORE, k)) + off + j * 32);
 			shown++;
 		}
 		for (k = 0; k < lines; k++)
-			post_line("base  ", k, EG + EG_STORES + (base << 12) + off + k * 32);
+			post_line("base  ", k, eg_store(base) + off + k * 32);
 		so_client_flush_logs();
 	}
 }
@@ -1883,12 +2223,9 @@ static u64 last_poll_us;
 
 /* The engine's pad reads come at a VI line each refresh: it leaves Hollywood's timer
  * there at each (rollback.c, T_POLL_HW), so the loop is quick from just before the next
- * to a millisecond after (a poll was noticed 400 us late on average, the PPC waiting
- * with interrupts off; a quick loop all the time cost the network twice that). */
-#define ENGINE_POLL_HW (0x1159F500 + 104)
-#define HW_TICKS_PER_FIELD 31675	/* 16683 us at 526.7 ns */
-#define HW_POLL_EARLY 380		/* 200 us */
-#define HW_POLL_LATE 1900		/* 1 ms */
+ * until this refresh's 0xB0 has been read (last_poll_hw == hw), or a millisecond passes
+ * (a poll was noticed 400 us late on average, the PPC waiting with interrupts off;
+ * spinning after 0xB0 finished starved SenderThread / IOS for ~1 ms every frame). */
 
 /* A file the game loads in the middle of a game (a Pokemon Stadium transformation):
  * it asks for the size twice, then the data, each a write and a read that the PPC
@@ -1967,20 +2304,83 @@ int so_exi_poll_due(void)
 	u32 hw = so_ppc_word(ENGINE_POLL_HW);
 	suggest_tick();
 #ifdef HW_TIMER
-	if (hw && x.game.rb) {	/* (only this: the window by the last poll as well kept IOS's network
+	if (hw && x.game.rb)	/* (only this: the window by the last poll as well kept IOS's network
 				 * module waiting some 3 ms a frame, and its sends with it) */
-		u32 phase = (read32(HW_TIMER) - hw) % HW_TICKS_PER_FIELD;
-		return phase >= HW_TICKS_PER_FIELD - HW_POLL_EARLY || phase <= HW_POLL_LATE;
-	}
+		return so_hw_poll_due(read32(HW_TIMER), hw, last_poll_hw);
 #else
 	if (hw && x.game.rb)	/* (PC tests: no Hollywood timer) */
-		return 1;
+		return hw != last_poll_hw;
 #endif
 	if (!last_poll_us)
 		return 0;
 	now = so_time_us();
 	due = last_poll_us + POLL_PERIOD_US;
 	return now + POLL_EARLY_US >= due && now < due + POLL_LATE_US;
+}
+
+/* From the main loop: never in the way of the pad or of the network thread, which may have the lock */
+static void do_later(void)
+{
+	if (x.later.steer && so_client_try_lock()) {
+		x.later.steer = 0;
+		echo_steer(x.later.frame, x.later.behind);
+		so_client_unlock();
+	}
+	if (x.later.suggest) {
+		x.later.suggest = 0;
+		suggest_on_poll(x.later.pad_frame, x.later.resp, x.later.pad, x.later.port);
+	}
+}
+
+u32 so_exi_pad_soon_us(void)
+{
+#ifdef HW_TIMER
+	if (x.game.rb)
+		return so_hw_pad_soon(read32(HW_TIMER), so_ppc_word(ENGINE_POLL_HW));
+#endif
+	return 0;
+}
+
+/* The main loop's sleep after a pass, `usual_us` unless: a command of the game's is about due, and the loop goes round at
+ * once; or a pad has just been queued, and the loop leaves the network alone. It is above the network's threads and IOS's
+ * module, so a pass in the middle of a send holds the pad up, and after a poll the game asks for nothing for a millisecond
+ * and more (game b0->exi). And it is awake when the next pad is read. */
+#define PAD_REST_US 800	/* (0xE0's: the usual sleep, send_after_ack) */
+#define LOOP_PASS_US 250
+
+u32 so_exi_loop_nap(u32 usual_us)
+{
+	u32 rest = rest_us, hw = so_ppc_word(ENGINE_POLL_HW), left;
+	int due;
+	rest_us = 0;
+	if (rest && usual_us > 20)
+		return rest;
+	due = so_exi_poll_due();
+	if (usual_us > 20 && (so_main_loop_quick || so_main_loop_woken()))
+		return 20;
+	do_later();
+	if (usual_us <= 20)
+		return usual_us;
+#ifdef HW_TIMER
+	if (hw && x.game.rb) {
+		left = so_hw_poll_in(read32(HW_TIMER), hw) * 10 / 19;	/* 526.7 ns */
+		if (left && left < usual_us + LOOP_PASS_US)	/* (or a pass would run into it) */
+			return left;
+	}
+#endif
+	return due ? 20 : usual_us;
+}
+
+/* The game asks within 20 us of the pad's read, and as soon after the input it waits for: the loop's sleeps and passes
+ * took a quarter of a millisecond to see it, each pad that much later on its way, and the game at a standstill. */
+u32 so_exi_watch(void)
+{
+#ifdef HW_TIMER
+	if (x.game.rb)
+		return so_main_loop_woken() ? SO_HW_WATCH_LATE :
+			so_hw_watch(read32(HW_TIMER), so_ppc_word(ENGINE_POLL_HW), last_poll_hw);
+#endif
+	return 0;
 }
 
 /* The polls after a file loaded in a game (a Stadium transformation): each one's
@@ -2107,11 +2507,43 @@ static void mq_note(s32 frame, int judged)
 #define SUGGEST_TO 27721		/* 14.6 ms */
 
 #ifdef HW_TIMER
+/* (tests, test_hand) What the SI would hold if the bot were a controller in the port: the bot leaves the
+ * steps it plays, the next two as well, in the engine's scratch, each with the moment it begins, and the
+ * SI's last poll before its read (tools/sweep/autoplay/autoplay.c, hand_pad). -1 while it writes them. */
+#define HAND_OUT 0x115BF000u
+static int hand_pad(u8 *pad, u32 *hi, u32 *lo)
+{
+	u32 n = so_ppc_word(HAND_OUT), at = so_ppc_word(HAND_OUT + 4), now = so_ppc_word(HAND_OUT + 8);
+	u32 hw = so_ppc_word(HAND_OUT + 12), every = so_ppc_word(HAND_OUT + 16), k;
+	if (!n || !every)
+		return -1;
+	now += (read32(HW_TIMER) - hw) * 32;
+	at += (now - at) / every * every;
+	for (k = n; k-- && k + 8 > n;) {
+		u32 e = HAND_OUT + 32 + (k & 7) * 16;
+		if ((s32)(at - so_ppc_word(e)) >= 0) {
+			s8 x, y;
+			*hi = so_ppc_word(e + 4);
+			*lo = so_ppc_word(e + 8);
+			so_put_u32(pad, *hi);
+			so_put_u32(pad + 4, *lo);
+			x = (s8)pad[2];
+			y = (s8)pad[3];
+			if (x >= -2 && x <= 2 && y >= -2 && y <= 2)
+				pad[2] = pad[3] = 0;
+			return n == so_ppc_word(HAND_OUT) ? 0 : -1;
+		}
+	}
+	return -1;
+}
+
 /* The local controller's newest SI answer as the game's pad (so_suggest_pad_from_si); -1 if none. */
 static int si_pad(u8 port, u8 *pad, u32 *hi, u32 *lo)
 {
 	u8 origin[12];
 	u32 i;
+	if (so_client_config()->test_hand)
+		return hand_pad(pad, hi, lo);
 	if (port > 3)
 		return -1;
 	for (i = 0; i < 3; i++)
@@ -2138,6 +2570,7 @@ static void suggest_queue(const SoSuggestion *s)
  * 2026-11-17 against a person had the controller's answer at the 0xB0 make the pad in 16 and 43% of the
  * polls, rollbacks all the while, and so few suggestions sent. */
 #define SNAP_TO 12341			/* Hollywood ticks after the read: 6.5 ms */
+#define PAD_RECORD_LINES 200		/* (tests) the pad record's lines a game */
 static void suggest_snap(void)
 {
 #ifdef HW_TIMER
@@ -2172,6 +2605,23 @@ static void suggest_on_poll(s32 frame, u8 resp, const u8 *pad, u8 port)
 		if (si_pad(port, now, &hi, &lo) == 0 && !memcmp(now, pad, SO_SUGGEST_PAD))
 			suggest_send.late_agreed++;
 	}
+	if (so_client_config()->test_pad_record) {
+		/* (tests: every poll whose pad is another input than the answer at its read, the first
+		 * PAD_RECORD_LINES of a game; polls with no sample of that answer are only counted, a rollback
+		 * makes many. "pad:" frame kind, + or - for the answer between the reads taken or not | the
+		 * answer's two words | the answer as a pad | the answer between the reads | the game's pad) */
+		int between = pad_record.have_between;
+		int kind = so_pad_record_poll(&pad_record, agree < 0 ? NULL : snap_pad, pad);
+		if ((kind == SO_PAD_BEFORE || kind == SO_PAD_OTHER) && pad_record.logged < PAD_RECORD_LINES) {
+			const u8 *a = snap_pad, *b = pad_record.between;
+			pad_record.logged++;
+			so_log("pad: %d %c%c | %08x %08x | %02x%02x%02x%02x%02x%02x%02x%02x | %02x%02x%02x%02x%02x%02x%02x%02x | "
+				"%02x%02x%02x%02x%02x%02x%02x%02x", (int)frame, "sbou"[kind], between ? '+' : '-',
+				(unsigned)snap_hi, (unsigned)snap_lo,
+				a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+				pad[0], pad[1], pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]);
+		}
+	}
 	if (!agree && suggest_send.agree_run >= SO_SUGGEST_AGREE_RUN && suggest_logged++ < 4)
 		so_log("exi: frame %d: the SI's answer (%08x %08x, port %u) is not the game's pad: %02x%02x %02x%02x %02x%02x %02x%02x",
 			(int)frame, (unsigned)snap_hi, (unsigned)snap_lo, (unsigned)port + 1, pad[0], pad[1], pad[2], pad[3],
@@ -2193,7 +2643,11 @@ static void suggest_tick(void)
 	SoSuggestion s;
 	if (x.game.rb && so_np_suggest_on())
 		suggest_snap();
-	if (!hw || hw == suggest_done_hw || suggest_send.agree_run < SO_SUGGEST_AGREE_RUN || !x.game.rb)
+	if (!hw || hw == suggest_done_hw || !x.game.rb)
+		return;
+	/* (tests, test_pad_record: the answer between the reads is taken in every poll's window, not only
+	 * while suggestions go out) */
+	if (suggest_send.agree_run < SO_SUGGEST_AGREE_RUN && !so_client_config()->test_pad_record)
 		return;
 	since = read32(HW_TIMER) - hw;
 	if (since < SUGGEST_FROM)
@@ -2201,7 +2655,11 @@ static void suggest_tick(void)
 	suggest_done_hw = hw;	/* (once a poll, in its window or not at all) */
 	if (since > SUGGEST_TO || hw != so_ppc_word(ENGINE_POLL_HW))
 		return;
-	if (si_pad(suggest_port, pad, &hi, &lo) == 0 && so_suggest_send_on_si(&suggest_send, pad, &s))
+	if (si_pad(suggest_port, pad, &hi, &lo) != 0)
+		return;
+	if (so_client_config()->test_pad_record)
+		so_pad_record_between(&pad_record, pad);
+	if (suggest_send.agree_run >= SO_SUGGEST_AGREE_RUN && so_suggest_send_on_si(&suggest_send, pad, &s))
 		suggest_queue(&s);
 #endif
 }
@@ -2210,7 +2668,14 @@ static void on_online_inputs(const u8 *p)
 {
 	s32 frame = (s32)so_get_u32(p + 1), finalized = (s32)so_get_u32(p + 5);
 	u32 checksum = so_get_u32(p + 9);
-	u8 delay = p[13];
+	/* (bit 7 of the delay: a renewal the engine made early for a rollback, rollback.c rb_idle; its pad and its
+	 * time come with the 0xE0 after it. In the command itself, not a word beside it: a word was once read
+	 * stale, and a normal poll's pad held back.) */
+	int er = (p[13] & 0x80) && x.game.rb && frame > 90;
+	/* (bit 6: the engine has no time for the rollback this poll would bring; it is to have the inputs it had, and
+	 * the new ones at an early renewal of the next frame's: rollback.c, er_put_off) */
+	int off = (p[13] & 0x40) && x.game.rb;
+	u8 delay = p[13] & 0x3F;
 	if (delay != x.poll_delay) {
 		if (x.poll_delay)
 			so_log("exi: frame %d: the game's delay %u (was %u)", (int)so_get_u32(p + 1), (unsigned)delay,
@@ -2219,26 +2684,40 @@ static void on_online_inputs(const u8 *p)
 	}
 	u8 *r = answer(RXB_SIZE);
 	int remotes, i, ready = 1, skip, sent_early, sent_frozen, rk1, drop;
-	s32 heads[3] = { 0, 0, 0 }, frozen_head;
+	s32 heads[3] = { 0, 0, 0 }, frozen_head, newest = 0;
 
 	u64 t_in = so_time_us(), t_poll = t_in, t_lock;
+	x.game.er_word_frame = (u32)frame;
+	so_main_loop_waited = 0;
 	last_poll_us = t_in;
+	x.b0_hw = so_ppc_word(ENGINE_POLL_HW);
 	x.stats.b0_polls++;
 	/* (a poll with its pad sent early comes later, for a rollback or a late input: its
-	 * retrace was at the pad. By this one it looks late, then the next one early, and
-	 * catch_up takes a game on time for one behind: advances it does not need, more
-	 * polls than the game can take, and HSD's pad queue overflows: a desync.) */
+	 * retrace was at the pad. By this one it looks late, then the next one early: the
+	 * spacing below and after_load_note go by the pad's time. When catch_up went by the
+	 * spacing, it took a game on time for one behind: advances it did not need, more
+	 * polls than the game can take, and HSD's pad queue overflowed: a desync.) */
 	if (frame == x.game.early_frame)
 		t_poll = x.game.early_us;
-	if (x.game.last_poll_us && frame > 1) {
+	if (x.game.rb && frame > 0 && frame <= 600 && frame % 30 == 0 && so_client_config()->test_control)	/* (tests: where a game starts) */
+		so_log("sync %d %d", (int)frame, (int)so_np_time_offset_us());
+	if (x.game.last_poll_us && frame > 1 && !er) {
 		u32 gap = (u32)(t_poll - x.game.last_poll_us);
-		if (gap > 20000) {
-			x.game.slow_polls++;
-			if (frame > 130 && x.game.slow_n < 24)
-				x.game.slow_at[x.game.slow_n++] = (u32)frame << 8 | (gap / 1000 > 255 ? 255 : gap / 1000);
+		if (!x.game.startup_hold_logged && (direct_word() & DIRECT_HOLD_1F) &&
+		    frame >= 39 && frame <= 46 && gap > 20000 && gap < 35000) {
+			/* One intentional ~26.4 ms countdown pause from DIRECT_HOLD_1F at f40: keep slow_polls
+			 * strictly measuring real unintentional slow polls. (By the word: latched and then a ping
+			 * over step 0's limit, the engine never held, and a gap here is a slow poll.) */
+			x.game.startup_hold_logged = 1;
+		} else {
+			if (gap > 20000) {
+				x.game.slow_polls++;
+				if (x.game.slow_n < 12)	/* (players move from frame 84: before it the countdown) */
+					x.game.slow_at[x.game.slow_n++] = (u32)frame << 8 | (gap / 1000 > 255 ? 255 : gap / 1000);
+			}
+			if (gap > x.game.max_gap_us)
+				x.game.max_gap_us = gap;
 		}
-		if (gap > x.game.max_gap_us)
-			x.game.max_gap_us = gap;
 		/* A game that stops for 100 ms or more, in play: said at once, with what the network did, as
 		 * the log may not live to the game's end (run 20261109-210054: the Wii's pads stopped for
 		 * 150 ms, 150 ms and 1.7 s, 36 frames apart, and then the Wii was silent and off the network). */
@@ -2253,27 +2732,43 @@ static void on_online_inputs(const u8 *p)
 				(unsigned)st.sends_stuck, (unsigned)st.send_us_max);
 			so_logfile_now();	/* (with the Diagnostic Log on: to the card before anything else happens) */
 		}
-		catch_up_note(frame, gap);
 		after_load_note(frame, gap);
 		if (x.game.rb && frame > 120) {
 			u32 off = gap > 16667 ? gap - 16667 : 16667 - gap;
 			x.game.spacing[off < 500 ? 0 : off < 1000 ? 1 : off < 2000 ? 2 : off < 4000 ? 3 : off < 8000 ? 4 : 5]++;
 		}
 	}
-	x.game.last_poll_us = t_poll;
+	if (!er)
+		x.game.last_poll_us = t_poll;
 	so_sw_clear(&x.start);	/* (the game has started: so_exi_start_watch) */
 	if (!r)
 		return;
+	x.b0_done_pending = (u8)!er;
 	if (!client_up()) {
 		r[0] = RESP_DISCONNECTED;
 		return;
 	}
 	/* Game start, once per game: lockstep may poll frame 1 several times. */
 	if (frame == 1 && x.last_frame != 1) {
+		SoSendStages clear_ss;
 		log_game(0);	/* a game that ended without a report (or after one) */
+		so_socket_take_send_stages(&clear_ss);
+		last_poll_hw = 0;
+		x.b0_done_pending = (u8)!er;
 		so_client_lock();
 		so_np_start_game();
+		so_np_ack_back(0);
+		if (so_ppc_scratch_free)
+			so_np_publish_refresh(ENGINE_REFRESH, 0);	/* (until this game rolls back: below) */
+		memset(&echo, 0, sizeof(echo));
+		echo_steer(0, 0);
+		x.later.steer = x.later.suggest = 0;
 		so_client_unlock();
+		memset(&steer, 0, sizeof(steer));
+		x.game.startup_hold_1f = 0;
+		x.game.file_frame = 0;	/* (the menus' files) */
+		memset(&x.game.start_offsets, 0, sizeof(x.game.start_offsets));
+		x.game.startup_hold_logged = 0;
 		reset_selections(&x.local_sel);
 		x.dummies_sent = 0;
 		x.stall_since_us = 0;
@@ -2300,20 +2795,34 @@ static void on_online_inputs(const u8 *p)
 			(unsigned)so_client_config()->test_lag_frames, (unsigned)so_client_config()->test_spike_ms);
 		say_setup();
 		x.game.setup_said = 1;
+		so_log("exi: gap %u, refresh %u (early %u)", (unsigned)echo.gap, (unsigned)so_client_config()->rollback_refresh,
+			(unsigned)so_client_config()->rollback_refresh_early);
+
 		so_set_ppc_word(ENGINE_SLOW_FRAME, so_client_config()->test_slow_frame_ms);
 		so_set_ppc_word(ENGINE_POLL_EARLY, so_client_config()->rollback_poll_early_us |
 			(u32)so_client_config()->rollback_poll_deep_us << 16);
-		so_set_ppc_word(ENGINE_BG_SAVES, bg_saves_wanted());
-		so_set_ppc_word(ENGINE_DIRECT, direct_word());
+		direct_tell();
 		so_set_ppc_word(ENGINE_POLL_HW, 0);
-		so_set_ppc_word(ENGINE_VI_NUDGE, 0);
+		last_poll_hw = x.b0_hw = 0;
+		so_set_ppc_word(ENGINE_SYNC_EARLY, 0);
 		/* (one opponent: the word is its newest input; tests' lag hides inputs it would see) */
 		so_client_lock();
 		so_set_ppc_word(ENGINE_REMOTE_HEAD, (u32)so_np_remote_head_frame(0));
+		so_set_ppc_word(ENGINE_NET_LATE, 0);
 		so_set_ppc_word(ENGINE_REMOTE_CHANGED, (u32)so_np_remote_head_frame(0));
-		so_np_publish_head(so_np_remote_count() == 1 ? ENGINE_REMOTE_HEAD : 0, ENGINE_REMOTE_CHANGED);
+		so_np_publish_head(so_np_remote_count() == 1 ? ENGINE_REMOTE_HEAD : 0, ENGINE_REMOTE_CHANGED, ENGINE_REFRESH + 8, delay);
+		/* (one opponent, and the answer with its predictions (3.6.5): the ring holds what the game's answers
+		 * give it; tests' lag hides inputs the ring would not) */
+		so_np_publish_refresh(ENGINE_REFRESH, so_np_remote_count() == 1 && next_mode() &&
+			!so_client_config()->test_lag_frames ? so_client_config()->rollback_refresh : 0);
 		so_set_ppc_word(ENGINE_INPUT_WAIT, so_np_remote_count() == 1 && !so_client_config()->test_lag_frames ?
-			so_client_config()->rollback_wait_ms * 1000u : 0);
+			so_client_config()->rollback_wait_ms * 1000u | (so_client_config()->rollback_wait_ms > 5 ? 0x80000000u : 0) |
+			(so_client_config()->rollback_early ? 0x40000000u : 0) |	/* (rollback.c: ER_ON) */
+			(so_client_config()->rollback_skipcap ? 0x20000000u : 0) |	/* (rollback.c: SK_ON) */
+			(so_client_config()->rollback_skipcap > 1 ? 0x10000000u : 0) : 0);	/* (rollback.c: SK_ADAPT) */
+		x.game.er_frame = 0;
+		x.game.er_polls = x.game.er_offs = 0;
+		x.game.er_odd = 0;
 		so_client_unlock();
 	} else if (frame == 2 && x.game.depth_frame != 2 && !rollback_wanted()) {
 		so_log("exi: this game waits for inputs (rollback %u, scratch %u, %u opponents)",
@@ -2326,7 +2835,7 @@ static void on_online_inputs(const u8 *p)
 	 * above: the engine's word follows it through the countdown, where the engine reads it for its
 	 * skip; from frame 60 fine_sync keeps it as well) */
 	if (x.game.rb && frame < 160)
-		so_set_ppc_word(ENGINE_DIRECT, direct_word());
+		direct_tell();
 
 	so_client_lock();
 	t_lock = so_time_us() - t_in;
@@ -2365,6 +2874,7 @@ static void on_online_inputs(const u8 *p)
 	remotes = so_np_remote_count();
 	if (remotes > 3)
 		remotes = 3;
+	so_np_take_early();
 	check_sums(finalized, checksum, remotes);
 	if (next_mode())
 		so_np_fill_dropped(frame);
@@ -2403,7 +2913,11 @@ static void on_online_inputs(const u8 *p)
 	for (i = 0; i < remotes; i++) {
 		/* Lockstep needs this frame's input; rollback predicts up to 7 frames
 		 * (Dolphin's ROLLBACK_MAX_FRAMES; it then halts a frame). */
-		heads[i] = visible_head(i, frame, t_in);
+		heads[i] = newest = visible_head(i, frame, t_in);
+		if (off && remotes == 1 && newest > x.game.seen[0] && within_rollback_limit(frame, finalized, x.game.seen[0])) {
+			heads[0] = x.game.seen[0];
+			x.game.er_offs++;
+		}
 		/* A game loaded before the opponent's: its frozen frames' pads are known (0), so it
 		 * does not wait for them in lockstep, a round trip's half behind the opponent from
 		 * then on; it runs on as a PC does, and the time sync levels it (time_sync_skip). */
@@ -2419,10 +2933,7 @@ static void on_online_inputs(const u8 *p)
 			 * the game goes on with the others (fill_remote_inputs); one whose inputs hold the
 			 * game for 7 s is given up, alone. */
 			int late = x.game.rb ? !within_rollback_limit(frame, finalized, heads[i]) : heads[i] < frame;
-			int gone = !so_np_player_active(so_np_remote_player_idx(i));
-			/* (3.6.5: one that has left is waited for like anyone until its last input is settled:
-			 * until then the others' reports may still add to its inputs) */
-			if (next_mode() ? (gone && so_np_despawn_frame(i)) || !late : gone || !late) {
+			if (!late || gone_for_good(i)) {
 				x.game.short_since_us[i] = 0;
 				continue;
 			}
@@ -2446,55 +2957,52 @@ static void on_online_inputs(const u8 *p)
 		ready = multi_hold(frame, heads, remotes, t_in);
 	/* Its pad is with the opponent already (on_early_pad, send_frozen_pads): it runs. */
 	frozen_head = so_np_frozen_pads_sent(frame + delay);
-	if (frame == 1 && frozen_head)
+	if (frame == 1 && frozen_head > SO_NP_WAIT_PADS)
 		x.game.catching = 1;
 	sent_frozen = frame + delay <= frozen_head;
 	sent_early = sent_frozen || (x.game.early_frame && frame == x.game.early_frame);
 	if (sent_early)
 		ready = 1;
 	skip = !ready;
-	if (ready && x.game.rb && !sent_early && time_sync_skip(frame)) {
+	if (x.game.rb) {
+		/* Decided at each poll from frame 36 on, until the engine takes it (poll_early_on, tick 40)
+		 * and start_steer(40) counts it in. */
+		if (frame <= SO_DIRECT_BEGIN + 1) {
+			s32 off = so_start_offsets(&x.game.start_offsets, frame, so_np_newest_offset_us());
+			if (so_startup_hold_open(&steer, frame, so_ppc_word(ENGINE_TICK))) {
+				x.game.startup_hold_1f = remotes == 1 && (direct_word() & 0xFF) &&
+					so_startup_hold_1f(so_np_ping_mid()->mid, x.poll_delay, 0, off - echo.to, startup_poll_early_us());	/* (as far ahead as it is to stay, not level) */
+				so_set_ppc_word(ENGINE_DIRECT, direct_word());
+			}
+			if (frame == SO_DIRECT_BEGIN + 1 && x.game.startup_hold_1f)
+				so_log("direct: hold 1f at f%d (offset %d us)", (int)frame, (int)off);
+		}
+		if (!x.game.reported)
+			start_steer(frame);
+		if (remotes == 1)
+			ack_late(frame);
+	}
+	if (ready && x.game.rb && !sent_early && !er && time_sync_skip(frame)) {
 		skip = 1;
 		x.game.sync_skips++;
 	}
-	/* (as Dolphin: every pass, halted or not, by the first opponent's newest input of the 7 it
-	 * would hand the game from the finalized frame on: GetSlippiRemotePad's latest_frame. Until the
-	 * game's end: Dolphin ends the rule at its Game End, while GAME! polls on; judged there, run
-	 * 20261215-173503-L2 ended a set between its games) */
-	if (remotes && !x.game.reported) {
-		s32 cap = finalized + ROLLBACK_MAX_FRAMES - 1;
-		int judged = so_mq_frame(&x.game.mq, frame, t_in, !ready, heads[0] < cap ? heads[0] : cap);
-		u16 forced = so_client_config()->test_quality_frame;
-		if (judged == 2)
-			quality_ended = 1;
-		if (judged == 1 && forced && frame >= forced && !quality_ended) {	/* (a test build's: so_config.h) */
-			quality_ended = 1;
-			x.game.mq.verdict = 1;
-			x.game.mq.verdict_frame = frame;
-			judged = 2;
-		}
-		mq_note(frame, judged);
-		/* Ranked: the verdict ends the match (handleMatchQuality): poor_performance queued, the
-		 * opponent told why (reason 1); the game ends by the disconnect, as any other. Never on a
-		 * reason 1 received: that is the opponent's measurement. */
-		if (judged == 2 && ranked() && so_xr_quality(xr)) {
-			so_log("quality: frame %d: Ranked: the match ends for poor connection quality", (int)frame);
-			so_np_force_disconnect(SO_DISCONNECT_POOR_PERFORMANCE);
-		}
-	}
+	if (remotes && (!er || !ready))	/* (a renewal made early: at its pad's read, on_early_pad) */
+		quality_pass(frame, t_in, !ready, off ? newest : heads[0]);
 	/* Ranked, one opponent: Dolphin drops it after 420 passes in a row held for its inputs (counted
 	 * in passes, so a game that stops polling, a load, counts nothing); elsewhere the 7 s clock */
 	rk1 = remotes == 1 && ranked();
 	drop = rk1 && so_xr_stall(xr, !ready);
-	if (frame > 1 && frame != x.game.depth_frame) {
+	/* (not at an early renewal: fewer of the opponent's inputs are in yet than at the usual moment, and the
+	 * second packet's guard, echo_steer, took that for depth and closed the gap: the PC's rollbacks 738 a
+	 * minute to 1172 at 70 ms, 2026-11-23) */
+	if (frame > 1 && frame != x.game.depth_frame && !er) {
 		s32 behind = 0, b;
 		for (i = 0; i < remotes; i++) {
-			b = frame - heads[i];
+			b = frame - (off ? newest : heads[i]);
 			if (b > behind)
 				behind = b;
 		}
-		x.game.depth[behind > 8 ? 8 : behind]++;
-		x.game.depth_frame = frame;
+		depth_note(frame, behind);
 	}
 
 	if (frame == 1 && !x.dummies_sent) {
@@ -2512,6 +3020,10 @@ static void on_online_inputs(const u8 *p)
 			x.game.limit_stalls++;
 		u64 now = so_time_us();
 		x.pend.valid = 1;	/* a resend, after the answer */
+		/* and no pad, as Dolphin's SendSlippiPad(nullptr): the pad still held here is the last poll's, sent
+		 * ahead with its 0xE0 (that answer queued nothing), and sent again it went into the ring a second
+		 * time (seen under the kernel's spikes, b162 k65: 8 in 6 games, each right after a pad sent ahead) */
+		x.pend.has_pad = 0;
 		r[0] = RESP_SKIP;
 		x.stats.b0_skips++;
 		x.game.skips++;
@@ -2548,7 +3060,14 @@ static void on_online_inputs(const u8 *p)
 		pad.checksum = checksum;
 		memcpy(pad.pad, p + 14, SO_PAD_SIZE);
 		x.pend.pad = pad;	/* sent after the answer */
-		x.pend.has_pad = 1;
+		x.pend.has_pad = !er;
+		if (er) {
+			x.game.er_frame = frame;
+			x.game.er_pad = pad;	/* (its pad replaced by the 0xE0's: on_early_pad) */
+			if (next_mode())
+				x.game.er_port = p[TXB_INPUT_SOURCE_INDEX];
+			x.game.er_polls++;
+		}
 		if (sent_frozen && (so_get_u32(p + 14) || so_get_u32(p + 18))) {
 			x.stats.early_wrong++;
 			if (!x.game.early_wrong++)
@@ -2556,7 +3075,7 @@ static void on_online_inputs(const u8 *p)
 		}
 		/* (A pad sent ahead has gone, moments ago: another datagram now would only queue behind it
 		 * in IOS, 1.7 ms each, and hold up the acks. What's not acked goes with the next pad.) */
-		x.pend.valid = !sent_early;
+		x.pend.valid = !sent_early && !er;
 		r[0] = RESP_NORMAL;
 		if (x.game.early_frame && frame >= x.game.early_frame) {
 			/* the pad the opponent has must be this frame's and this pad */
@@ -2569,24 +3088,26 @@ static void on_online_inputs(const u8 *p)
 			x.game.early_frame = 0;
 		}
 		if (x.game.rb) {
+			lost_owed(frame);	/* (to frame 120: the engine's count as the game starts) */
 			for (i = 0; i < remotes; i++)
 				if (heads[i] < frame) {
 					x.game.predicted++;
 					break;
 				}
-			if (x.game.catching && catch_up_after_load(frame, delay, frozen_head)) {
+			if (er) {
+				/* (no advance at a renewal made early: the next one decides, at its time) */
+			} else if (x.game.catching && catch_up_after_load(frame, delay, frozen_head)) {
 				r[0] = RESP_ADVANCE;
 			} else if (x.game.catching) {
 				/* (the second of two in a refresh, or a game too far behind its polls) */
 			} else if (time_sync_advance(frame)) {
 				r[0] = RESP_ADVANCE;
 				x.game.advances++;
-				if (x.game.behind_us > 0)	/* the same lost time, seen by both */
-					x.game.behind_us -= x.game.behind_us < FRAME_US ? x.game.behind_us : FRAME_US;
+				if (lost_owed(frame))	/* (the same lost time, seen by both) */
+					x.game.lost_done++;
 			} else if (catch_up(frame)) {
 				r[0] = RESP_ADVANCE;
 			}
-			x.game.extra_poll = r[0] == RESP_ADVANCE;
 		} else if (remotes > 1 && multi_level(frame, heads, remotes)) {
 			r[0] = RESP_ADVANCE;	/* (more than one opponent, waiting for inputs: level with them) */
 		}
@@ -2608,6 +3129,8 @@ static void on_online_inputs(const u8 *p)
 		x.stall_since_us = 0;
 	}
 	fill_remote_inputs(r, frame, finalized, heads, remotes);
+	if (frame > 0 && !x.game.reported)
+		x.b0_ack_pending = 1;
 	if (x.game.rb)
 		publish_answer(frame, r);
 	if (last_polls || (last_polls = so_malloc(sizeof(LastPoll) * LAST_POLLS))) {
@@ -2622,8 +3145,8 @@ static void on_online_inputs(const u8 *p)
 		l->ms = (u32)(t_in / 1000);
 	}
 	so_client_unlock();
-	if (next_mode() && r[0] != RESP_DISCONNECTED)
-		suggest_on_poll(frame + delay, r[0], p + 14, p[TXB_INPUT_SOURCE_INDEX]);
+	if (next_mode() && r[0] != RESP_DISCONNECTED && !(er && x.game.er_frame == frame))	/* (else with the 0xE0's pad) */
+		suggest_later(frame + delay, r[0], p + 14, p[TXB_INPUT_SOURCE_INDEX]);
 	{
 		u32 took = (u32)(so_time_us() - t_in);
 		if (took > x.game.max_answer_us)
@@ -3266,8 +3789,9 @@ static void load_history(History *h)
 	int n, i;
 	const SoConfig *c = so_client_config();
 	h->loaded = 1;
-	if (c && c->test_control)
-		return;	/* tests keep it to the session: not the player's codes */
+	if (c && (c->test_control || c->selftest_code[0]))
+		return;	/* tests keep it to the session: not the player's codes (a test build
+			 * run as a release, test_control=0, searched the first of them) */
 	n = so_read_file(history_paths[h - histories], buf, sizeof(buf));
 	if (n < 5 || memcmp(buf, "SLDC", 4) != 0)
 		return;
@@ -3292,7 +3816,7 @@ void so_exi_save_history(void)
 		if (!h->dirty)
 			continue;
 		h->dirty = 0;
-		if (c && c->test_control)
+		if (c && (c->test_control || c->selftest_code[0]))
 			continue;
 		count = h->count;
 		memset(buf, 0, sizeof(buf));
@@ -3535,12 +4059,26 @@ static void send_pending(void)
 
 void so_exi_after_ack(void)
 {
-	if (x.pend.valid && x.answer_read)
+	if (x.pend.valid && x.answer_read) {
 		send_pending();
+		if (x.game.rb && !rest_us)
+			rest_us = PAD_REST_US;
+	}
+	if (x.b0_done_pending && x.answer_read) {
+		x.b0_done_pending = 0;
+		last_poll_hw = x.b0_hw;
+	}
+	if (x.b0_ack_pending && x.answer_read) {
+		x.b0_ack_pending = 0;
+		so_b0_gap_mark_b0(&x.game.b0_gap, so_time_us());
+	}
 }
 
 void so_exi_other_write(void)
 {
+	so_b0_gap_on_exi(&x.game.b0_gap, so_time_us(), 0);
+	x.b0_done_pending = 0;
+	x.b0_ack_pending = 0;
 	x.has_resp = 0;
 	x.file_pending = 0;
 	x.game.replay_writes++;
@@ -3590,7 +4128,9 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	static u8 seen[32];
 	u8 cmd = request[0];
 	init_once();
+	so_b0_gap_on_exi(&x.game.b0_gap, so_time_us(), cmd);
 	so_main_loop_quick = 1;	/* its read comes next, with the game at a standstill */
+	rest_us = 0;
 	if (x.pend.valid)
 		send_pending();	/* the game wrote again without reading the answer */
 	x.answer_read = 0;
@@ -3635,6 +4175,8 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	if (cmd != CMD_HEARTBEAT) {
 		x.has_resp = 0;
 		x.file_pending = 0;
+		x.b0_done_pending = 0;
+		x.b0_ack_pending = 0;
 	}
 	if (cmd != CMD_ONLINE_INPUTS && cmd != CMD_EARLY_PAD && cmd != CMD_HEARTBEAT)
 		x.answer_read_main = 0;
@@ -3906,7 +4448,14 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		answer(1)[0] = (u8)so_client_set_rumble(request[1]);
 		break;
 	case CMD_UPLOAD_WAIT:
-		answer(1)[0] = (u8)so_rkj_search_waits();
+	{
+		/* (and Ranked Day, while nobody has been found: the line is Slippi's chat hint's after) */
+		SoClientState st = so_client_state();
+		u8 *a = answer(8);
+		a[0] = (u8)so_rkj_search_waits();
+		if (st == SO_CLIENT_IDLE || st == SO_CLIENT_SEARCHING || st == SO_CLIENT_ERROR)
+			so_ranked_day_answer(a + 1, so_time_ms());
+	}
 		break;
 	case CMD_EARLY_PAD:
 		on_early_pad(request);
@@ -3930,11 +4479,6 @@ void so_exi_write(const u8 *request, u32 dma_len)
 				(unsigned)so_ppc_word(0x0038ADD0));
 			if (so_client_config()->test_logfile_dump)
 				logfile_dump();
-			/* (192 words, a bit a page; the first few: their first page, the word) */
-			so_log("exi: the engine's page marks as this boot found them: %u words of 192 not 0 (%05x: %08x, %05x: %08x, %05x: %08x, %05x: %08x)",
-				(unsigned)marks_found, (unsigned)marks_first[0], (unsigned)marks_first[1], (unsigned)marks_first[2],
-				(unsigned)marks_first[3], (unsigned)marks_first[4], (unsigned)marks_first[5], (unsigned)marks_first[6],
-				(unsigned)marks_first[7]);
 			break;
 		}
 		answer(1)[0] = (u8)want;
@@ -4035,6 +4579,7 @@ u32 so_exi_read(u8 *out, u32 len)
 		/* An archive starts with its own length: a cheap check of the read. */
 		x.stats.file_loads++;
 		file_busy_until_us = 0;	/* (the data is the last of a load) */
+		x.game.file_frame = x.last_frame;	/* (ack_late; 0 before a game's first frame) */
 		if (x.game.rb && !after_load.want) {
 			after_load.want = AFTER_LOAD_POLLS;
 			after_load.n = 0;

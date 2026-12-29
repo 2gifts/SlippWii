@@ -10,8 +10,11 @@
  * (`motor` in glue.s, installed here at PADControlMotor).
  *
  * In Ranked, one more line in Slippi's search panel while the search waits
- * for the last set's replays to upload (EXI command 0xE6 [0] -> [waiting],
- * asked every UPLOAD_POLL frames): the search then starts by itself.
+ * for the last set's replays to upload (EXI command 0xE6 [0] -> [waiting, day,
+ * days, hours, minutes], asked every UPLOAD_POLL frames): the search then starts
+ * by itself. The same line is otherwise Ranked Day's, as Slippi Launcher shows
+ * it: how long one lasts (day 1) or when the next starts (2), 0 when the kernel
+ * has no time to go by (so_ranked_day.h) or once an opponent is found.
  *
  * Built position independent (tools/pic_code.py checks): no globals, no
  * constant data; floats, colours and strings come from struct Ui. Addresses
@@ -79,6 +82,9 @@ typedef struct {
 	char none[1];		/* 0xAF "" */
 	char wait_text[32];	/* 0xB0 */
 	float y_ranked;		/* 0xD0 */
+	u8 day[4];		/* 0xD4 Ranked Day as shown: day, days, hours, minutes */
+	char day_now[28];	/* 0xD8 */
+	char day_next[32];	/* 0xF4 */
 } Ui;
 
 #define A_BUTTON 0x100
@@ -87,6 +93,7 @@ typedef struct {
 #define CMD_PING_DISPLAY 0xEF
 #define PING_ANSWER_SIZE 8
 #define CMD_UPLOAD_WAIT 0xE6
+#define WAIT_ANSWER_SIZE 8
 #define UPLOAD_POLL 15	/* frames */
 #define ONLINE_MODE_RANKED 0
 #define PAD_CONTROL_MOTOR 0x8034DEBCu	/* its first instruction: mflr r0 */
@@ -171,30 +178,59 @@ static int set_ping(Ui *u, int on)
 #endif
 }
 
-/* 0xE6 [0]: a Ranked search waits for the last set's uploads */
-static int upload_wait(void)
+/* 0xE6 [0]: a Ranked search waits for the last set's uploads (1), and Ranked Day into `day` */
+static int upload_wait(u8 *day)
 {
+	int i;
 #ifdef CSS_DELAY_FAKE
+	for (i = 0; i < 4; i++)
+		day[i] = 0;
 	return 0;
 #else
-	return exi_ask(CMD_UPLOAD_WAIT, 0, 1, 0) == 1;
+	u8 raw[64];
+	u8 *buf = (u8 *)(((u32)raw + 31) & ~31u);
+	buf[0] = CMD_UPLOAD_WAIT;
+	buf[1] = 0;
+	FN_EXITransferBuffer(buf, 2, 1);
+	buf[0] = buf[1] = 0;
+	FN_EXITransferBuffer(buf, WAIT_ANSWER_SIZE, 0);
+	for (i = 0; i < 4; i++)
+		day[i] = buf[1 + i];
+	return buf[0] == 1;
 #endif
 }
 
-/* The upload line, in Ranked only (no EXI otherwise), asked every UPLOAD_POLL frames */
+/* The upload line or Ranked Day's, in Ranked only (no EXI otherwise), asked every UPLOAD_POLL frames */
 static void watch_upload_wait(Ui *u)
 {
-	int on;
+	u8 day[4];
+	int on, i, same = 1;
 	if (u->wait_poll) {
 		u->wait_poll--;
 		return;
 	}
 	u->wait_poll = UPLOAD_POLL;
-	on = rd8(0x804D6640) == ONLINE_MODE_RANKED && upload_wait();
-	if (on != u->wait_shown) {
-		u->wait_shown = (u8)on;
-		Text_UpdateSubtextContents(u->text, u->wait_sub, on ? u->wait_text : u->none);
+	if (rd8(0x804D6640) != ONLINE_MODE_RANKED)
+		return;
+	on = upload_wait(day);
+	if (on)
+		day[0] = 0;
+	for (i = 0; i < 4; i++) {
+		if (day[i] != u->day[i])
+			same = 0;
+		u->day[i] = day[i];
 	}
+	if (on == u->wait_shown && (same || on))
+		return;
+	u->wait_shown = (u8)on;
+	if (on)
+		Text_UpdateSubtextContents(u->text, u->wait_sub, u->wait_text);
+	else if (day[0] == 1)	/* (it lasts 24 hours) */
+		Text_UpdateSubtextContents(u->text, u->wait_sub, u->day_now, day[2], day[3]);
+	else if (day[0] == 2)
+		Text_UpdateSubtextContents(u->text, u->wait_sub, u->day_next, day[1], day[2], day[3]);
+	else
+		Text_UpdateSubtextContents(u->text, u->wait_sub, u->none);
 }
 
 static void show_delay(Ui *u, int d)
@@ -272,6 +308,7 @@ void css_delay_load(Ui *u, void *think, void *motor)
 	u->ping_look = 0;
 	u->wait_shown = 0;
 	u->wait_poll = 0;
+	*(u32 *)u->day = 0;
 	if (!online_css())
 		return;
 	install_motor((u32)motor);

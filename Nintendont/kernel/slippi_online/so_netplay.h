@@ -99,6 +99,9 @@ void so_np_start_game(void);
  * those for frames under START_SYNC_FRAME. The game is frozen until a few frames
  * later ("Clear all inputs during freeze time"). */
 #define SO_NP_FROZEN_PADS_END 78
+/* How many of them go out while the game still loads, for an opponent that would give up (send_wait_pad). Not
+ * more than the least delay, 1: later ones are for frames the game itself polls */
+#define SO_NP_WAIT_PADS 1
 /* Whether the frozen frames' pads may go out ahead of the game (see so_netplay.c) */
 void so_np_allow_frozen_pads(int allow);
 /* The game has reached the pad for this frame: no more go out ahead of it. Returns
@@ -107,10 +110,13 @@ s32 so_np_frozen_pads_sent(s32 frame);
 /* The time sync's newest reading of the opponent, in us: negative when we are behind.
  * (One opponent: a game of more does not send pads ahead.) */
 s32 so_np_newest_offset_us(void);
+void so_np_ack_back(int frames);
 
 /* Queues our pad (NULL: resend what is not yet acked) and sends every
  * un-acked pad to each opponent (SendSlippiPad). */
 void so_np_send_pad(const SoLocalPad *pad);
+int so_np_send_pad_now(const SoLocalPad *pad);
+void so_np_echo_pad(s32 frame);
 
 /* Lockstep access to an opponent's pads. */
 int so_np_remote_pad(int remote, s32 frame, u8 *out);
@@ -133,13 +139,28 @@ u64 so_np_watched_us(int remote);
 /* 1 in the first game against this opponent (so_pads.h, so_peer_first_game). */
 int so_np_first_game(void);
 /* These PowerPC words (head_word 0: none) follow opponent 0's newest input frame, and the
- * newest frame whose input is not the one before it. */
-void so_np_publish_head(u32 head_word, u32 changed_word);
+ * newest frame whose input is not the one before it; late_word, how long after this side's read for the same frame
+ * (at `delay` delay frames) those inputs come lately, in us (so_pads.h, so_input_late). */
+void so_np_publish_head(u32 head_word, u32 changed_word, u32 late_word, s32 delay);
+/* The opponent's inputs for the engine's rollbacks (rollback.c, rb_refresh), in the ring at `ring`
+ * (PowerPC memory, so_netplay.c): emptied, and filled from now on in mode `mode` (0: not at all). */
+void so_np_publish_refresh(u32 ring, int mode);
+/* The game's poll, the client's lock held: the first opponent's inputs the receive thread has and the network thread has
+ * not yet, into the queue the answer is made from (the engine's words name them already). */
+void so_np_take_early(void);
+/* Logs this game's times from a pad packet's arrival to its inputs in those rings (so_netplay.c, refresh_lat). */
+void so_np_refresh_report(void);
 void so_np_remote_checksum(int remote, s32 *frame, u32 *checksum);
 
 /* How far we run ahead of the slowest opponent (CalcTimeOffsetUs); 0 when every opponent is a bot. */
 s32 so_np_time_offset_us(void);
-u32 so_np_ping_us(int remote);
+u32 so_np_ping_us(int remote);	/* (the last pad's round trip, as it was) */
+/* The first opponent's last round trips and their middle, and how many since so_np_start_game: a game's timing
+ * goes by these (so_exi.c, direct_wanted). */
+const SoPingMid *so_np_ping_mid(void);
+/* How long ago the oldest of our pads not yet acked by `remote` was sent, against its smoothed
+ * round trip: microseconds past it (0: nothing unacked, or not past). */
+u32 so_np_unacked_over_us(int remote);
 /* Average ping over the samples since the last call, in microseconds. */
 u32 so_np_take_avg_ping_us(void);
 

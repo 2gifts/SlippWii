@@ -168,13 +168,19 @@ static s64 start_ticks;
 
 static char line1[64];
 static int cancelled;
+/* (whose screen it is, and when the wait for the network ends: LuckyStats_Lend) */
+#define TITLE "Lucky Stats"
+#define SKIP_NOTE "Skip: they are sent the next time SlippWii starts."
+static const char *title = TITLE, *skip_note = SKIP_NOTE;
+static s64 lent;
+static u32 lent_ms;
 static s64 pad_polled;
 
 static void draw(const char *text, u32 color, const char *text2, const char *btn_a, const char *btn_b)
 {
 	PrintBuildInfo();
 	PrintButtonActions(NULL, btn_a, btn_b, NULL);
-	PrintFormat(DEFAULT_SIZE, DARK_BLUE, MENU_POS_X, MENU_POS_Y + 20 * 3 + 10, "Lucky Stats");
+	PrintFormat(DEFAULT_SIZE, DARK_BLUE, MENU_POS_X, MENU_POS_Y + 20 * 3 + 10, "%s", title);
 	PrintFormat(DEFAULT_SIZE, color, MENU_POS_X, MENU_POS_Y + 20 * 5, "%s", text);
 	if (text2)
 		PrintFormat(DEFAULT_SIZE, BLACK, MENU_POS_X, MENU_POS_Y + 20 * 6, "%s", text2);
@@ -190,6 +196,8 @@ int ls_plat_cancelled(void)
 	if (cancelled)
 		return 1;
 	now = gettime();
+	if (lent_ms && ticks_to_millisecs(diff_ticks(lent, now)) >= lent_ms)
+		return 1;	/* (time is up: not a Skip) */
 	if (!pad_polled || ticks_to_millisecs(diff_ticks(pad_polled, now)) >= PAD_POLL_MS) {
 		pad_polled = now;
 		FPAD_Update();
@@ -223,7 +231,7 @@ void ls_plat_progress(const char *what, uint32_t done, uint32_t total)
 		snprintf(text, sizeof(text), "%s  %u%%", line1, (unsigned)(done * 100ull / total));
 	else
 		snprintf(text, sizeof(text), "%s", line1);
-	draw(text, BLACK, "Skip: they are sent the next time SlippWii starts.", NULL, "Skip");
+	draw(text, BLACK, skip_note, NULL, "Skip");
 }
 
 /* Said for a few seconds, or until a button. */
@@ -388,6 +396,26 @@ int ls_plat_state_create(int dev, const char *text, uint32_t len)
 }
 
 /* ---- the entry ---- */
+
+void LuckyStats_Lend(const char *to, const char *note, u32 most_ms)
+{
+	title = to;
+	skip_note = note;
+	lent = gettime();
+	lent_ms = most_ms;
+	cancelled = 0;
+	pad_polled = 0;
+}
+
+int LuckyStats_Return(void)
+{
+	int skipped = cancelled;
+	title = TITLE;
+	skip_note = SKIP_NOTE;
+	lent_ms = 0;
+	cancelled = 0;
+	return skipped;
+}
 
 /* The key's file of whoever is signed in: theirs beside their account, or else the card's. 0, 1: none.
  * `key_file`: which one it was, under slippwii/ (said when it has no key). */

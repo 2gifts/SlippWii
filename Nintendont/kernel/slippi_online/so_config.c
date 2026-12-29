@@ -13,7 +13,12 @@
 void so_config_defaults(SoConfig *config)
 {
 	memset(config, 0, sizeof(*config));
-	config->rollback_wait_ms = 5;	/* see input_wait in tools/rollback/rollback.c */
+	config->rollback_wait_ms = 11;	/* see input_wait in tools/rollback/rollback.c */
+	config->rollback_early = 1;	/* early rollback: rb_idle in tools/rollback/rollback.c (on since 2026-11-23: docs/FINDINGS.md) */
+	config->rollback_refresh = 2;	/* a rollback's frames take the opponent's inputs that came during it (rollback.c, rb_refresh) */
+	config->rollback_skipcap = 2;	/* a heavy rollback pass leaves out a capture (rollback.c, skip_capture): X+1's when its input is final;
+					 * in deeper passes the new frame's, when the pass runs late */
+	config->rollback_refresh_early = 1;	/* and those still waiting for the network thread (so_netplay.c, early_put) */
 	config->rollback_poll_early_us = 5500;
 	config->rollback_poll_deep_us = 2500;
 	strlcpy(config->user_path, SO_USER_PATH, sizeof(config->user_path));
@@ -30,14 +35,11 @@ void so_config_defaults(SoConfig *config)
 	config->multi_delay_room_ms = 20;
 	config->multi_hold_ms = 4;	/* (2026-11-19, 64 Teams games: 30% fewer frames waited at 144 ms, the same elsewhere) */
 	config->multi_stream = 100;	/* (1 in config.ini: a send a frame, as it was; 0: not while the game runs) */
-	config->rollback_bg_saves = 2;
 	config->rollback_direct = 1;	/* (on since 1.4.0-beta.3; 0 in config.ini is the off-switch) */
-	config->rollback_direct_ping_ms = 85;
+	config->rollback_direct_ping_ms = 193;	/* 160 ms at 1 delay frame (193 - 33) */
 	config->rollback_direct_try_ms = 0;
 	config->rollback_direct_early_ms = 20;
 	config->test_spike_every = 300;
-	config->rollback_bg_ping_ms = 80;
-	config->rollback_nudge_poll = 1;
 	config->fast_ack = 1;
 	config->log_port = 51450;
 	config->selftest_frames = 600;
@@ -200,13 +202,10 @@ static int apply(SoConfig *c, const char *key, const char *value)
 	RANGED("test_read_pace", test_read_pace, 0, 16)
 	RANGED("test_read_seek_ms", test_read_seek_ms, 0, 10)
 	RANGED("test_no_frozen_assume", test_no_frozen_assume, 0, 1)
-	RANGED("rollback_bg_saves", rollback_bg_saves, 0, 2)
 	RANGED("rollback_direct", rollback_direct, 0, 3)
 	RANGED("rollback_direct_ping_ms", rollback_direct_ping_ms, 0, 1000)
 	RANGED("rollback_direct_try_ms", rollback_direct_try_ms, 0, 1000)
 	RANGED("rollback_direct_early_ms", rollback_direct_early_ms, 0, 1000)
-	RANGED("rollback_bg_ping_ms", rollback_bg_ping_ms, 0, 500)
-	RANGED("rollback_nudge_poll", rollback_nudge_poll, 0, 2)
 	RANGED("rollback_answer_early", rollback_answer_early, 0, 1)
 	RANGED("rollback_sync_most_us", rollback_sync_most_us, 0, 12000)
 	RANGED("rollback_nudge_on_us", rollback_nudge_on_us, 0, 10000)
@@ -219,6 +218,8 @@ static int apply(SoConfig *c, const char *key, const char *value)
 	RANGED("rollback", rollback, 0, 1)
 	RANGED("test_lag_frames", test_lag_frames, 0, 6)
 	RANGED("test_multi_rollback", test_multi_rollback, 0, 1)
+	RANGED("test_hand", test_hand, 0, 1)
+	RANGED("test_pad_record", test_pad_record, 0, 1)
 	RANGED("multi_delay_room_ms", multi_delay_room_ms, 0, 60)
 	RANGED("multi_hold_ms", multi_hold_ms, 0, 8)
 	RANGED("multi_stream", multi_stream, 0, 250)
@@ -239,11 +240,14 @@ static int apply(SoConfig *c, const char *key, const char *value)
 	RANGED("test_lag_reduction", test_lag_reduction, 0, 2)
 	RANGED("test_frozen_pads", test_frozen_pads, 0, 1)
 	RANGED("test_scratch_junk", test_scratch_junk, 0, 1)
-	RANGED("test_mark_page", test_mark_page, 0, 0x17FF)
 	RANGED("test_no_scratch", test_no_scratch, 0, 1)
 	RANGED("test_disc_fail", test_disc_fail, 0, 10000)
 	RANGED("test_disc_no_retry", test_disc_no_retry, 0, 1)
 	RANGED("rollback_wait_ms", rollback_wait_ms, 0, 16)
+	RANGED("rollback_early", rollback_early, 0, 1)
+	RANGED("rollback_refresh", rollback_refresh, 0, 2)
+	RANGED("rollback_skipcap", rollback_skipcap, 0, 2)
+	RANGED("rollback_refresh_early", rollback_refresh_early, 0, 1)
 	RANGED("rollback_poll_early_us", rollback_poll_early_us, 0, 12000)
 	RANGED("rollback_poll_deep_us", rollback_poll_deep_us, 0, 6000)
 	RANGED("test_control", test_control, 0, 1)
@@ -462,6 +466,10 @@ void so_config_ranked_dest(const SoConfig *config, SoRankedDest *dest)
 static const char test_overrides[] =
 #include "so_test_config.inc"
 ;
+#ifndef SO_TEST_CODE	/* (another in a test build's settings: tools/sweep/two_wiis.py) */
+#define SO_TEST_CODE "WIIT#001"
+#define SO_TEST_UID "local-test-uid-wii"	/* (the fake server's for Ranked: tools/test_ranked_mm.py) */
+#endif
 
 int so_config_test_build(void)
 {
@@ -499,8 +507,8 @@ static int load(SoConfig *config, SoUser *user, char *text)
 	if (n < 0 && test_overrides[0] && !so_config_is_real_mm(config)) {
 		/* A test build against a test server: the dummy account
 		 * (online_selftest.py's WII_USER), nothing needed on the SD card */
-		strlcpy(text, "{\"uid\": \"local-test-uid-wii\", \"playKey\": \"dummy-play-key-wii\", "
-			"\"connectCode\": \"WIIT#001\", \"displayName\": \"Test Wii\", \"latestVersion\": \"3.6.4\"}",
+		strlcpy(text, "{\"uid\": \"" SO_TEST_UID "\", \"playKey\": \"dummy-play-key-wii\", "
+			"\"connectCode\": \"" SO_TEST_CODE "\", \"displayName\": \"Test Wii\", \"latestVersion\": \"3.6.4\"}",
 			FILE_MAX);
 		n = (int)strlen(text);
 		so_log("account: %s not found; the test account", config->user_path);

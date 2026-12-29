@@ -113,6 +113,7 @@ Where the numbers come from:
 | Number | From |
 |---|---|
 | Wii: slow frames | The kernel's `game pacing: N polls over 20 ms apart`, each game: a frame shown twice, or one that came late |
+| Wii: of those in play | From the kernel's `game slow polls (frame:ms)` list (up to 12 a game): the ones from frame 84, where players can move. Before that is the countdown |
 | Wii: frames waited | `game over: ... waited N frames`: the Wii waiting for its opponent's inputs |
 | Desyncs | The kernel's `game checksums: ... N differ`: the Wii's game against its opponent's, frame by frame |
 | PC: rollbacks a minute, depth | Slippi Dolphin's own replays (`slp_rollbacks.py`) |
@@ -147,6 +148,56 @@ probe starts at the game's read; what comes before it follows from the console's
 last word on input delay is a measurement from outside the console, as the independent tester's
 was.
 
+## Every press, and the controller's own answers
+
+The check above gives a median. Three more tools look at each press and each poll:
+
+```sh
+python tools/latency/spread.py build/sweep/runs/RUN ...     # every press of latency runs
+python tools/sweep/pad_record.py build/sweep/runs/RUN ...   # every poll of a pad record run
+python tools/triage.py build/sweep/runs/RUN/wii.log         # how each game played, a line a game
+```
+
+- **`spread.py`** counts a latency run's presses by refreshes, gives the least and the most, and
+  lists each press that took another number of refreshes with its game and about which frame. Its
+  exit code is 1 when an online game's presses were not all alike.
+- **The pad record** (`--kernel test_pad_record=1`): for every poll the kernel says whether the
+  game's pad is the controller's answer at the game's read (what a console plays), the answer
+  before it (8.3 ms older), or neither. It needs a controller's own inputs in the game:
+  `--hands-off` (the bot plays the menus and quits the game, the controller in the Wii's port plays)
+  or `--human`. With the bot's inputs every poll is "neither".
+- **The test controller** (`tools/latency/tadpole`) presses by itself and sends the press's age.
+  Any `--latency` run follows its presses, and `analyze.py` and `spread.py` give them rows of
+  their own, measured from the press itself. With `--hands-off` the game plays its answers and
+  nothing else, so the pad record covers them too. The bot's own latency runs want the port empty:
+  with a controller in it some of the bot's presses read a refresh sooner than they took
+  ([FINDINGS.md](FINDINGS.md), 2026-12-01).
+- **`triage.py`** reads any log, a player's or a run's: the delay, the ping, the game's speed,
+  frames waited, late polls, rollbacks, the timing step.
+- **Presses on the clock** (`--latency --clock-presses`): the bot's own presses follow the game's
+  frames, so it never presses while the game is held up, and the probe starts at the game's read:
+  neither sees a press a stall delays or loses ("jump wouldn't register, then all the inputs at
+  once"). With this option the Wii's bot presses d-pad left on the time base, as a person does:
+  held 20 to 100 ms (over the 16.7 ms between two fresh controller answers), each 2.5 to 3.3 s
+  after the last (the probe is blind for about 2.2 s after a press the game never plays), each
+  read carrying the press's age and number in the analog values as the test controller's do. In a
+  game its other inputs are the sticks' alone. `analyze.py` then counts, per row, presses never
+  read (a number missing between two reports), presses read and never played (the probe's
+  timeouts), first reads over 1.25 refreshes after the press, and presses shown a refresh or more
+  later than the median; and it checks each age against the gap before its first read (an age over
+  it is the instrument's error: the run's figures are not used). With `--menu-latency SECONDS` the
+  same presses on the main menu give SlippWii's offline figures (2026-12-09, eight boots on the four
+  Wiis: none lost or late, the first read at most 16.7 ms after the press; press to retrace 24-26 ms
+  in five boots and 42-43 ms in three: the menu takes the press either just before or just after the
+  game's copy, a race at the retrace that each boot keeps; [FINDINGS.md](FINDINGS.md)). Where the
+  run has Dolphin's replays, `analyze.py` also counts the presses each game played from them (the
+  Wii player's d-pad and L value, frame by frame): a second instrument, from the game's own record,
+  for the probe's "read and never played". The PC test is `tools/sweep/test_clock_press.py`. It runs
+  on any Wii (a lane needs `--net`, which a menu run ignores).
+
+None of these sees frames shown twice in a release build (only the marker build and the probe count
+them), the sound, or anything on a console without SlippWii.
+
 ## As a release has it
 
 Test builds carry safety nets that a player's build doesn't: they bring the Wii back to the
@@ -158,7 +209,10 @@ python tools/sweep/run_sweep.py --rounds 3 --net 30,5 --rollback 0 --no-mirror -
     --kernel test_control=0
 ```
 
-If it hangs, the Wii won't come back by itself: it needs its power button. `--usb`, `--cheats` and
+The Wii doesn't come back by itself from this run, hung or not: the PC can't ask a release's
+kernel to exit, so after its games the console sits at the character select and needs its power
+button. Put it last in a batch. It also plays at the delay the card's `delay.txt` holds (what was
+last chosen on the console), not the harness's 2 delay frames: look for `delay` in `wii.log`. `--usb`, `--cheats` and
 `--diag-log` set those switches for the run.
 
 ## The kernel's hardware self-test
@@ -186,9 +240,55 @@ Three Slippi Dolphins and the Wii. The report compares every replay with Dolphin
 Wii's log, `game over: ... waited N frames` is how often the Wii waited for inputs, and `exi: the
 game: ... delay N` is the delay it played at. `--human` lets a person play the Wii.
 
+## Several Wiis at once
+
+With more than one test Wii, each plays from its own checkout of the repository: a lane. Set
+`SLIPPWII_LANE` (1 to 4) for every harness tool, and give each lane its own checkout (a `git worktree`
+works; its toolchain and `slippi-ssbm-asm*` can be links to the first checkout's). Lane 1, or the variable
+unset, is the harness as it always was. `tools/sweep/lane.py` has the rest:
+
+- **Ports.** Lane N adds 1000 (N-1) to the matchmaking ports (43113 and up) and 10 (N-1) to the others:
+  the Wii's log (51450), the PC side (51500), the stand-in (51600), Slippi 3.7.0's matchmaking (8080, 8443).
+  The relay listens on 127.0.0.2 for lane 1 and on 127.1.N.2 for lane N. Each lane's test build is told its
+  ports, so two Wiis never answer each other's runs.
+- **Processes.** A lane's clean-up and `stop.py` touch only that lane's: the helpers started from its
+  checkout, the matchmaking servers on its ports, the Dolphin copy in its own `build/sweep`. A process is
+  the lane's when it runs a program from its checkout's `tools/` (not merely when the checkout's path is in
+  its command line: `SLIPPWII_RUNS` puts other lanes' run folders under one checkout), so start
+  `run_sweep.py` by its full path.
+- **STUN** is stateless, so the lanes share one responder: with `SLIPPWII_SHARED_STUN=1` a run starts none
+  of its own and leaves the shared one alone (`tools/sweep/stun_fake.py 3478 3479 19302`, kept running).
+- **Results.** `SLIPPWII_RUNS` puts every lane's runs in one folder; a lane's run names end in `-LN`
+  (`SLIPPWII_RUN_NAME` sets a name).
+- **What lanes 2 to 4 can't do:** plain-LAN runs (their Dolphin copies have no firewall rule, so they play
+  through the relay on loopback only: `--net`), Slippi 3.6.4 checkouts (its Dolphin queues on a fixed port),
+  `--capture` and the test controller (`--latency --human`: the card and the controller are on one Wii), and
+  lobby runs. The probe with the bot's presses is software and runs on any lane.
+
+Builds are the same from every checkout: the same commit in two checkouts gives the same build apart from
+its time and the run's test TLS root (2026-12-09).
+
+**Wiis differ, and runs differ more.** The same cell (one build, seed 58, 38 ms each way, 6 games) on four Wiis
+one after another (2026-12-08, the order 1 2 3 4 4 3 2 1) put the PC player's rollbacks a minute at 1996-1998 on
+the first Wii and 2035-2053 on the fourth, which looked like a fixed offset per Wii. The next day the order changed
+(the fourth Wii among the lowest), and one Wii's runs of the cell spread up to 46 a minute (2.3%) in the PC's rollbacks
+and 55 in the Wii's. The fourth Wii's SD card makes Dolphin wait 3 to 4 times longer for its loading, every day. So a
+comparison runs every arm in the same window, and either the arms play on the same Wii (one seed's arms back to
+back, alternating which goes first) or each arm meets each Wii alike (one seed's arms at the same time on
+different Wiis, turned over the seeds). Never compare a run with one from another Wii, another day, or a
+calibration table.
+
+**Four at once measures the same as one alone** (2026-12-09, the same cell, each Wii 3 runs with all four playing
+and 1 run alone, the same day): the PC's rollbacks a minute 7 higher loaded on average over the Wiis (the largest
+on one Wii 26), the Wii's 3 higher (16); no frame shown again or skipped in play in 72 games loaded, no Dolphin
+halt in play, its speed never under 99.5%; the one-frame waits for inputs as often alone (2 runs of 12, 8 of
+them the day before) as loaded. The frames shown again or skipped in the first 300 frames (the countdown included) came out 2.3 a run
+higher loaded (3 Wiis of 4), not resolved: keep a start-of-play comparison's arms under the same load.
+
 ## Pitfalls
 
-- **One harness run at a time**, and don't edit the tree while one runs. A test build swaps
+- **One harness run at a time in a checkout** (more Wiis: "Several Wiis at once"), and don't edit the
+  tree while one runs. A test build swaps
   `g_online_boot.bin` and `so_test_config.inc` in the tree and puts them back at its end. If a run
   is killed: `python tools/sweep/stop.py --wii-ip $SLIPPWII_WII_IP`, then
   `git checkout Nintendont/kernel/gecko/g_online_boot.bin Nintendont/kernel/slippi_online/so_test_config.inc`.
@@ -200,3 +300,20 @@ game: ... delay N` is the delay it played at. `--human` lets a person play the W
 - **A Wii that stops answering on the network mid-run** has usually lost a cable or its adapter.
   Check that before the code.
 - **A capture card** is only needed for `--capture` and `tools/menu_shot.py`.
+  With one, the picture itself can be read: `--boot-arg=--rollback-marker --capture` draws each
+  frame's number on it (in the engine a player has: 350 bytes more; beside the bot it fits only with
+  `--boot-arg=--no-crash-report`) and
+  `python tools/sweep/decode_marker.py RUN` counts the steps that are off the rhythm
+  (`off_rhythm_steps`: a frame shown twice, or one left out). This is what a player sees. The
+  kernel's slow polls are not: in 16 games on 2026-11-22 it counted 19 where the picture had 9 odd
+  steps, and in another run none where the picture had 4. A slow poll of 20 to 25 ms mostly shows
+  nothing, and a frame can come up late with every poll on time. (The old `--trace` build, which
+  the decoder's other numbers come from, no longer fits the codes' region.)
+  - **Which card:** `tools/sweep/capture_card.py` knows two, takes the one plugged in
+    (`--capture-card` to name it), and writes `capture.json` beside the video. An I-O DATA
+    GV-USB2 (720x480 at 59.94 pictures a second) sees every field: each picture brings one new
+    field, and the decoder reads the marker from it, so it counts every frame shown twice or never
+    shown. On a run at 83 ms (2026-12-13) its count matched the Wii's own (`rb sh`, `rb ev`) game
+    by game and event by event. A 25-a-second card ("AV TO USB2.0", MJPEG) sees one field in two
+    refreshes, a sample. The capture is kept lossless (x264 at qp 0, about 0.75 GB a minute of
+    play); delete it once decoded.

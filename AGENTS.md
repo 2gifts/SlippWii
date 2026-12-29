@@ -15,8 +15,10 @@ Dolphin. The aim is what an official Slippi port to the Wii would be, and it has
 2. **A PC player gets the same game against a Wii as against a PC**: the same rollbacks and
    smoothness.
 
-Goal 1 is met on good connections. Goal 2 is not: a PC player rolls back 1.4 to 2 times as often
-against a Wii. [docs/FINDINGS.md](docs/FINDINGS.md) has the current numbers and the open problems.
+At 1 delay frame goal 1 is met to 150 ms of ping (the console's delay by the
+model in INPUT_DELAY.md). Goal 2 too, by the test bots: for each input its
+opponent changes, a PC runs about as many frames again against a Wii as against a PC, or fewer (measured from 46
+to 150 ms). [docs/FINDINGS.md](docs/FINDINGS.md) has the numbers and the open problems.
 That page is the best place to look for something worth doing.
 
 ## What must stay true
@@ -32,7 +34,7 @@ These are outcomes for the player. A change that breaks one is not taken, whatev
 - **One online behaviour for everyone**: no second mode, no option that trades smoothness for
   delay.
 - **Nothing changes the feel without the player being able to know why.** A rule the player can
-  be told ("above 85 ms of ping, 8 ms more") is fine; a hidden one that makes one game differ from
+  be told ("above 80 ms of ping, 8 ms more") is fine; a hidden one that makes one game differ from
   the next is not.
 - **Slippi's features only.** No new modes, menus or settings. Ranked follows Slippi Dolphin
   exactly, and who may play it is decided by Slippi's server alone. Wired only. One
@@ -116,11 +118,14 @@ the disc, and what the PC player gets. See [docs/TESTING.md](docs/TESTING.md).
 
 ## Things that bite
 
-- **The boot codes have a fixed region of 40556 bytes.** Test builds (engine, bot, probe) sit
-  within a few hundred bytes of it; one that doesn't fit fails with "the boot codes are N bytes".
+- **The boot codes have a fixed region of 40556 bytes.** A release has about 0.5 KB of it free, the latency
+  probe's build next to none; the
+  codes that only matter online (the delay buttons, the ping display, the text fix, a test's bot) go
+  into Slippi's codeset instead (`g_online_extra.bin`). One that doesn't fit fails with "the boot codes
+  are N bytes".
 - **One harness run at a time, and no edits while one runs.** A test build swaps
-  `g_online_boot.bin` and `so_test_config.inc` in the tree and puts them back at its end. If a run
-  is killed, restore both with `git checkout`.
+  `g_online_boot.bin`, `g_online_extra.bin` and `so_test_config.inc` in the tree and puts them back
+  at its end. If a run is killed, restore all three with `git checkout`.
 - **Measure stutter with `--no-profiler`**, from the kernel's `game pacing` lines
   (`tools/sweep/score.py`). The stall profiler's own reports delay frames, and its counters are
   fooled by rollback.

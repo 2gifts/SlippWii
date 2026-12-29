@@ -38,6 +38,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "menu.h"
 #include "update.h"
 #include "luckystats.h"
+#include "reports.h"
 #include "accounts.h"
 #include "storage.h"
 #include "MemCard.h"
@@ -846,8 +847,18 @@ int main(int argc, char **argv)
 	// reads it first (FPAD_Cancel takes a held B once), and the rest are skipped
 	bool toMenu = false;
 
-	// The games saved since the last start, to Lucky Stats (nothing without the player's key for it)
-	if (LuckyStats_Run(PrepareSlippiRTC() + 946684800, argsboot == false && !SlippWiiMenuTest))
+	// Lucky Stats: the games saved since the last start (nothing without the player's key for it). Its
+	// clock first, which the problem reports use too
+	u32 now = PrepareSlippiRTC() + 946684800;
+	LuckyStats_Run(now, 0);
+
+	// A problem report from the last session, asked about or sent as Send Reports (Settings) says
+	if (SlippWiiMenuTest == REPORTS_TEST + 1)
+		Reports_Test();
+	else if (argsboot == false && !SlippWiiMenuTest)
+		toMenu = Reports_Run(autoBoot);
+
+	if (!toMenu && argsboot == false && !SlippWiiMenuTest && LuckyStats_Run(now, 1))
 		toMenu = true;
 
 	// Auto Update (Settings): a newer SlippWii, when it is time to look (update.c). Before Auto

@@ -114,6 +114,7 @@ void so_client_take_pad_send_us(u32 *avg, u32 *max);
 
 /* Guards every so_np_* call made outside the network thread. */
 void so_client_lock(void);
+int so_client_try_lock(void);	/* 1: locked; 0: another thread has it (never waits) */
 void so_client_unlock(void);
 void so_client_log_holds(void);	/* (with the lock) a line on how long it was held, since the last */
 

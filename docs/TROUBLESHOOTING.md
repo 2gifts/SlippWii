@@ -5,7 +5,9 @@ report, a person or Claude.
 
 ## What to ask the player for
 
-1. **The `slippwii/logs` folder from the SD card, zipped.** Every report is in it. Nothing in it
+1. **Their report code**, after *Send Logs Now* or a yes to the question at the start (1.10.0-beta.3 on:
+   [REPORTS.md](REPORTS.md), `tools/report_inbox/inbox.py get CODE`), or **the `slippwii/logs` folder from the SD
+   card, zipped.** Every report is in it. Nothing in it
    needs a setting turned on.
 2. What they saw, in their words, and **what the screen said at the end** ("DISCONNECTED",
    "DESYNC DETECTED", a frozen picture, the Homebrew Channel).

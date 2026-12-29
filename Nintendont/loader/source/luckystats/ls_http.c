@@ -1,9 +1,10 @@
 /* loader/source/luckystats/ls_http.c
- * One HTTPS request to Lucky Stats or to the file store its upload links name (see ls_core.h).
+ * One HTTPS request to Lucky Stats, to the file store its upload links name (see ls_core.h), or to the
+ * inbox for problem reports (reports/rep_core.c).
  *
  * Unlike the updater's downloads (update/upd_http.c, whose files carry a signature), a key goes out
  * here, so the connection is checked whole: TLS 1.2, the certificate chain up to one of the roots
- * compiled in (ls_roots.inc: the site's and the store's are separate lists), the server's name, and
+ * compiled in (ls_roots.inc: a separate list for each of the three), the server's name, and
  * the certificates' dates by the console's clock. A clock that is wrong fails the check: nothing is
  * sent then. Redirects are never followed.
  *
@@ -77,9 +78,9 @@ static int low_write(void *ctx, const unsigned char *buf, size_t len)
 static void tls_profile(Conn *c, const LsRequest *r)
 {
 	static uint32_t calls;
-	const br_x509_trust_anchor *roots = r->storage ? ls_storage_roots : ls_site_roots;
-	size_t n = r->storage ? COUNT(ls_storage_roots) : COUNT(ls_site_roots);
-	uint32_t now = ls_plat_time();
+	const br_x509_trust_anchor *roots = r->storage == LS_TO_REPORTS ? ls_reports_roots : r->storage ? ls_storage_roots : ls_site_roots;
+	size_t n = r->storage == LS_TO_REPORTS ? COUNT(ls_reports_roots) : r->storage ? COUNT(ls_storage_roots) : COUNT(ls_site_roots);
+	uint32_t now = r->now ? r->now : ls_plat_time();
 	br_sha256_context h;
 	uint8_t seed[32];
 
@@ -92,7 +93,7 @@ static void tls_profile(Conn *c, const LsRequest *r)
 	br_ssl_client_init_full(&c->sc, &c->xc, roots, n);
 	br_ssl_engine_set_versions(&c->sc.eng, BR_TLS12, BR_TLS12);
 	br_ssl_engine_set_suites(&c->sc.eng, suites, COUNT(suites));
-	/* S3 negotiates AES-128-GCM (no ChaCha20 on TLS 1.2). The storage connection carries game
+	/* The storage: S3 negotiates AES-128-GCM (no ChaCha20 on TLS 1.2). The storage connection carries game
 	 * replays only (never the upload key), and on a single-user Wii's 32-bit PowerPC without AES
 	 * instructions, BearSSL's table-based aes_big is substantially faster than bit-sliced aes_ct. */
 	if (r->storage)

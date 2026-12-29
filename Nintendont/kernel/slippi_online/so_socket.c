@@ -45,7 +45,13 @@ typedef struct {
 	u16 port;
 	u16 len;
 	u8 busy;	/* with a sender thread */
+	u8 has_trace;	/* 5-stage pad send trace attached */
+	u8 wake_net;	/* the network thread is woken when it is out (so_socket_pad_end) */
+	u8 trace_ack_busy;	/* urgent ACK busy when queued or preempted before send */
+	u32 trace_urgent_seq;	/* urgent_seq when queued */
 	u64 queued_us;
+	u64 t0_us;	/* Stage 0: pad enqueued in pad_queue */
+	u64 t1_us;	/* Stage 1: NetworkThread dequeued pad */
 } __attribute__((aligned(32))) TxSlot;
 
 static volatile s32 sock = -1;
@@ -82,14 +88,20 @@ static u8 *spare_stack;
 static SoMutex tx_next_lock;	/* between the senders */
 static int rx_backoff;	/* protected by tx_next_lock, true only between failed recvfrom calls */
 static volatile int spare_running;
+volatile u32 so_socket_pads_out;
 volatile int so_socket_test_stuck;	/* tests (test_stuck_frame): the next sendto does not return */
 
 static SoSocketStats stats;
+static SoSendStages send_stages;
+static u64 pad_trace_t0, pad_trace_t1;
+static u8 pad_trace_on;
 /* so_socket_set_rx_hook: a look at each datagram as it arrives, on the receive thread */
 static void (*rx_hook)(const u8 *data, u32 len, u32 addr, u16 port);
 /* so_socket_send_urgent: one datagram the sender takes before the queue */
 static TxSlot *urgent_slot;
-static volatile int urgent_full;	/* 1 waiting, 2 being sent */
+static volatile int urgent_full;	/* 1 waiting, 2 being sent, 3 held until urgent_until */
+static u64 urgent_until;
+static volatile u32 urgent_seq;		/* incremented each time SenderThread takes urgent_slot */
 static u32 control_host;
 static void (*control_exit)(void);
 static int initialised;
@@ -136,6 +148,8 @@ static s32 ios_recvfrom(s32 s, u32 *addr, u16 *port)
 /* ---- threads ------------------------------------------------------------- */
 
 /* Blocks in recvfrom and queues each datagram. */
+static volatile int wake_after_ack;
+
 static u32 ReceiveThread(void *unused)
 {
 	(void)unused;
@@ -182,12 +196,22 @@ static u32 ReceiveThread(void *unused)
 			slot->len = (u16)len;
 			slot->arrived_us = so_time_us();
 			memcpy(slot->data, rx_buffer, len);
-			rx_head++;
 			stats.received++;
-			if (rx_hook)	/* (queued: it will be taken; a dropped one is never looked at) */
-				rx_hook(slot->data, len, addr, port);
-			if (wake_event)
-				so_event_signal(wake_event);
+			{
+				/* A pad's ack (the hook's urgent datagram) goes through IOS before the network thread
+				 * is woken for the pad: that thread runs above IOS's network module and above the
+				 * sender, and its work on the datagram came first (the ack waited 0.6 ms for the
+				 * sender and its sendto took longer: 2.5 to 3 ms from the pad to its ack at best,
+				 * 2026-11-21). The sender wakes it when the ack is out. */
+				int was = urgent_full;
+				if (rx_hook)	/* (it will be taken: a dropped one is never looked at) */
+					rx_hook(slot->data, len, addr, port);
+				rx_head++;	/* (only now: the network thread, awake for something else, acked it too) */
+				if (!was && urgent_full)
+					wake_after_ack = 1;
+				else if (wake_event)
+					so_event_signal(wake_event);
+			}
 		}
 	}
 	return 0;
@@ -201,22 +225,32 @@ static u32 SenderThread(void *arg)
 	TxCall *call = (TxCall *)arg;
 	for (;;) {
 		TxSlot *slot = NULL;
-		u64 started;
+		u64 started, finished;
 		s32 res;
-		u32 took, waited;
+		u32 took, waited, held = 0;
 		SO_TRACE(SO_THREAD_DONE);
 		so_mutex_lock(&tx_next_lock);
+		if (urgent_full == 3) {
+			started = so_time_us();
+			if (started < urgent_until)
+				held = (u32)(urgent_until - started);
+			else
+				urgent_full = 1;	/* (no pad has come for it) */
+		}
 		if (urgent_full == 1) {
 			slot = urgent_slot;
 			urgent_full = 2;
+			urgent_seq++;
 		} else if (tx_next != tx_head) {
 			slot = &tx_ring[tx_next % TX_SLOTS];
 			slot->busy = 1;
+			if (slot->has_trace && urgent_seq != slot->trace_urgent_seq)
+				slot->trace_ack_busy = 1;
 			tx_next++;
 		}
 		so_mutex_unlock(&tx_next_lock);
 		if (!slot) {
-			so_event_wait(&tx_event, 0);
+			so_event_wait(&tx_event, held);
 			continue;
 		}
 		memset(&call->params, 0, sizeof(call->params));
@@ -239,7 +273,8 @@ static u32 SenderThread(void *arg)
 		res = IOS_Ioctlv(top_fd, IOCTLV_SO_SENDTO, 2, 0, call->vec);
 		SO_TRACE(SO_THREAD_DONE);
 		call->since_us = 0;
-		took = (u32)(so_time_us() - started);
+		finished = so_time_us();
+		took = (u32)(finished - started);
 		if (slot->socket == sock) {
 			if (res < 0) {
 				if (!stats.tx_failures++)
@@ -274,12 +309,26 @@ static u32 SenderThread(void *arg)
 				urgent_full = 0;
 			stats.urgent_sent++;
 			so_mutex_unlock(&tx_next_lock);
+			if (wake_after_ack) {
+				wake_after_ack = 0;
+				if (wake_event)
+					so_event_signal(wake_event);
+			}
 			continue;
 		}
 		slot->busy = 0;
+		if (slot->has_trace) {
+			so_send_stages_record(&send_stages, slot->t0_us, slot->t1_us, slot->queued_us,
+				started, finished, slot->trace_ack_busy);
+			slot->has_trace = 0;
+			so_socket_pads_out++;
+		}
+		waited = slot->wake_net;
 		while (tx_tail != tx_next && !tx_ring[tx_tail % TX_SLOTS].busy)
 			tx_tail++;
 		so_mutex_unlock(&tx_next_lock);
+		if (waited && wake_event)
+			so_event_signal(wake_event);
 	}
 	return 0;
 }
@@ -445,12 +494,55 @@ static int send_on(s32 s, u32 addr, u16 port, const SoSlice *slices, int count)
 	slot->port = port;
 	slot->len = (u16)len;
 	slot->queued_us = so_time_us();
+	slot->wake_net = 0;
+	if (s == sock && pad_trace_on) {
+		u32 useq = urgent_seq;
+		slot->t0_us = pad_trace_t0;
+		slot->t1_us = pad_trace_t1;
+		slot->trace_urgent_seq = useq;
+		slot->trace_ack_busy = (u8)(urgent_full != 0);
+		slot->has_trace = 1;
+		pad_trace_on = 0;
+	} else {
+		slot->has_trace = 0;
+	}
 	tx_head++;
 	so_mutex_unlock(&tx_lock);
 	if (depth + 1 > stats.send_queue_max)
 		stats.send_queue_max = depth + 1;
 	so_event_signal(&tx_event);
 	return (int)len;
+}
+
+u8 *so_socket_pad_begin(void)
+{
+	if (sock < 0 || !so_mutex_try(&tx_lock))
+		return NULL;
+	if (sock < 0 || tx_head - tx_tail >= TX_SLOTS) {
+		so_mutex_unlock(&tx_lock);
+		return NULL;
+	}
+	return tx_ring[tx_head % TX_SLOTS].data;
+}
+
+void so_socket_pad_end(u32 addr, u16 port, u32 len, u64 from_us)
+{
+	TxSlot *slot = &tx_ring[tx_head % TX_SLOTS];
+	if (len) {
+		slot->socket = sock;
+		slot->addr = addr;
+		slot->port = port;
+		slot->len = (u16)len;
+		slot->t0_us = slot->t1_us = from_us;
+		slot->queued_us = so_time_us();
+		slot->trace_urgent_seq = urgent_seq;
+		slot->trace_ack_busy = (u8)(urgent_full != 0);
+		slot->has_trace = slot->wake_net = 1;
+		tx_head++;
+	}
+	so_mutex_unlock(&tx_lock);
+	if (len)
+		so_event_signal(&tx_event);
 }
 
 int so_socket_sendv(u32 addr, u16 port, const SoSlice *slices, int count)
@@ -500,6 +592,31 @@ int so_socket_send_aux(u32 addr, u16 port, const void *data, u32 len)
 	}
 }
 
+/* An urgent datagram (a pad's ack) is waiting or in IOS's sendto. */
+int so_socket_urgent_busy(void)
+{
+	return urgent_full != 0;
+}
+
+void so_socket_trace_pad(int active, u64 t0_us, u64 t1_us)
+{
+	if (active) {
+		pad_trace_t0 = t0_us;
+		pad_trace_t1 = t1_us;
+		pad_trace_on = 1;
+	} else {
+		pad_trace_on = 0;
+	}
+}
+
+void so_socket_take_send_stages(SoSendStages *out)
+{
+	so_mutex_lock(&tx_next_lock);
+	*out = send_stages;
+	so_send_stages_reset(&send_stages);
+	so_mutex_unlock(&tx_next_lock);
+}
+
 void so_socket_set_rx_hook(void (*hook)(const u8 *data, u32 len, u32 addr, u16 port))
 {
 	rx_hook = hook;
@@ -507,7 +624,7 @@ void so_socket_set_rx_hook(void (*hook)(const u8 *data, u32 len, u32 addr, u16 p
 
 /* The urgent slot: one datagram, sent next (before the queue). From any thread;
  * while the slot is taken: -2, and the caller sends it the normal way. */
-int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len)
+int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len, u32 hold_us)
 {
 	s32 s = sock;
 	if (s < 0 || !urgent_slot || len > SO_DATAGRAM_MAX)
@@ -524,10 +641,27 @@ int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len)
 	urgent_slot->port = port;
 	urgent_slot->len = (u16)len;
 	urgent_slot->queued_us = so_time_us();
-	urgent_full = 1;
+	urgent_until = urgent_slot->queued_us + hold_us;
+	urgent_full = hold_us ? 3 : 1;
 	so_mutex_unlock(&tx_next_lock);
 	so_event_signal(&tx_event);
 	return (int)len;
+}
+
+u32 so_socket_urgent_take(u8 *out, u32 from)
+{
+	u32 len = 0;
+	if (urgent_full != 3 || !so_mutex_try(&tx_next_lock))
+		return 0;
+	if (urgent_full == 3) {
+		len = urgent_slot->len - from;
+		memcpy(out, urgent_slot->data + from, len);
+		urgent_full = 0;
+		wake_after_ack = 0;	/* (so_socket_pad_end's own) */
+		stats.urgent_joined++;
+	}
+	so_mutex_unlock(&tx_next_lock);
+	return len;
 }
 
 void so_socket_set_control(u32 host, void (*on_exit)(void))
@@ -697,8 +831,10 @@ void so_socket_check_sender(void)
 		/* its slot goes back in use, or the queue would fill behind it (if the
 		 * call ever returns, ENet takes a garbled datagram for what it is) */
 		so_mutex_lock(&tx_next_lock);
-		if (slot != urgent_slot)	/* (the urgent slot stays taken: acks go the usual way) */
+		if (slot != urgent_slot) {	/* (the urgent slot stays taken: acks go the usual way) */
 			slot->busy = 0;
+			slot->has_trace = 0;
+		}
 		while (tx_tail != tx_next && !tx_ring[tx_tail % TX_SLOTS].busy)
 			tx_tail++;
 		so_mutex_unlock(&tx_next_lock);

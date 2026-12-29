@@ -38,7 +38,11 @@ _start:
 	.balign	8
 	.globl	bot_data
 bot_data:
-	.space	0x100			# (struct Bot is 0x100 bytes)
+	.ifdef	AP_RANKED
+	.space	0x100			# (struct Bot is 0x100 bytes in the Ranked bot)
+	.else
+	.space	0x200
+	.endif
 
 # PADRead(status) replacement
 wrapper:

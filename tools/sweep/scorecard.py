@@ -204,11 +204,16 @@ def score(run, baselines):
             row('Record events lost', rec['lost'], 0, 'INVALID')
         if (run / 'capture.mkv').exists():
             import decode_marker
-            s = decode_marker.summarize(run)
-            row('On screen: off-rhythm steps, in play', f"{s['off_rhythm_steps']} in {s['minutes_in_play']} min; "
-                f"{s['off_rhythm_not_in_record']} with nothing in the record; {s['after_a_nudge']} after a nudge"
-                + (f"; {s['card_slips']} card slips not counted" if s.get('card_slips') else ''), 'none unseen',
-                'MISS' if s['off_rhythm_not_in_record'] else 'PASS')
+            try:
+                s = decode_marker.summarize(run)
+            except decode_marker.OtherCard as e:
+                s = None
+                row('On screen: off-rhythm steps, in play', f'not read ({e})', 'none unseen', 'n/a')
+            if s:
+                row('On screen: off-rhythm steps, in play', f"{s['off_rhythm_steps']} in {s['minutes_in_play']} min; "
+                    f"{s['off_rhythm_not_in_record']} with nothing in the record; {s['after_a_nudge']} after a nudge"
+                    + (f"; {s['card_slips']} card slips not counted" if s.get('card_slips') else ''), 'none unseen',
+                    'MISS' if s['off_rhythm_not_in_record'] else 'PASS')
         a = acks(run)
         if a is not None:
             row('Reply to an input packet', f'{a:.1f} ms', '3 ms or less (PC: 0.05)', 'PASS' if a <= 3 else 'MISS')

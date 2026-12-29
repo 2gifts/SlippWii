@@ -56,10 +56,23 @@ def wiiload_packet(dol, args):
     return header + packed + args
 
 
+def check_dol_layout(dol):
+    """Refuse to send a Nintendont loader DOL whose BSS lands on a proven boot-hang offset."""
+    if len(dol) >= 0xE0:
+        bss, size = struct.unpack_from('>II', dol, 0xD8)
+        end = bss + size
+        if (bss & 0x3FF) == 0x60 or (end & 0xFFF) == 0xB00:
+            raise ValueError(
+                f'refusing to boot unsafe loader DOL layout: BSS {bss:#x}+{size:#x} -> end {end:#x} '
+                f'(end&0xFFF={end & 0xFFF:#x}; rebuild with tools/build.sh BSS guard)'
+            )
+
+
 def boot(wii_ip, dol_path, cfg_path, timeout=10, menu=False, first_arg=None):
     """Sends the loader to the Homebrew Channel. `first_arg`: a test's launch argument for the loader, before
     the settings (e.g. "slippwii-update-then-boot=...", Nintendont/loader/source/main.c)."""
     dol = Path(dol_path).read_bytes()
+    check_dol_layout(dol)
     if menu:
         args = b'sd:/apps/SlippWii/boot.dol\0'  # no settings passed: the loader reads its own and shows its menu
     else:

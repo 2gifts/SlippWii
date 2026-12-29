@@ -58,6 +58,7 @@ ISO = Path(os.environ.get('SLIPPWII_ISO', Path.home() / 'Downloads/SSB/SSBMv102.
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'tools'))
 import dolphin_copy  # noqa: E402
+import capture_card  # noqa: E402
 import decode_marker  # noqa: E402
 import slippi_version  # noqa: E402
 import unthrottle  # noqa: E402
@@ -75,6 +76,7 @@ STAGES = {24: ('Battlefield', 31), 25: ('Final Destination', 32), 26: ('Dreamlan
 # Characters with randomness or extra state first: they matter most.
 ORDER = [12, 4, 22, 2, 14, 5, 19, 10, 9, 23, 15, 20, 7, 8, 0, 1, 6, 3, 16, 17, 11, 13, 18, 21, 24]
 WII_CODE, DOLPHIN_CODE = 'WIIT#001', 'PEER#002'
+TEST_DEFINES = ''  # lines before a test build's settings (two_wiis.py: the second Wii's account)
 WII_PORT = 41234  # the Wii's session port in sweeps (local_port): where "SLPWII EXIT" goes
 # --net: the PC player's Dolphin plays from PC_PORT, the stand-in Dolphin
 # (--baseline) from STANDIN_PORT; the relay (net_relay.py) holds the address
@@ -187,7 +189,7 @@ def ranked_games(spec):
     return games
 
 
-def ranked_plan(sets, shift=12):
+def ranked_plan(sets, shift=12, stage_shift=0):
     """The games of the sets, in order: (Wii icon, Dolphin icon, SSS icon of the stage aimed at, the Wii's
     outcome, set, game index, tiebreak, GameSetup's pace). A set keeps game 1's characters (the bots keep
     them). The pace (build_autoplay.py DWELLS): '' at once; in a :dwell set 'first' for game 1's strikes,
@@ -198,7 +200,7 @@ def ranked_plan(sets, shift=12):
         dwell = ranked_set_spec(spec)[1]
         for index, tiebreak, outcome in ranked_games(spec):
             aims = RANKED_STRIKE_AIMS if index == 1 else RANKED_PICK_AIMS
-            stage = aims[(k + index) % len(aims)]
+            stage = aims[(k + index + stage_shift) % len(aims)]
             pace = '' if not dwell or tiebreak else 'first' if index == 1 else 'later'
             plan.append((chars[k][0], chars[k][1], STAGE_ICON[stage], outcome, k + 1, index, tiebreak, pace))
     return plan
@@ -234,15 +236,20 @@ def autoplay_codes(run_dir, plan, args):
         # it then fits beside the player's engine (the boot codes' region: tools/build_online_boot.py)
         swap = RANKED_MIRROR
         for side, col in (('wii', 0), ('dolphin', 1)):
-            spec = {'mode': 'ranked', 'lras_s': 0, 'seed': args.seed * 2 + 1 + col, 'timer_s': args.timer_s,
+            spec = {'mode': 'ranked', 'lras_s': 0, 'play_s': args.ranked_play_s, 'seed': args.seed * 2 + 1 + col, 'timer_s': args.timer_s,
                     'person': 0 if args.plain_bot else 1,
                     'rounds': [[r[col], STAGES[r[2]][1], r[3] if side == 'wii' else swap[r[3]]] for r in plan],
-                    'dwell': [r[7] if len(r) > 7 else '' for r in plan]}
+                    'dwell': [r[7] if len(r) > 7 else '' for r in plan],
+                    'stage_dpad': args.stage_dpad and side == 'wii'}
             (run_dir / f'plan-{side}.json').write_text(json.dumps(spec))
             run(sys.executable, HERE / 'build_autoplay.py', '--plan', run_dir / f'plan-{side}.json',
                 '--out', run_dir / f'autoplay-{side}', '--port', (args.wii_port - 1) if side == 'wii' else 0,
                 *(['--small'] if side == 'wii' else []))
         return
+    # A bot's seed is one byte, and autoplay.c keeps 0xEA to 0xEE for its menu tests: seeds 116 to 118
+    # would give one bot a menu test instead of games (seed 118 waited 45 minutes on the menus, b137).
+    if not 0 <= args.seed <= 125 or {args.seed * 2 + 1, args.seed * 2 + 2} & set(range(0xEA, 0xEF)):
+        sys.exit(f'--seed {args.seed}: use 0 to 125, but not 116, 117 or 118 (their bot seeds are the menu tests)')
     for side, col, seed in (('wii', 0, 0xEC if args.menu_latency else menu_seed or args.seed * 2 + 1),
                             ('dolphin', 1, args.seed * 2 + 2)):
         # (--wii-quits-first: the Wii's bot quits 3 s sooner, so it loses each game and picks the next stage)
@@ -250,7 +257,12 @@ def autoplay_codes(run_dir, plan, args):
         spec = {'rounds': [[r[col], r[2]] for r in plan], 'lras_s': lras, 'seed': seed,
                 'timer_s': args.timer_s, 'timer_rounds': args.timer_rounds, 'idle_rounds': args.idle_rounds,
                 'over_limit': (args.over_limit_p1, args.over_limit_p2),
-                'no_text_fix_rounds': args.no_text_fix_rounds, 'person': 0 if args.plain_bot else 1, 'grabby': 1 if args.grabby else 0}
+                'no_text_fix_rounds': args.no_text_fix_rounds, 'person': 0 if args.plain_bot else 1, 'grabby': 1 if args.grabby else 0,
+                'shieldy': 1 if args.shieldy else 0,
+                'hands_off': 1 if args.hands_off and side == 'wii' else 0,
+                'clock': 1 if args.clock_presses and side == 'wii' else 0,
+                'hand': 1 if args.hand else 0, 'hand_polls': args.hand_polls,
+                'stage_dpad': args.stage_dpad and side == 'wii'}
         (run_dir / f'plan-{side}.json').write_text(json.dumps(spec))
         run(sys.executable, HERE / 'build_autoplay.py', '--plan', run_dir / f'plan-{side}.json',
             '--out', run_dir / f'autoplay-{side}', '--port', (args.wii_port - 1) if side == 'wii' else 0,
@@ -276,8 +288,9 @@ def build(run_dir, plan, args, ip):
     autoplay_codes(run_dir, plan, args)
     inc = NIN / 'kernel/slippi_online/so_test_config.inc'
     boot = NIN / 'kernel/gecko/g_online_boot.bin'
+    boot_extra = NIN / 'kernel/gecko/g_online_extra.bin'
     dol = NIN / 'loader/loader.dol'
-    original_inc, original_boot = inc.read_bytes(), boot.read_bytes()
+    original_inc, original_boot, original_extra = inc.read_bytes(), boot.read_bytes(), boot_extra.read_bytes()
     update_inc = NIN / 'loader/source/update_test.inc'
     original_update_inc = update_inc.read_bytes()
     if args.update_first:
@@ -332,7 +345,7 @@ def build(run_dir, plan, args, ip):
             sys.exit('--ranked-local: refusing, not local only: ' + '; '.join(problems))
         (run_dir / 'ranked-settings.txt').write_text(settings, encoding='utf-8')  # (the gate's again at launch)
     try:
-        inc.write_text(f'/* TEST BUILD (tools/sweep/run_sweep.py) */\n"{settings}"\n')
+        inc.write_text(f'/* TEST BUILD (tools/sweep/run_sweep.py) */\n{TEST_DEFINES}"{settings}"\n')
         run(sys.executable, ROOT / 'tools/build_online_boot.py',
             # (the deep check's build has neither the probe nor the stall profiler: its engine is the player's, and full)
             *(['--rollback-trace'] if args.trace else ['--latency'] if args.latency
@@ -348,8 +361,8 @@ def build(run_dir, plan, args, ip):
             *(['--no-ping-display'] if (args.verify or args.verify_all) and not args.latency and not args.human else []),
             # (nor the bot's build with the engine a player has: without the delay buttons, so not built for size)
             *(['--no-ping-display'] if args.no_delay_buttons and not (args.verify or args.verify_all or args.latency or args.human) else []),
-            # (the autoplay and the delay buttons fit beside each other only with the engine built for size)
-            *(['--small-engine'] if not args.human and not args.no_delay_buttons else []),
+            # (the bot, the delay buttons and the text fix go in the codeset since 2026-11-23: the bot's build
+            # has the player's engine, not one built for size)
             # (the engine is in every build since 1.4.0: a run without --rollback is the one that leaves it out)
             *([] if args.rollback is not None else ['--no-rollback']),
             *(['--rollback-verify'] if args.verify or args.verify_all else []),
@@ -365,6 +378,7 @@ def build(run_dir, plan, args, ip):
     finally:
         put_back(inc, original_inc)
         put_back(boot, original_boot)
+        put_back(boot_extra, original_extra)
         put_back(update_inc, original_update_inc)
         if original_dol is not None:
             put_back(dol, original_dol)  # the normal build stays the default one
@@ -731,6 +745,16 @@ def ranked_preflight(run_dir, dolphins, env, fake=None, wii=True):
         sys.exit('--ranked-local: refusing to launch, not local only: ' + '; '.join(problems))
 
 
+def newest_wii_log(since):
+    """The Wii's log of the listener started for this run: the newest build/online-selftest/YYYYmmdd-HHMMSS/wii.log
+    written since `since`, or None. (Not a '2026*' glob: from 1 January every run would have had no Wii log. The
+    folder's other names, pc-..., drift-..., opp-..., are other tools'.)"""
+    logs = [p for p in (ROOT / 'build/online-selftest').glob('[0-9]*/wii.log')
+            if re.fullmatch(r'\d{8}-\d{6}', p.parent.name)]
+    logs = [p for p in logs if p.stat().st_mtime >= since]
+    return max(logs, key=lambda p: p.stat().st_mtime) if logs else None
+
+
 def send_exit(wii_ip):
     """Asks the Wii to go back to the Homebrew Channel (test_control)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -936,7 +960,7 @@ def game_seconds(args):
     if args.ranked_local:
         ties = any(RANKED_CREDIT[c] == 'T' or c in 'GH' for s in args.ranked_sets.split(',')
                    for c in ranked_set_spec(s)[0] if c in RANKED_CREDIT)
-        return RANKED_TIE_S + 60 if ties and not args.timer_s else 240
+        return RANKED_TIE_S + 60 if ties and not args.timer_s else 240 + args.ranked_play_s
     return args.lras_s
 
 
@@ -1005,6 +1029,8 @@ def run_baseline(args, plan, run_dir, ip):
         failure = 'stopped'
     finally:
         for p, log in procs:
+            if p.stdin is not None:  # (the capture: ended with 'q' so its file is whole)
+                capture_card.stop(p)
             if p.poll() is None:
                 p.terminate()
             log.close()
@@ -1072,9 +1098,9 @@ def report(run_dir, plan, started):
                         'scratch': len(re.findall(r'scratch values differ|soft difference:', block)),
                         'detail': [l.strip(' |') for l in block.splitlines()[1:] if 'frame ' in l][:8]})
     wii_log = ''
-    logs = sorted((ROOT / 'build/online-selftest').glob('2026*/wii.log'), key=lambda p: p.stat().st_mtime)
-    if started and logs and logs[-1].stat().st_mtime >= started:
-        shutil.copy(logs[-1], run_dir / 'wii.log')
+    log = newest_wii_log(started) if started else None
+    if log:
+        shutil.copy(log, run_dir / 'wii.log')
     if (run_dir / 'wii.log').exists():
         wii_log = (run_dir / 'wii.log').read_text(encoding='utf-8', errors='replace')
     games = re.findall(r'game over: (\d+) frames in (\d+) ms.*?waited (\d+) frames.*?ping (\d+) us', wii_log)
@@ -1179,9 +1205,28 @@ def parser():
     ap.add_argument('--release-engine', action='store_true',
                     help="with --human: the player's engine (-O2, no record), as in the beta, not the traced one")
     ap.add_argument('--no-delay-buttons', action='store_true', help='no delay buttons on the CSS (blind.py)')
+    ap.add_argument('--stage-dpad', action='store_true',
+                    help="the Wii's bot presses the d-pad once on each stage screen: up, then down, in turn (tools/stage_delay/)")
     ap.add_argument('--grabby', action='store_true', help='both bots grab: go to the opponent, grab, pummel, throw, mash out')
+    ap.add_argument('--shieldy', action='store_true',
+                    help="one bot shields and smash-DIs in its shield's hitlag, the other jabs it; they swap each game")
+    ap.add_argument('--hands-off', action='store_true',
+                    help="in a game the Wii's own controller plays, not the bot, which still plays the menus and quits "
+                         "the game: for the test controller (tools/latency/tadpole) and the pad record "
+                         "(--kernel test_pad_record=1, tools/sweep/pad_record.py)")
+    ap.add_argument('--clock-presses', action='store_true',
+                    help="with --latency: the Wii's bot presses d-pad left on the time base, as a person does, each press "
+                         "carrying its age and number for the probe (autoplay.c clock_press); in a game its other inputs "
+                         "are the sticks' alone. Measures presses a stall delays or loses (tools/latency/analyze.py)")
+    ap.add_argument('--hand', action='store_true',
+                    help='both bots play their plan as a hand on a controller: each input begins at a moment of its own, not at '
+                         "the game's read (autoplay.c hand_pad), and the Wii's input suggestions see it as they would the "
+                         "controller's (--kernel test_hand=1, set by this). Not with --latency (no room in the codes)")
+    ap.add_argument('--hand-polls', type=int, default=2, help="--hand: how often a refresh the Wii's controller is asked")
     ap.add_argument('--plain-bot', action='store_true', help="the bot's stick is still: about a third of a person's input changes")
     ap.add_argument('--capture', action='store_true', help='record the video output of the Wii (decode_marker.py reads it)')
+    ap.add_argument('--capture-card', default='auto', choices=['auto', *capture_card.CARDS],
+                    help='with --capture: the card (capture_card.py); auto takes the one plugged in')
     ap.add_argument('--no-mirror', action='store_true',
                     help="timing runs: no replay stream from the Wii, so no replays compared (what a player's Wii does)")
     ap.add_argument('--kernel', action='append', default=[], metavar='KEY=VALUE',
@@ -1222,6 +1267,11 @@ def parser():
     ap.add_argument('--ranked-local', action='store_true',
                     help="tests only: the bots play Ranked sets (--ranked-sets) through the local fake matchmaking "
                          "server and fake Slippi services, dummy accounts only (see above); never with v1.8.4's build")
+    ap.add_argument('--ranked-play-s', type=int, default=0, metavar='S',
+                    help='with --ranked-local: both bots play S seconds (to 255) before the one that loses goes off the stage')
+    ap.add_argument('--ranked-stage-shift', type=int, default=0, metavar='N',
+                    help='with --ranked-local: the bots aim at the stage N further on in each list (4: the first '
+                         "set's second game on Pokemon Stadium)")
     ap.add_argument('--ranked-sets', default='2-0,2-1,tie', metavar='SET,...',
                     help="with --ranked-local: the sets, from the Wii's side: 2-0, 2-1, 0-2, 1-2, tie (a tie in game 1, "
                          'then 2-0), or the games as W, L and T (e.g. WTLW), and G, H and B: a game idle to its timer '
@@ -1285,10 +1335,11 @@ def main():
     args.next = args.next or slippi_version.next_release()
     if lane.LANE != 1:
         # Another lane's Dolphin copy has no firewall rule: it plays through the relay, on this PC only (--net). Slippi
-        # 3.6.4's Dolphin queues on a port it can't be told (43113, lane 1's). The capture card and the latency probe are
-        # on lane 1's Wii.
-        if not args.net or not args.next or args.capture or args.latency:
-            sys.exit(f'lane {lane.LANE}: runs with --net, on a Slippi 3.7.0 checkout, without --capture or --latency '
+        # 3.6.4's Dolphin queues on a port it can't be told (43113, lane 1's). The capture card and the test controller
+        # (tools/latency/tadpole, --human) are on lane 1's Wii; the latency probe with the bot's presses is software,
+        # in the build, and runs on any (its readings across the four Wiis: the farm's PS calibration, 2026-12-09).
+        if not args.net or not args.next or args.capture or (args.latency and args.human):
+            sys.exit(f'lane {lane.LANE}: runs with --net, on a Slippi 3.7.0 checkout, without --capture or the test controller '
                      '(those are lane 1\'s)')
     if (args.verify_deep or args.walk) and (not args.no_delay_buttons or (args.latency and not args.walk) or args.trace
                                             or args.human or args.verify or args.verify_all or (args.verify_deep and args.walk)):
@@ -1327,6 +1378,12 @@ def main():
         ranked_faults(args.ranked_fault)  # (checked before anything is built)
         if args.baseline:  # (Slippi Dolphin's API names are patched: its requests never reach the fake)
             sys.exit('--ranked-fault: not with --baseline (no request of a Slippi Dolphin reaches the fake services)')
+    if args.hand:
+        if args.latency or args.hands_off or args.grabby or args.shieldy:
+            sys.exit('--hand: not with --latency, --hands-off, --grabby or --shieldy')
+        args.kernel.append('test_hand=1')
+    if args.clock_presses and (not args.latency or args.hands_off or args.grabby or args.shieldy):
+        sys.exit('--clock-presses: with --latency (the probe reads its presses), not with --hands-off, --grabby or --shieldy')
     if args.human:  # games last as long as the person takes, the record on; no mirror, as on a player's Wii
         args.lras_s, args.no_mirror = 0, True
         args.trace = not (args.release_engine or args.latency)  # (the record's engine is -Os and traced: slower than a player's)
@@ -1338,7 +1395,7 @@ def main():
         return
     take_lock()
     ip = pc_ip()
-    plan = (ranked_plan(args.ranked_sets.split(','), args.shift) if args.ranked_local
+    plan = (ranked_plan(args.ranked_sets.split(','), args.shift, args.ranked_stage_shift) if args.ranked_local
             else make_plan(max(args.rounds, args.repeat_round), args.shift))
     if args.repeat_round:
         plan = [plan[args.repeat_round - 1]] * args.rounds
@@ -1433,9 +1490,10 @@ def main():
     procs.append(start('watch', [sys.executable, '-u', ROOT / 'tools/online_selftest.py', 'watch', *boot,
                                  '--wii-ip', args.wii_ip, '--timeout', args.timeout_min * 60], run_dir))
     if args.capture:
-        procs.append(start('capture', [decode_marker.FFMPEG, '-y', '-f', 'dshow', '-rtbufsize', '200M', '-vcodec', 'mjpeg',
-                                       '-video_size', '720x480', '-framerate', '25', '-i', 'video=AV TO USB2.0',
-                                       '-c', 'copy', run_dir / 'capture.mkv'], run_dir))
+        card_name, card = capture_card.pick(args.capture_card)
+        capture_card.write_info(card_name, card, run_dir / 'capture.mkv')
+        procs.append(start('capture', capture_card.record_cmd(card_name, card, run_dir / 'capture.mkv'), run_dir,
+                           stdin=subprocess.PIPE))
     procs.append(start('dolphin', [dolphin / 'Slippi Dolphin.exe', '-e', ISO], run_dir, **dolphin_env))
     quit, pc_proc = args.pc_quit, procs[-1][0]
     if quit and quit['leaver'] == 'wii':
@@ -1559,6 +1617,8 @@ def main():
         if not menu_left:  # (--menu-exit: the Wii has to come back by its own menu)
             send_exit(args.wii_ip)  # back to the Homebrew Channel for the next run
         for p, log in procs:
+            if p.stdin is not None:  # (the capture: ended with 'q' so its file is whole)
+                capture_card.stop(p)
             if p.poll() is None:
                 p.terminate()
             log.close()

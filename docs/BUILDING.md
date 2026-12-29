@@ -55,6 +55,8 @@ includes have been generated.
 | `Nintendont/loader/source/luckystats.c`, `luckystats/` | Uploads to Lucky Stats: the Wii's part, and the part a PC can test (what is sent, HTTPS with the certificate checked) |
 | `tools/make_luckystats_roots.py` | The authorities those uploads trust (`ls_roots.inc`) |
 | `tools/test_luckystats.py` | The uploads on a PC: two web servers and a certificate authority of its own, folders playing the drives, power cuts |
+| `Nintendont/loader/source/reports.c`, `reports/` | Problem reports sent from the Wii ([REPORTS.md](REPORTS.md)) |
+| `tools/report_inbox/`, `tools/test_reports.py` | The inbox they go to, and the tests of what is sent |
 | `tools/update_wii_test.py` | The updater on a Wii with nobody there: a test build, a server on the PC, a capture card |
 | `tools/online_selftest.py`, `tools/sweep/`, `tools/wii_mirror.py`, `tools/slp_compare.py` | Test tools |
 
@@ -68,6 +70,8 @@ python tools/online_selftest.py pc --game --rollback 2          # the same, roll
 python tools/rollback/test/run.py                               # the savestate engine vs a simulated Wii
 python tools/test_update.py [--live]                            # the updater's core (--live: a download from GitHub)
 python tools/test_luckystats.py                                 # the Lucky Stats uploads (Linux, macOS)
+python tools/test_reports.py [--live]                           # the problem reports (needs node; --live: to the real inbox)
+node tools/report_inbox/test.mjs                                # their inbox
 python tools/test_loader_slippwii.py --iso Melee.iso --zip dist/SlippWii-vX.zip   # the loader's file making, on a PC
 python tools/test_loader_accounts.py                            # the accounts: sign in, out, forget, the codes with them
 python tools/test_copy_account.py                               # the account-copy script (PowerShell; pwsh on macOS/Linux)

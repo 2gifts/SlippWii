@@ -39,6 +39,7 @@ case "$ROOT" in
 esac
 cd "$ROOT/Nintendont"
 . "$ROOT/tools/env.sh"
+rm -f loader/data/zz_pad.bin
 make clean >/dev/null 2>&1 || true
 # One job: the upstream Makefile can compile MeleeCodes.c while the gecko
 # headers it includes are still being generated (a broken build, no error).
@@ -49,22 +50,27 @@ python "$ROOT/tools/check_kernel_memcpy.py" "$ROOT/Nintendont/kernel/kernel.elf"
 # The kernel's offsets into the game's online buffers are Slippi's own (its codes' source says them).
 python "$ROOT/tools/check_exi_layout.py" || exit 1
 # The loader hangs the Wii at boot, every boot, at some places of its BSS (a black screen, nothing
-# logged; cause not found yet). Its layout moves with the kernel's compressed size. By 581 test
-# builds sent to the Wii: 6 of 6 hung whose BSS started 0x460 or 0x860 past a 4 KB boundary
-# (8019c460, 801d5860), 8 of 8 booted at 0x060 (8019f060, 801ce060), and all others booted. So a
-# BSS that starts 0x60 past any 1 KB boundary is moved: 32 bytes of padding after the loader's blobs,
-# and the loader is linked again.
-bss_mod() { python -c "import struct;d=open('loader/loader.dol','rb').read();print(struct.unpack('>I',d[0xD8:0xDC])[0]%0x400)"; }
+# logged; cause not found yet). Its layout moves with the kernel's compressed size. Across 5,586
+# archived test builds (2026-12-25 forensic audit): 11 of 11 hung whose BSS ENDED at 0xB00 past a
+# 4 KB boundary (8021EB00, 80221B00, 80271B00, 80295B00; adjacent 0xAE0/0xB20/0xB80 booted 195/195).
+# Preserve the original 0x60 start check too: pad in 32-byte steps until safe.
+bss_unsafe() {
+	python -c "import struct; d=open('loader/loader.dol','rb').read(256); b,s=struct.unpack_from('>II',d,0xD8); e=b+s; print(1 if ((b&0x3FF)==0x60 or (e&0xFFF)==0xB00) else 0)"
+}
 rm -f loader/data/zz_pad.bin
-if [ "$(bss_mod)" = "$((0x60))" ]; then
-	head -c 32 /dev/zero > loader/data/zz_pad.bin
+pad_n=0
+while [ "$(bss_unsafe)" = "1" ] && [ "$pad_n" -lt 4 ]; do
+	pad_n=$((pad_n + 1))
+	head -c $((pad_n * 32)) /dev/zero > loader/data/zz_pad.bin
 	make -C loader windows=1 -j1 >> "$ROOT/build.log" 2>&1 || { rm -f loader/data/zz_pad.bin; grep -n -i "error" "$ROOT/build.log" | tail -20; exit 1; }
 	rm -f loader/data/zz_pad.bin
-	if [ "$(bss_mod)" = "$((0x60))" ]; then
-		echo "the loader's layout is still one that hangs at boot" >&2
-		exit 1
-	fi
-	echo "loader padded: its BSS was where the boot hangs"
+done
+if [ "$(bss_unsafe)" = "1" ]; then
+	echo "the loader's layout is still one that hangs at boot" >&2
+	exit 1
+fi
+if [ "$pad_n" -gt 0 ]; then
+	echo "loader padded ($((pad_n * 32)) B): its BSS was where the boot hangs"
 fi
 APP="$ROOT/dist/sd/apps/SlippWii"
 mkdir -p "$APP"

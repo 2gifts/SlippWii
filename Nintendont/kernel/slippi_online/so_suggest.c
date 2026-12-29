@@ -52,6 +52,11 @@ u32 so_suggest_worse_cost(const u8 *previous, const u8 *suggested, const u8 *rea
 	return 0;
 }
 
+int so_suggest_inputs_differ(const u8 *a, const u8 *b)
+{
+	return wrong_buttons(a, b) || memcmp(a + 2, b + 2, 4) || trigger(a, b, 6) || trigger(a, b, 7);
+}
+
 void so_suggest_reset(SoSuggestRemote *r)
 {
 	memset(r, 0, sizeof(*r));
@@ -91,6 +96,15 @@ static const SoSuggestion *best(const SoSuggestRemote *r, s32 latest, s32 frame)
 	return b;
 }
 
+int so_suggest_any(const SoSuggestRemote *r, s32 frame)
+{
+	u32 i;
+	for (i = 0; i < r->count && i < SO_SUGGEST_KEEP; i++)
+		if (r->s[i].target <= frame)
+			return 1;
+	return 0;
+}
+
 int so_suggest_on_real(SoSuggestRemote *r, s32 frame, const u8 *pad)
 {
 	int had = r->have_latest;
@@ -110,6 +124,11 @@ int so_suggest_on_real(SoSuggestRemote *r, s32 frame, const u8 *pad)
 	suggested = best(r, frame - 1, frame);
 	if (suggested && had && previous_frame == frame - 1)
 		r->bucket += so_suggest_worse_cost(previous_pad, suggested->pad, pad) * SO_DRAIN;
+	if (suggested && so_suggest_inputs_differ(suggested->pad, pad)) {
+		r->wrong_frame = frame;
+		if (had && previous_frame == frame - 1 && !so_suggest_inputs_differ(previous_pad, pad))
+			r->wrong_unchanged++;
+	}
 	/* nothing at or before the latest real input is needed for predictions any more */
 	for (i = 0; i < r->count; i++)
 		if (r->s[i].target > frame)
@@ -279,4 +298,25 @@ int so_suggest_send_on_poll(SoSuggestSend *s, s32 frame, int how, const u8 *pad,
 int so_suggest_send_on_si(SoSuggestSend *s, const u8 *pad, SoSuggestion *out)
 {
 	return suggest(s, pad, s->next_target, out);
+}
+
+void so_pad_record_reset(SoPadRecord *r)
+{
+	memset(r, 0, sizeof(*r));
+}
+
+void so_pad_record_between(SoPadRecord *r, const u8 *pad)
+{
+	memcpy(r->between, pad, SO_SUGGEST_PAD);
+	r->have_between = 1;
+}
+
+int so_pad_record_poll(SoPadRecord *r, const u8 *answer, const u8 *pad)
+{
+	int kind = !answer ? SO_PAD_UNKNOWN : !memcmp(answer, pad, SO_SUGGEST_PAD) ? SO_PAD_SAME :
+		r->have_between && !memcmp(r->between, pad, SO_SUGGEST_PAD) ? SO_PAD_BEFORE : SO_PAD_OTHER;
+	r->polls++;
+	r->kinds[kind]++;
+	r->have_between = 0;
+	return kind;
 }

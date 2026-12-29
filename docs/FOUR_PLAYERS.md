@@ -401,9 +401,9 @@ padding booted.
 In the order of what it would give the three PC players:
 
 1. **A finer step for the level-keeping.** Its step is a whole frame, so the Wii sits up to 11 ms
-   behind before it acts. The engine's own nudge of the video timing (used against one opponent)
-   would hold it within a millisecond or two; in a waiting game the engine is off, so that piece
-   would have to run without the rest. Expected: most of the 7 to 12 ms.
+   behind before it acts. (Not by the video's timing, as was the idea here: a field a line short
+   is lost on some TVs and capture cards, and the engine does it no more.) Against one opponent the second pad packet's
+   pull does it (`so_echo_pull`). Expected: most of the 7 to 12 ms.
 2. **Acknowledgements sooner.** They wait for the next pad (up to a frame), and the PCs take that
    for line time. Sending them at once costs datagrams the Wii does not have (finding 1); a middle
    way was not tried. Expected: about 3 ms.

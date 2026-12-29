@@ -3,10 +3,11 @@
     python tools/make_luckystats_roots.py            # write the file
     python tools/make_luckystats_roots.py --check    # fail if the file is not what this would write
 
-Two lists, from the `certifi` package, each certificate checked against the fingerprint here (as
+Three lists, from the `certifi` package, each certificate checked against the fingerprint here (as
 make_tls_roots.py does for the kernel): luckystats.gg's (Let's Encrypt), which get the player's upload
-key, and those of the file store its upload links name (Amazon S3), which never do. If either moves to
-another authority, uploads stop ("certificate not trusted") until a SlippWii update adds it.
+key, and those of the file store its upload links name (Amazon S3), which never do; and those of the
+problem reports' inbox (Cloudflare's authorities: Google Trust Services now, Let's Encrypt and SSL.com at
+other times), which gets no key either. If one moves to another authority, uploads stop ("certificate not trusted") until a SlippWii update adds it.
 """
 import argparse
 import hashlib
@@ -28,6 +29,14 @@ LISTS = {
         ('Amazon Root CA 4', 'e35d28419ed02025cfa69038cd623962458da5c695fbdea3c22b0bfb25897092'),
         ('Starfield Services Root Certificate Authority - G2',
          '568d6905a2c88708a4b3025190edcfedb1974a606a13c6e5290fcb2ae63edab5'),
+    ],
+    'reports': [
+        ('GTS Root R1', 'd947432abde7b7fa90fc2e6b59101b1280e0e1c7e4e40fa3c6887fff57a7f4cf'),
+        ('GTS Root R4', '349dfa4058c5e263123b398ae795573c4e1313c83fe68f93556cd5e8031b3c7d'),
+        ('ISRG Root X1', '96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6'),
+        ('ISRG Root X2', '69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470'),
+        ('SSL.com TLS RSA Root CA 2022', '8faf7d2e2cb4709bb8e0b33666bf75a5dd45b5de480f8ea8d4bfe6bebc17f2ed'),
+        ('SSL.com TLS ECC Root CA 2022', 'c32ffd9f46f936d16c3673990959434b9ad60aafbb9e7cf33654f144cc1ba143'),
     ],
 }
 
@@ -51,7 +60,7 @@ def main():
             certs.append((root, cert))
         part = render(certs)
         part = part.replace('Written by tools/make_tls_roots.py: do not edit. The roots the kernel trusts (so_tls.c):',
-                            'ls_http.c: trusted for the ' + ('site:' if name == 'site' else 'file store:'))
+                            'ls_http.c: trusted for the ' + {'site': 'site:', 'storage': 'file store:', 'reports': "problem reports' inbox:"}[name])
         text += part.replace('so_tls_roots', f'ls_{name}_roots').replace('so_root', f'ls_{name}')
     if args.check:
         if not OUT.exists() or OUT.read_text(encoding='utf-8') != text:
