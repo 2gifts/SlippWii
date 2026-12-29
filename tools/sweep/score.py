@@ -44,14 +44,18 @@ def wii_side(run):
     compared = re.findall(r'game checksums: (\d+) frames compared with the opponent\'s, (\d+) differ', log)
     games = len(re.findall(r'game over:', log))
     waited = sum(int(n) for n in re.findall(r'game over: \d+ frames .*?waited (\d+) frames', log))
-    return {'slow': slow, 'games': games, 'waited': waited,
+    # (the kernel lists each slow poll's frame; players move from frame 84, the countdown runs before it.
+    # Logs from before 2026-11-22 list only frames over 130, so their count in play is a lower bound.)
+    play = sum(1 for line in re.findall(r'game slow polls \(frame:ms\):(.*)', log)
+               for f in re.findall(r'(\d+):\d+', line) if int(f) >= 84)
+    return {'slow': slow, 'play': play, 'games': games, 'waited': waited,
             'desynced': sum(1 for _, d in compared if int(d)), 'checked': len(compared)}
 
 
 def score(run):
     f, w = ab.felt(run), wii_side(run)
     q = f['mq'] or {}
-    return {'net': net_of(run), 'run': run.name, 'games': w['games'], 'slow': w['slow'], 'waited': w['waited'],
+    return {'net': net_of(run), 'run': run.name, 'games': w['games'], 'slow': w['slow'], 'play': w['play'], 'waited': w['waited'],
             'desynced': w['desynced'], 'checked': w['checked'], 'rb_min': f['rb_min'], 'depth': f['depth'],
             'halts': f['halts_play'], 'unhealthy': q.get('unhealthy', 0), 'intervals': q.get('intervals', 0)}
 
@@ -73,6 +77,7 @@ def cell(rows, net):
     if not r:
         return None
     return {'n': len(r), 'games': sum(x['games'] for x in r), 'slow': sum(x['slow'] for x in r),
+            'play': sum(x['play'] for x in r),
             'waited': sum(x['waited'] for x in r), 'desynced': sum(x['desynced'] for x in r),
             'checked': sum(x['checked'] for x in r),
             'rb_min': statistics.mean(x['rb_min'] for x in r), 'depth': statistics.mean(x['depth'] for x in r),
@@ -83,7 +88,7 @@ def cell(rows, net):
 def text(c):
     if c is None:
         return '-'
-    return (f"{c['slow']} slow frames in {c['games']} games; PC {c['rb_min']:.0f} rollbacks/min, depth {c['depth']:.2f}, "
+    return (f"{c['slow']} slow frames ({c['play']} in play) in {c['games']} games; PC {c['rb_min']:.0f} rollbacks/min, depth {c['depth']:.2f}, "
             f"halts {c['halts']:.1f}/game, unhealthy {c['unhealthy']} of {c['intervals']}; "
             f"desynced {c['desynced']} of {c['checked']}")
 
@@ -98,7 +103,7 @@ def main():
         ap.error('no runs')
     base, change = side(args.base or args.runs), side(args.change)
     for x in base + change:
-        print(f"{x['run']}  net {x['net']:6s} games {x['games']}  slow {x['slow']:3d}  waited {x['waited']:3d}  "
+        print(f"{x['run']}  net {x['net']:6s} games {x['games']}  slow {x['slow']:3d} (play {x['play']:2d})  waited {x['waited']:3d}  "
               f"PC rb/min {x['rb_min']:5.0f} depth {x['depth']:.2f} halts {x['halts']:.1f}  "
               f"unhealthy {x['unhealthy']}/{x['intervals']}  desynced {x['desynced']}/{x['checked']}")
     nets = sorted({x['net'] for x in base + change})
@@ -115,6 +120,7 @@ def main():
             return [fmt.format(v[k]) if v else '-' for v in (b, c)]
         lines = [
             ('Wii: slow frames (polls over 20 ms) / games', [f"{v['slow']} / {v['games']}" if v else '-' for v in (b, c)]),
+            ('Wii: of those in play (from frame 84)', pair('play')),
             ('Wii: frames waited for inputs', pair('waited')),
             ('PC: rollbacks per minute', pair('rb_min')),
             ('PC: average rollback depth', pair('depth', '{:.2f}')),

@@ -212,7 +212,7 @@ regs:
 	cmplwi	r6, 0
 	bne	8f
 	lis	r5, 0x9157
-	li	r6, 0x2800		# the engine's tables: the scratch's first 0x50000
+	li	r6, 0x3800		# the engine's tables: the scratch's first 0x70000 (those in MEM1: above)
 	mtctr	r6
 9:	dcbf	0, r5
 	addi	r5, r5, 32

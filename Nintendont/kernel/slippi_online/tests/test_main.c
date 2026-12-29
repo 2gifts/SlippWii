@@ -7,6 +7,7 @@
 #include "so_json.h"
 #include "so_mm.h"
 #include "so_pads.h"
+#include "so_sched.h"
 #include "so_text.h"
 #include "so_files.h"
 #include "so_logfile.h"
@@ -22,6 +23,7 @@ int test_checks;
 
 void test_mq(void);	/* test_mq.c */
 void test_disc(void);	/* test_disc.c */
+void test_netplay(void);	/* test_netplay.c */
 void test_next(void);	/* test_next.c */
 void test_suggest(void);	/* test_suggest.c */
 void test_suggest_send(void);	/* test_suggest.c */
@@ -34,6 +36,7 @@ void test_rank(void);	/* test_rank.c */
 void test_replay(void);	/* test_replay.c */
 void test_exi_ranked(void);	/* test_exi_ranked.c */
 void test_iso_cache(void);	/* test_iso_cache.c */
+void test_pad_record(void);	/* test_suggest.c */
 
 /* ---- so_util ------------------------------------------------------------- */
 
@@ -280,6 +283,10 @@ static void test_config(void)
 		"ping_display=0\n"
 		"ping_display=7\n"		/* out of range: ignored */
 		"bogus=1\n"
+		"rollback_refresh=1\n"
+		"rollback_refresh=3\n"		/* out of range: ignored */
+		"rollback_skipcap=1\n"
+		"rollback_skipcap=4\n"		/* out of range: ignored */
 		"no equals sign\n"
 		"selftest=1";			/* no final newline */
 	SoConfig c;
@@ -288,7 +295,11 @@ static void test_config(void)
 	CHECK(so_config_is_real_mm(&c));
 	CHECK_INT(c.delay, 1);
 	CHECK_INT(c.ping_display, 1);
+	CHECK_INT(c.rollback_refresh, 2);
+	CHECK_INT(c.rollback_skipcap, 2);
 	so_config_parse(&c, ini, sizeof(ini) - 1);
+	CHECK_INT(c.rollback_refresh, 1);
+	CHECK_INT(c.rollback_skipcap, 1);
 	CHECK_INT(c.ping_display, 0);
 	CHECK_STR(c.mm_url, "");	/* (3.6.4's service, retired: a test's server named that way leaves none) */
 	CHECK(!so_config_is_real_mm(&c));
@@ -594,6 +605,43 @@ static void test_local_pads(void)
 	CHECK_INT(packet[14], (u8)(5 * 7));	/* newest first */
 	CHECK_INT(packet[14 + 16], (u8)(3 * 7));
 	CHECK_INT(so_local_pads_encode(&q, 1, packet, 20), -1);
+	/* frame 4's packet again, after frame 5's: as it was */
+	n = so_local_pads_encode_again(&q, 4, 1, packet, sizeof(packet));
+	CHECK_INT(n, 14 + 2 * 8);
+	CHECK_INT(so_get_u32(packet + 1), 4);
+	CHECK_INT((s32)so_get_u32(packet + 6), 4 - 10);
+	CHECK_INT(so_get_u32(packet + 10), 0xC0DE0004u);
+	CHECK_INT(packet[14], (u8)(4 * 7));
+	CHECK_INT(packet[14 + 8], (u8)(3 * 7));
+	CHECK_INT(so_local_pads_encode_again(&q, 5, 1, packet, sizeof(packet)), 14 + 3 * 8);
+	CHECK_INT(so_local_pads_encode_again(&q, 2, 1, packet, sizeof(packet)), 0);
+	CHECK_INT(so_local_pads_encode_again(&q, 6, 1, packet, sizeof(packet)), 0);
+
+	/* A pad for a frame already in the ring is not taken: a packet is its newest pad's frame and one
+	 * frame each before it, so taken it would move every pad not yet acked onto another frame (a
+	 * desync seen under lag spikes at 1 delay frame, 2026-12-02: the Wii's pads 7 frames off). */
+	so_local_pads_reset(&q);
+	for (f = 1; f <= 5; f++) {
+		make_pad(&p, f);
+		CHECK_INT(so_local_pads_push(&q, &p), 1);
+	}
+	make_pad(&p, 3);
+	p.pad[0] = 0xEE;
+	CHECK_INT(so_local_pads_push(&q, &p), 0);
+	make_pad(&p, 5);
+	CHECK_INT(so_local_pads_push(&q, &p), 0);
+	make_pad(&p, 6);
+	CHECK_INT(so_local_pads_push(&q, &p), 1);
+	n = so_local_pads_encode(&q, 1, packet, sizeof(packet));
+	CHECK_INT(so_get_u32(packet + 1), 6);
+	{	/* as the opponent reads it: frame 6 - i for the i-th pad */
+		static SoRemotePads r;
+		u8 out[SO_PAD_SIZE];
+		so_remote_pads_reset(&r);
+		CHECK_INT(so_remote_pads_add(&r, 6, packet + 14, (u32)(n - 14)), 6);
+		for (f = 1; f <= 6; f++)
+			CHECK(so_remote_pads_get(&r, f, out) == 0 && out[0] == (u8)(f * 7));
+	}
 
 	/* A peer that never acks: the queue stops at newest - 128. */
 	so_local_pads_reset(&q);
@@ -645,6 +693,45 @@ static void test_remote_pads(void)
 	}
 }
 
+/* so_pad_msg_first: what the receive thread may put in its ring (so_netplay.c, early_put), the newest
+ * frames past the queue's head of a pad message so_remote_pads_add would take, where it would take them */
+static void test_pad_msg(void)
+{
+	static SoLocalPads q;
+	static SoRemotePads r;
+	static u8 packet[2048];
+	u8 out[SO_PAD_SIZE], pad[SO_PAD_SIZE];
+	SoLocalPad p;
+	s32 f;
+	int n;
+	so_local_pads_reset(&q);
+	for (f = 1; f <= 6; f++) {
+		make_pad(&p, f);
+		so_local_pads_push(&q, &p);
+	}
+	n = so_local_pads_encode(&q, 1, packet, sizeof(packet));
+	CHECK_INT(so_pad_msg_first(packet, (u32)n, 0, 4), 3);	/* the newest 4 of 6 */
+	CHECK_INT(so_pad_msg_first(packet, (u32)n, 4, 4), 5);	/* only those past the head */
+	CHECK_INT(so_pad_msg_first(packet, (u32)n, 6, 4), 0);	/* nothing new */
+	CHECK_INT(so_pad_msg_first(packet, (u32)n, 9, 4), 0);
+	CHECK_INT(so_pad_msg_first(packet, (u32)n - 1, 0, 4), 0);	/* too short for the 6 frames it claims */
+	CHECK_INT(so_pad_msg_first(packet, (u32)n - 1, 1, 4), 3);	/* (5 are there) */
+	CHECK_INT(so_pad_msg_first(packet, 13, 0, 4), 0);	/* no room for its header */
+	CHECK_INT(so_pad_msg_first(packet, (u32)n, 6 - 129, 200), 0);	/* more than 128 frames */
+	so_remote_pads_reset(&r);
+	CHECK_INT(so_remote_pads_add(&r, 6, packet + 14, (u32)(n - 14)), 6);
+	for (f = 3; f <= 6; f++) {
+		memset(pad, 0, sizeof(pad));
+		memcpy(pad, packet + 14 + (u32)(6 - f) * so_pad_wire, so_pad_wire);
+		CHECK(so_remote_pads_get(&r, f, out) == 0 && memcmp(out, pad, SO_PAD_SIZE) == 0);
+	}
+	/* frame numbers at the ends of the range */
+	so_put_u32(packet + 1, 0x7FFFFFFFu);
+	CHECK_INT(so_pad_msg_first(packet, (u32)n, -5, 4), 0);
+	so_put_u32(packet + 1, 0x80000000u);
+	CHECK_INT(so_pad_msg_first(packet, (u32)n, 0, 4), 0);
+}
+
 static void test_ack_timers(void)
 {
 	static SoAckTimers t;
@@ -657,6 +744,14 @@ static void test_ack_timers(void)
 	CHECK_INT(so_ack_timers_ack(&t, 11, 9000), -1);	/* already used */
 	CHECK_INT(so_ack_timers_ack(&t, 13, 9000), -1);	/* never sent: clears 12 */
 	CHECK_INT(t.count, 0);
+	/* (so_np_unacked_over_us, a lag spike toward the opponent: the oldest send not yet acked, past the ping) */
+	CHECK_INT(so_ack_timers_over_us(&t, 9000, 5000), 0);	/* nothing unacked */
+	so_ack_timers_push(&t, 20, 100000);
+	so_ack_timers_push(&t, 21, 116683);
+	CHECK_INT(so_ack_timers_over_us(&t, 170000, 75000), 0);	/* 70 ms ago: within the round trip */
+	CHECK_INT(so_ack_timers_over_us(&t, 260000, 75000), 85000);	/* 160 ms ago: 85 past it */
+	CHECK_INT(so_ack_timers_ack(&t, 20, 262000), 162000);
+	CHECK_INT(so_ack_timers_over_us(&t, 262000, 75000), 70317);	/* now 21, 145.3 ms ago */
 }
 
 static void test_time_sync(void)
@@ -690,9 +785,850 @@ static void test_time_sync(void)
 	CHECK_INT(so_time_sync_sample(1010000, 4000, 99, 100, 1000000), 8000 + SO_FRAME_US);
 }
 
+/* The gap closes only in a game whose 3-loop passes leave no room for it. */
+static void echo_game(SoEchoSteer *e, s32 from, s32 to, u32 passes, u32 us)
+{
+	s32 f;
+	for (f = from; f <= to; f++) {
+		so_echo_room(e, passes << 16 | us, 66000);
+		so_echo_steer(e, f, 2, 0, f >= SO_ECHO_PRE_FROM);
+	}
+}
+
+static void test_echo_room(void)
+{
+	static const struct { u32 n, us; u8 tight, light; } said[] = {
+		{ 0, 0, 0, 0 }, { 3, 15000, 0, 0 },	/* too few to say */
+		{ 4, 14001, 1, 0 }, { 4, 13200, 0, 0 },	/* the first ones are slow: Marth at frame 96 */
+		{ 12, 13001, 1, 0 }, { 12, 12300, 0, 0 }, { 47, 12500, 0, 0 }, { 48, 12001, 1, 0 }, { 63, 12000, 0, 0 },
+		{ 15, 10000, 0, 0 }, { 16, 11499, 0, 1 }, { 63, 11500, 0, 0 },
+		{ 0, 0xFFFF, 0, 0 },	/* the engine off the first step */
+	};
+	SoEchoSteer e;
+	u32 i;
+	memset(&e, 0, sizeof(e));
+	for (i = 0; i < sizeof(said) / sizeof(said[0]); i++) {
+		so_echo_room(&e, said[i].n << 16 | said[i].us, 66000);
+		CHECK_INT(e.tight, said[i].tight);
+		CHECK_INT(e.light, said[i].light);
+	}
+	/* every frame two deep: Luigi's passes keep the whole gap to the game's end */
+	memset(&e, 0, sizeof(e));
+	echo_game(&e, 1, 95, 0, 0);
+	for (i = 96; i < 2016; i += 32) {
+		echo_game(&e, (s32)i, (s32)i + 31, i < 300 ? i / 5 : 63, 10800);
+		CHECK_INT(e.gap, SO_ECHO_US);
+	}
+	/* the same game with Ice Climbers' passes from there on: closed */
+	echo_game(&e, 2016, 2700, 63, 13000);
+	CHECK_INT(e.gap, 0);
+	/* ... and from a game's first windows on, as soon as before there was a limit */
+	memset(&e, 0, sizeof(e));
+	echo_game(&e, 1, 95, 4, 15100);
+	echo_game(&e, 96, 96, 5, 15100);
+	CHECK_INT(e.gap, SO_ECHO_US - 2000);
+	echo_game(&e, 97, 192, 20, 14200);
+	CHECK_INT(e.gap, 0);
+	/* passes light after all: the gap comes back, 2 ms a window, and stays */
+	echo_game(&e, 193, 256, 48, 11300);
+	CHECK_INT(e.gap, 4000);
+	echo_game(&e, 257, 640, 63, 11300);
+	CHECK_INT(e.gap, SO_ECHO_US);
+	memset(&e, 0, sizeof(e));
+	echo_game(&e, 1, 640, 63, 13000);
+	echo_game(&e, 641, 1024, 63, 10000);
+	CHECK_INT(e.gap, 6000);
+	echo_game(&e, 1025, 1280, 63, 10000);
+	CHECK_INT(e.gap, SO_ECHO_US);
+	/* how far ahead: as far as the PC gains by, not past this side's own next step, and none where that is too short; a
+	 * heavy game not at all */
+	{
+		static const struct { s32 ping, light; } to[] = { { 10000, 0 }, { 50000, 0 }, { 56100, 0 }, { 56200, 1000 }, { 60000, 1000 },
+			{ 64000, 1400 }, { 66000, 2400 }, { 72000, 5400 }, { 76000, 7400 }, { 78000, 8000 }, { 80000, 8000 },
+			{ 81800, 7100 }, { 83600, 6200 }, { 83800, 0 }, { 88000, 0 }, { 89600, 1000 }, { 94000, 1000 }, { 98366, 1900 },
+			{ 106000, 5717 }, { 110000, 7283 }, { 114000, 5283 }, { 121600, 0 }, { 123000, 1000 }, { 133000, 2534 },
+			{ 142000, 5566 }, { 146000, 0 }, { 200000, 2668 }, { 250000, 0 } };
+		for (i = 0; i < sizeof(to) / sizeof(to[0]); i++) {
+			e.to = 0;
+			so_echo_room(&e, 63u << 16 | 10000, to[i].ping);
+			CHECK_INT(e.to, to[i].light);
+			so_echo_room(&e, 63u << 16 | 13000, to[i].ping);
+			CHECK_INT(e.to, 0);
+		}
+		for (i = 0; i < 400; i++) {
+			so_echo_room(&e, 63u << 16 | 10000, (s32)i * 1000);
+			CHECK(e.to == 0 || (e.to >= SO_ECHO_LEAD_LEAST_US && e.to <= SO_ECHO_LEAD_US));
+		}
+	}
+	/* (one that has a lead doesn't lose it at the edge) */
+	e.to = 0;
+	so_echo_room(&e, 63u << 16 | 10000, 83000);
+	CHECK_INT(e.to, 6500);
+	so_echo_room(&e, 63u << 16 | 10000, 84500);
+	CHECK_INT(e.to, 5750);
+	so_echo_room(&e, 63u << 16 | 10000, 85000);
+	CHECK_INT(e.to, 0);
+	so_echo_room(&e, 63u << 16 | 10000, 84500);
+	CHECK_INT(e.to, 0);
+	/* (from a game's first passes on, until they say otherwise) */
+	so_echo_room(&e, 15u << 16 | 12000, 70000);
+	CHECK_INT(e.to, 4400);
+	so_echo_room(&e, 16u << 16 | 12000, 70000);
+	CHECK_INT(e.to, 4400);
+	/* (one that has a lead keeps it as long as its passes leave room for them, and has it back once they are light) */
+	so_echo_room(&e, 63u << 16 | 12001, 70000);
+	CHECK_INT(e.to, 0);
+	so_echo_room(&e, 63u << 16 | 11900, 70000);
+	CHECK_INT(e.to, 0);
+	so_echo_room(&e, 63u << 16 | 11499, 70000);
+	CHECK_INT(e.to, 4400);
+	so_echo_room(&e, 63u << 16 | 11900, 70000);
+	CHECK_INT(e.to, 4400);
+	/* the packets' times: a heavy game's as they were until there was a lead */
+	memset(&e, 0, sizeof(e));
+	e.heavy = 1;
+	for (e.gap = 0; e.gap <= SO_ECHO_US; e.gap += 2000)
+		CHECK_INT(so_echo_second(&e, 200), e.gap);
+	e.heavy = 0;
+	e.gap = SO_ECHO_US;
+	CHECK_INT(so_echo_second(&e, 200), SO_ECHO_LEAST_US);
+	e.to = 4000;
+	CHECK_INT(so_echo_second(&e, 200), SO_ECHO_US);
+	e.pull = 1;
+	CHECK_INT(so_echo_second(&e, 200), 13000);
+	CHECK_INT(so_echo_hold(&e), SO_ECHO_US);
+	e.to = 8000;
+	CHECK_INT(so_echo_second(&e, 200), 16750);
+	e.pull = 2;
+	CHECK_INT(so_echo_second(&e, 200), SO_ECHO_FAR_GAP_US);
+	e.pull = 0;
+	/* (none where the next pad leaves, or the ack before it: after that one, and not every frame's) */
+	CHECK_INT(so_echo_hold(&e), 16000);
+	CHECK_INT(so_echo_second(&e, 200), 0);
+	CHECK_INT(so_echo_second(&e, 201), SO_ECHO_AFTER_US);
+	CHECK_INT(so_echo_second(&e, 207), SO_ECHO_AFTER_US);
+	CHECK_INT(so_echo_second(&e, 208), 0);
+	e.to = 6250;
+	CHECK_INT(so_echo_second(&e, 200), 12500);
+	e.to = 8000;
+	e.gap = 6000;	/* (closing: no lead kept) */
+	CHECK_INT(so_echo_second(&e, 200), 6000);
+}
+
+/* Dolphin's speed by its own reading (shouldAdvanceOnlineFrame): faster behind, slower from 8 ms ahead, 1% for 100 ms;
+ * what it reads by the packets' gaps. `lead`: this side ahead, us, as it reads itself. */
+static s32 dolphin_moves(const SoEchoSteer *e, s32 lead)
+{
+	s32 gap = (s32)so_echo_second(e, 1), own = (e->pull ? gap : gap == SO_ECHO_AFTER_US ? gap * 2 / 5 : gap / 2) - lead;
+	return own > 8000 ? own / 600 : own < -250 ? own / 300 : 0;
+}
+
+static void test_echo_pull(void)
+{
+	SoEchoSteer e;
+	s32 f, lead, start, noise, first, least, ping;
+	/* behind at a game's start, or level: brought ahead within 12 s, once or twice, and left alone there */
+	for (ping = 64000; ping <= 76000; ping += 6000) for (start = -4500; start <= 4500; start += 500) {
+		s32 to = ping / 2 - SO_ECHO_NEED_US;
+		if (to > SO_ECHO_LEAD_US)
+			to = SO_ECHO_LEAD_US;
+		memset(&e, 0xA5, sizeof(e));
+		lead = start;
+		first = 0;
+		for (f = 1; f <= 3600; f++) {
+			noise = f * 7919 % 4001 - 2000;
+			so_echo_room(&e, f < 150 ? 0 : 20u << 16 | 10000, ping);
+			so_echo_steer(&e, f, 2, 0, 0);
+			CHECK(!so_echo_pull(&e, f, lead + noise, 1) || f >= SO_ECHO_PULL_FROM);
+			CHECK(e.pull < 2 || lead < to);	/* (the reading's noise puts it a ms or so late) */
+			lead += dolphin_moves(&e, lead);
+			if (!first && lead >= to - 700)
+				first = f;
+		}
+		CHECK_INT(e.pull, 0);
+		if (start >= to)
+			CHECK_INT(e.pulls, 0);
+		CHECK(e.pulls <= 2 && lead >= to - SO_ECHO_PULL_BACK_US && lead <= (to > SO_ECHO_LEAST_US / 2 ? to : SO_ECHO_LEAST_US / 2) + 300);
+		if (start <= to - 2000)
+			CHECK(e.pulls && first && first < 150 + 720);
+	}
+	/* 7 ms lost to a stall in play: made up within 3 s, most of it by the strong pull, and never gone past */
+	for (ping = 52000; ping <= 76000; ping += 6000) {
+		memset(&e, 0, sizeof(e));
+		lead = first = noise = 0;
+		for (f = 1; f <= 2400; f++) {
+			if (f == 1200)
+				lead -= 7000;
+			so_echo_room(&e, 63u << 16 | 10000, ping);
+			so_echo_steer(&e, f, 2, 0, 0);
+			so_echo_pull(&e, f, lead, 1);
+			if (!(f % 30))	/* (when Dolphin sets its speed) */
+				start = dolphin_moves(&e, lead);
+			lead += f < 30 ? 0 : start;
+			noise += f >= 1200 && e.pull == 2;
+			if (f >= 1200 && !first && lead >= e.to - 1000)
+				first = f;
+			CHECK(f < 1200 ? e.pull < 2 || f < 400 : lead < (e.to > SO_ECHO_LEAST_US / 2 ? e.to : SO_ECHO_LEAST_US / 2) + 700);
+		}
+		CHECK(first && first < 1200 + 200 && noise > 40);
+	}
+	/* this side's clock 60 ppm the slower (1 us a frame): brought level again and again, at the usual pace */
+	memset(&e, 0, sizeof(e));
+	least = lead = 3500;
+	for (f = 1; f <= 28800; f++) {
+		so_echo_room(&e, 63u << 16 | 10000, 66000);
+		so_echo_steer(&e, f, 2, 0, 0);
+		CHECK(so_echo_pull(&e, f, lead, 1) < 2);
+		lead += dolphin_moves(&e, lead) - 1;
+		if (lead < least)
+			least = lead;
+	}
+	CHECK(least > e.to - SO_ECHO_PULL_BACK_US - 100 && e.pulls >= 5 && e.pulls <= 30);
+	/* with no lead to keep, as far behind as costs the PC nothing: at 42 ms and less that is all Dolphin lets it (8 ms), from 44
+	 * to 56 less, and it is brought level, whatever its clock. (No second packet under 50 ms but a pull's) */
+	for (ping = 20000; ping <= 56000; ping += 2000) {
+		s32 way = ping / 2 - SO_ECHO_NEED_US;
+		memset(&e, 0, sizeof(e));
+		least = lead = 0;
+		for (f = 1; f <= 28800; f++) {
+			so_echo_room(&e, 63u << 16 | 10000, ping);
+			so_echo_steer(&e, f, 1, 0, 0);
+			so_echo_pull(&e, f, lead, 1);
+			lead += (e.pull || ping >= 50000 ? dolphin_moves(&e, lead) : lead < -8000 ? (-lead) / 600 : 0) - 1;
+			if (lead < least)
+				least = lead;
+		}
+		CHECK_INT(e.to, 0);
+		CHECK(least > way + SO_ECHO_LAG_SPARE_US - 200);
+		CHECK((ping <= 42000) == !e.pulls);
+		CHECK(e.pulls <= 20);
+	}
+	/* (more delay frames: 33 ms of ping less each, so never; nor before the ping is known) */
+	for (ping = 20000 - 8 * 33000; ping <= 20000; ping += 11000) {
+		so_echo_room(&e, 63u << 16 | 10000, ping);
+		CHECK(!e.to && e.from < -8000);
+	}
+	/* a heavy game whose lag costs the PC a frame (90 ms: over its second step by 14.4, so 2.3 short of the third) */
+	memset(&e, 0, sizeof(e));
+	for (f = 1; f <= 200; f++) {
+		so_echo_room(&e, 63u << 16 | 13000, 90000);
+		e.gap = SO_ECHO_US;
+		so_echo_pull(&e, f, -3000, 1);
+	}
+	CHECK_INT(e.to, 0);
+	CHECK_INT(e.pulls, 1);
+	/* not in a heavy game that has 14 ms to the next step, one off its first step or with more opponents */
+	memset(&e, 0, sizeof(e));
+	for (f = 1; f <= 600; f++) {
+		so_echo_room(&e, 63u << 16 | 11700, 66000);
+		so_echo_steer(&e, f, 2, 0, 0);
+		CHECK_INT(so_echo_pull(&e, f, -4000, 1), 0);
+	}
+	for (; f <= 700; f++) {
+		so_echo_room(&e, 63u << 16 | 10000, 66000);
+		so_echo_steer(&e, f, 2, 0, 0);
+		CHECK_INT(so_echo_pull(&e, f, -4000, 0), 0);
+	}
+	/* an opponent it doesn't move (a console): once, for so long, and not again */
+	for (first = 0; f <= 9000; f++) {
+		so_echo_steer(&e, f, 2, 0, 0);
+		first += so_echo_pull(&e, f, -4000, 1) > 0;
+	}
+	CHECK_INT(first, SO_ECHO_PULL_MOST);
+	CHECK_INT(e.pulls, 1);
+	/* the next game begins afresh */
+	so_echo_steer(&e, 0, 0, 0, 0);
+	CHECK_INT(so_echo_pull(&e, 0, 0, 1), 0);
+	CHECK_INT(e.pulled, 0);
+}
+
+static void test_echo_steer(void)
+{
+	SoEchoSteer e;
+	s32 f;
+	memset(&e, 0xA5, sizeof(e));
+	e.light = 0;
+	/* countdown (before frame SO_ECHO_FROM = 84) with pre_ok=0 (low/medium ping): full gap and clean reset */
+	for (f = 1; f < SO_ECHO_FROM; f++)
+		CHECK_INT(so_echo_steer(&e, f, 3, 0, 0), SO_ECHO_US);
+	CHECK_INT(e.deep, 0);
+	CHECK_INT(e.fast_deep, 0);
+	/* mild depth (4 frames of a 128-frame window from frame 200): gentle decay at 256, 384 */
+	for (f = 200; f <= 256; f++)
+		so_echo_steer(&e, f, f >= 201 && f <= 204 ? 2 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 2000);
+	for (f = 257; f <= 384; f++)
+		so_echo_steer(&e, f, f == 300 || f == 310 || f == 320 || f == 330 ? 2 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);
+	/* 3 such frames: no change */
+	for (f = 385; f <= 512; f++)
+		so_echo_steer(&e, f, f == 400 || f == 450 || f == 500 ? 2 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);
+	/* a lag spike: the opponent's input 2, 3, 4 ... 7 behind, then caught up: its window does not count it */
+	for (f = 513; f <= 640; f++)
+		so_echo_steer(&e, f, f >= 600 && f < 610 ? (f - 598 > 7 ? 7 : f - 598) : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);
+	/* nor two deep frames in the 120 after its last (609: none counted before 729) */
+	for (f = 641; f <= 768; f++)
+		so_echo_steer(&e, f, f < 729 && (f & 7) == 0 ? 2 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);
+	/* and depth of its own after that counts again */
+	for (f = 769; f <= 896; f++)
+		so_echo_steer(&e, f, (f & 15) == 1 ? 2 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 6000);
+	/* down to 0, not under */
+	for (f = 897; f < 2000; f++)
+		so_echo_steer(&e, f, 2, 0, 0);
+	CHECK_INT(e.gap, 0);
+	/* off the first timing step: its own gap, steady */
+	CHECK_INT(so_echo_steer(&e, 2001, 7, 1, 0), SO_ECHO_STEP_US);
+	CHECK_INT(so_echo_steer(&e, 2048, 2, 1, 0), SO_ECHO_STEP_US);
+
+	/* sustained 2+ deep rollback trace from frame 84 onward without late-countdown pre-collection (pre_ok=0):
+	 * partial 84..96 window does not falsely trip, then 32-frame windows step 8000 -> 6000 -> 4000 -> 2000 -> 0
+	 * at frames 128, 160, 192, 224 */
+	CHECK_INT(so_echo_steer(&e, 1, 2, 0, 0), SO_ECHO_US);
+	for (f = 84; f <= 96; f++)
+		so_echo_steer(&e, f, 2, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US);
+	for (f = 97; f <= 128; f++)
+		so_echo_steer(&e, f, 2, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 2000);
+	for (f = 129; f <= 160; f++)
+		so_echo_steer(&e, f, (f & 1) ? 3 : 2, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);
+	for (f = 161; f <= 192; f++)
+		so_echo_steer(&e, f, 2, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 6000);
+	for (f = 193; f <= 224; f++)
+		so_echo_steer(&e, f, 2, 0, 0);
+	CHECK_INT(e.gap, 0);
+	/* bounded at 0 through frame 600 and beyond */
+	for (f = 225; f <= 768; f++)
+		so_echo_steer(&e, f, 3, 0, 0);
+	CHECK_INT(e.gap, 0);
+
+	/* high-ping step-0 startup (pre_ok=1): initial countdown (< 64) resets and keeps full gap;
+	 * late countdown (64..83) collects up to SO_ECHO_PRE_MAX=12 frames while keeping gap at SO_ECHO_US;
+	 * then sustained play depth takes first 2 ms step at f96, reaching 0 by f192 (32 frames sooner) */
+	for (f = 1; f < SO_ECHO_PRE_FROM; f++)
+		CHECK_INT(so_echo_steer(&e, f, 3, 0, 1), SO_ECHO_US);
+	CHECK_INT(e.fast_deep, 0);
+	CHECK_INT(e.deep, 0);
+	for (f = SO_ECHO_PRE_FROM; f < SO_ECHO_FROM; f++)
+		CHECK_INT(so_echo_steer(&e, f, 2, 0, 1), SO_ECHO_US);
+	CHECK_INT(e.fast_deep, SO_ECHO_PRE_MAX);
+	CHECK_INT(e.deep, 0);
+	for (f = SO_ECHO_FROM; f <= 95; f++)
+		CHECK_INT(so_echo_steer(&e, f, 2, 0, 1), SO_ECHO_US);
+	CHECK_INT(so_echo_steer(&e, 96, 2, 0, 1), SO_ECHO_US - 2000);
+	for (f = 97; f <= 128; f++)
+		so_echo_steer(&e, f, (f & 1) ? 3 : 2, 0, 1);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);
+	for (f = 129; f <= 160; f++)
+		so_echo_steer(&e, f, 2, 0, 1);
+	CHECK_INT(e.gap, SO_ECHO_US - 6000);
+	for (f = 161; f <= 192; f++)
+		so_echo_steer(&e, f, 2, 0, 1);
+	CHECK_INT(e.gap, 0);
+	for (f = 193; f <= 300; f++)
+		so_echo_steer(&e, f, 2, 0, 1);
+	CHECK_INT(e.gap, 0);
+
+	/* countdown-only depth (e.g. settled after f80 time_sync_skip): SO_ECHO_PRE_MAX=12 alone cannot
+	 * trigger decay at f96 unless play (84..95) still confirms >= 4 deep frames */
+	for (f = 1; f < SO_ECHO_FROM; f++)
+		CHECK_INT(so_echo_steer(&e, f, 2, 0, 1), SO_ECHO_US);
+	CHECK_INT(e.fast_deep, SO_ECHO_PRE_MAX);
+	for (f = SO_ECHO_FROM; f <= 96; f++)
+		so_echo_steer(&e, f, f < SO_ECHO_FROM + 3 ? 2 : 1, 0, 1);	/* 12 + 3 = 15 < 16 */
+	CHECK_INT(e.gap, SO_ECHO_US);
+	for (f = 97; f <= 384; f++)
+		so_echo_steer(&e, f, 1, 0, 1);
+	CHECK_INT(e.gap, SO_ECHO_US);
+
+	/* no double-step when a fast 32-frame step lands on a 128-frame boundary (frame 256) */
+	CHECK_INT(so_echo_steer(&e, 1, 1, 0, 0), SO_ECHO_US);
+	for (f = 84; f <= 224; f++)
+		so_echo_steer(&e, f, 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US);
+	for (f = 225; f <= 256; f++)
+		so_echo_steer(&e, f, 2, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 2000);
+	/* exact fast-threshold boundary: 15/32 does not step, 16/32 steps once; after 600, 32-frame fast decay stops */
+	CHECK_INT(so_echo_steer(&e, 1, 1, 0, 0), SO_ECHO_US);
+	for (f = 84; f <= 128; f++)
+		so_echo_steer(&e, f, f >= 97 && f < 97 + (SO_ECHO_FAST_DEEP - 1) ? 2 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US);
+	for (f = 129; f <= 160; f++)
+		so_echo_steer(&e, f, f < 129 + SO_ECHO_FAST_DEEP ? 2 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 2000);
+	for (f = 161; f <= 600; f++)
+		so_echo_steer(&e, f, 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 2000);
+	for (f = 601; f <= 672; f++)
+		so_echo_steer(&e, f, f >= 641 && f <= 672 ? 2 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 2000);	/* 672 > SO_ECHO_FAST_UNTIL: waits for 128-frame boundary 768 */
+	for (f = 673; f <= 768; f++)
+		so_echo_steer(&e, f, 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);
+
+	/* low-ping / 47 ms settling-tail trace: even with behind=2 in countdown (pre_ok=0) and a 12-frame
+	 * post-countdown settling tail (84..95), echo is NOT prematurely collapsed */
+	for (f = 1; f < SO_ECHO_FROM; f++)
+		CHECK_INT(so_echo_steer(&e, f, 2, 0, 0), SO_ECHO_US);
+	for (f = 84; f <= 1024; f++) {
+		s32 b = 1;
+		if (f < 96)
+			b = 2;	/* 12 frames of post-countdown settling tail */
+		else if (f >= 140 && f < 146)
+			b = 3;	/* 6-frame sub-threshold jitter burst (< SO_ECHO_FAST_DEEP) */
+		else if (f > 200 && (f & 127) > 0 && (f & 127) <= 3)
+			b = 2;	/* 3 scattered frames per 128 (< 4) */
+		so_echo_steer(&e, f, b, 0, 0);
+	}
+	CHECK_INT(e.gap, SO_ECHO_US);
+	/* even with pre_ok=1, a clean countdown (behind=1) + 12-frame settling tail (84..95) does not decay */
+	for (f = 1; f < SO_ECHO_FROM; f++)
+		CHECK_INT(so_echo_steer(&e, f, 1, 0, 1), SO_ECHO_US);
+	for (f = 84; f <= 256; f++)
+		so_echo_steer(&e, f, f < 96 ? 2 : 1, 0, 1);
+	CHECK_INT(e.gap, SO_ECHO_US);
+
+	/* isolated lag spike during late countdown (64..83) with pre_ok=1: spike rejection holds gap */
+	for (f = 1; f <= 192; f++) {
+		s32 b = 2;
+		if (f >= 74 && f <= 77)
+			b = 6;	/* spike in late countdown: drops fast_deep and sets grace to 77+120=197 */
+		so_echo_steer(&e, f, b, 0, 1);
+	}
+	CHECK_INT(e.gap, SO_ECHO_US);
+	CHECK(e.calm_until == 77 + SO_NET_GRACE);
+
+	/* isolated lag spike during startup play (straddling 32-frame boundary or after countdown pre-collection) */
+	for (f = 1; f <= 128; f++) {
+		s32 b = (f >= 64 && f <= 90) ? 2 : 1;
+		if (f == 91)
+			b = 6;	/* wipes countdown+early-play fast_deep before f96 */
+		else if (f > 91)
+			b = 2;	/* inside grace window: ignored */
+		so_echo_steer(&e, f, b, 0, 1);
+	}
+	CHECK_INT(e.gap, SO_ECHO_US);
+	CHECK_INT(so_echo_steer(&e, 1, 1, 0, 0), SO_ECHO_US);
+	for (f = 84; f <= 384; f++) {
+		s32 b = 1;
+		if (f >= 126 && f <= 131)
+			b = f - 124;	/* 2, 3, 4 across frame 128, then 5, 6, 7 */
+		else if (f > 131 && f < 251)
+			b = 2;	/* inside 120-frame grace period after frame 131: ignored */
+		so_echo_steer(&e, f, b, 0, 0);
+	}
+	CHECK_INT(e.gap, SO_ECHO_US);
+
+	/* off-step right from countdown/play start (step-1 game): full gap in countdown, SO_ECHO_STEP_US from f84 */
+	for (f = 1; f < SO_ECHO_FROM; f++)
+		CHECK_INT(so_echo_steer(&e, f, 3, 1, 1), SO_ECHO_US);
+	CHECK_INT(e.fast_deep, 0);
+	CHECK_INT(so_echo_steer(&e, SO_ECHO_FROM, 3, 1, 0), SO_ECHO_STEP_US);
+	CHECK_INT(so_echo_steer(&e, 128, 3, 1, 0), SO_ECHO_STEP_US);
+
+	/* game restart / connection reset: clears gap, counters, grace window, and baseline */
+	CHECK_INT(so_echo_steer(&e, 1, 1, 0, 0), SO_ECHO_US);
+	for (f = 84; f <= 224; f++)
+		so_echo_steer(&e, f, f == 200 ? 7 : 2, 0, 0);
+	CHECK(e.calm_until > 224 && e.gap < SO_ECHO_US);
+	CHECK_INT(so_echo_steer(&e, 0, 1, 0, 1), SO_ECHO_US);
+	CHECK_INT(e.deep, 0);
+	CHECK_INT(e.fast_deep, 0);
+	CHECK_INT(e.calm_until, 0);
+	CHECK_INT(e.low, 255);
+	CHECK_INT(e.low_last, 0);
+	/* after reset, sustained depth decays cleanly from frame 64..192 with pre_ok=1 */
+	for (f = 1; f <= 192; f++)
+		so_echo_steer(&e, f, 2, 0, 1);
+	CHECK_INT(e.gap, 0);
+
+	/* a connection 5 behind on every frame (170 ms and more): its own level, not an event; the gap closes */
+	CHECK_INT(so_echo_steer(&e, 10, 1, 0, 0), SO_ECHO_US);
+	for (f = 84; f < 400; f++)
+		so_echo_steer(&e, f, 5, 0, 0);
+	CHECK_INT(e.gap, 0);
+	/* on a connection 3 behind, 6 is not 4 over its level: depth, the gap closes; 7 is an event */
+	CHECK_INT(so_echo_steer(&e, 10, 1, 0, 0), SO_ECHO_US);
+	for (f = 84; f <= 128; f++)
+		so_echo_steer(&e, f, 3, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 2000);	/* low_last is now 3 */
+	for (f = 129; f <= 160; f++)
+		so_echo_steer(&e, f, f > 140 && f < 150 ? 6 : 3, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);	/* 6 < 3 + 4: not a spike, decays */
+	for (f = 161; f <= 256; f++)
+		so_echo_steer(&e, f, f > 170 && f < 180 ? 7 : 3, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US - 4000);	/* 7 >= 3 + 4: spike + 120-frame grace halts decay */
+	/* on a connection 1 behind, a spike 2, 3 ... 6: the frames on the way up go with it */
+	CHECK_INT(so_echo_steer(&e, 10, 1, 0, 0), SO_ECHO_US);
+	for (f = 84; f <= 384; f++)
+		so_echo_steer(&e, f, f > 300 && f < 306 ? f - 299 : 1, 0, 0);
+	CHECK_INT(e.gap, SO_ECHO_US);
+}
+
+/* Closed-loop startup simulation of Dolphin's 30-frame time sync against so_start_steer_step +
+ * so_echo_steer (used by test_start_steer below to verify both lead reduction and safety). */
+typedef struct {
+	s32 mean_lead_84_127;
+	s32 mean_lead_128_192;
+	s32 min_lead_post84;
+	s32 max_dolphin_post120;
+	u32 gap_96, gap_192;
+	int k40, k60, k90;
+} StartupSimResult;
+
+static StartupSimResult sim_startup(s32 x_f32, s32 poll_shift, u32 ping_us, u8 delay, int off_step, int enable_fix)
+{
+	SoStartSteer st;
+	SoEchoSteer ec;
+	SoTimeSync d_ts;
+	StartupSimResult res;
+	s32 x_true = x_f32, d_rate = 0, f;
+	s64 sum_84 = 0, sum_128 = 0;
+	int n_84 = 0, n_128 = 0;
+	int ack_back = 0;
+	int fast = enable_fix && so_startup_high_ping(ping_us, delay, off_step);
+
+	memset(&st, 0, sizeof(st));
+	memset(&ec, 0, sizeof(ec));
+	ec.tight = 1;
+	memset(&res, 0, sizeof(res));
+	res.min_lead_post84 = 0x7FFFFFFF;
+	so_time_sync_reset(&d_ts);
+	for (f = 1; f <= 31; f++) {
+		so_echo_steer(&ec, f, 0, off_step, fast);
+		so_start_steer_step(&st, f, -76000, ec.gap, 5500, fast);
+		so_time_sync_add(&d_ts, -76000);
+	}
+	for (f = 32; f <= 260; f++) {
+		s32 lag_us, behind, d_app;
+		int k;
+		if (f >= 41 && f <= 44)
+			x_true += poll_shift / 4;
+		x_true -= d_rate;
+		lag_us = (s32)(ping_us / 2) + x_true - (s32)delay * SO_FRAME_US;
+		behind = lag_us > 0 ? (lag_us + SO_FRAME_US - 1) / SO_FRAME_US : 0;
+		so_echo_steer(&ec, f, behind, off_step, fast && f >= SO_ECHO_PRE_FROM && f < SO_ECHO_FROM);
+		k = so_start_steer_step(&st, f, x_true, ec.gap, 5500, fast);
+		if (k >= 0) {
+			ack_back = k;
+			if (f == 40)
+				res.k40 = k;
+			else if (f == 60)
+				res.k60 = k;
+			else if (f == 90)
+				res.k90 = k;
+		}
+		if (f == 96)
+			res.gap_96 = ec.gap;
+		if (f == 192)
+			res.gap_192 = ec.gap;
+		d_app = x_true - (ping_us >= 50000 ? (s32)(ec.gap / 2) : 0) + ack_back * (SO_FRAME_US / 2);
+		so_time_sync_add(&d_ts, d_app);
+		if (f >= 60 && f % SO_TIME_SYNC_SAMPLES == 0) {
+			int valid = 0;
+			s32 mid = so_time_sync_offset(&d_ts, &valid);
+			if (f > 120 && mid > res.max_dolphin_post120)
+				res.max_dolphin_post120 = mid;
+			d_rate = mid > 250 ? (mid > 50000 ? 50000 : mid) / 300 :
+				mid < -8000 ? -(mid < -50000 ? 50000 : -mid) / 600 : 0;
+		}
+		if (f >= 84 && x_true < res.min_lead_post84)
+			res.min_lead_post84 = x_true;
+		if (f >= 84 && f <= 127) {
+			sum_84 += x_true;
+			n_84++;
+		} else if (f >= 128 && f <= 192) {
+			sum_128 += x_true;
+			n_128++;
+		}
+	}
+	res.mean_lead_84_127 = (s32)(sum_84 / n_84);
+	res.mean_lead_128_192 = (s32)(sum_128 / n_128);
+	return res;
+}
+
+static void test_start_steer(void)
+{
+	/* High-effective-ping step-0 gate: low/medium ping, delay 2 < 91 ms, unmeasured ping, and off-step stay 0 */
+	CHECK_INT(so_startup_high_ping(0, 1, 0), 0);
+	CHECK_INT(so_startup_high_ping(40000, 1, 0), 0);
+	CHECK_INT(so_startup_high_ping(47000, 1, 0), 0);
+	CHECK_INT(so_startup_high_ping(55000, 1, 0), 0);
+	CHECK_INT(so_startup_high_ping(57999, 1, 0), 0);
+	CHECK_INT(so_startup_high_ping(58000, 1, 0), 1);
+	CHECK_INT(so_startup_high_ping(66000, 1, 0), 1);
+	CHECK_INT(so_startup_high_ping(76500, 1, 0), 1);
+	CHECK_INT(so_startup_high_ping(70000, 2, 0), 0);
+	CHECK_INT(so_startup_high_ping(85000, 2, 0), 0);
+	CHECK_INT(so_startup_high_ping(91000, 2, 0), 1);
+	CHECK_INT(so_startup_high_ping(76500, 1, 1), 0);	/* off-step (step >= 1): unchanged */
+
+	/* DIRECT_HOLD_1F gate: only at a high effective ping with poll_early > 0, and when it leaves this side no
+	 * further behind than SO_STARTUP_HOLD_LEAST_US: from 5683 us at step 0, from -2317 at step 1 */
+	CHECK_INT(so_startup_hold_1f(76500, 1, 0, 5683, 7000), 1);
+	CHECK_INT(so_startup_hold_1f(86000, 1, 0, -2317, 15000), 1);
+	CHECK_INT(so_startup_hold_1f(86000, 1, 0, -2318, 15000), 0);
+	CHECK_INT(so_startup_hold_1f(76500, 1, 0, 8500, 7000), 1);
+	CHECK_INT(so_startup_hold_1f(58000, 1, 0, 6000, 7000), 1);
+	CHECK_INT(so_startup_hold_1f(91000, 2, 0, 6000, 7000), 1);
+	CHECK_INT(so_startup_hold_1f(76500, 1, 0, 5682, 7000), 0);
+	CHECK_INT(so_startup_hold_1f(76500, 1, 0, 0, 7000), 0);
+	CHECK_INT(so_startup_hold_1f(76500, 1, 0, -4000, 7000), 0);
+	CHECK_INT(so_startup_hold_1f(76500, 1, 0, 8500, 0), 0);		/* poll_early off: nothing to hold */
+	CHECK_INT(so_startup_hold_1f(0, 1, 0, 8500, 7000), 0);		/* unmeasured ping */
+	CHECK_INT(so_startup_hold_1f(57999, 1, 0, 8500, 7000), 0);	/* low ping (< 58 ms) */
+	CHECK_INT(so_startup_hold_1f(85000, 2, 0, 8500, 7000), 0);	/* delay 2 < 91 ms */
+	CHECK_INT(so_startup_hold_1f(76500, 1, 1, 8500, 7000), 0);	/* a refresh behind */
+
+	/* What it goes by: the middle of the readings from frame 35 on, one a frame, whatever came before */
+	{
+		/* (J1226-004's game 1, 0.1 ms: Dolphin's halt over at 33, its last reading far off) */
+		static const s32 off[] = { -48900, -31200, -17000, 9400, -1000, -100, 0, 2300, 500, 1200, 1300 };
+		SoStartOffsets o;
+		s32 f, mid = 0;
+		memset(&o, 0, sizeof(o));
+		for (f = 30; f <= 40; f++) {
+			mid = so_start_offsets(&o, f, off[f - 30]);
+			CHECK_INT(so_start_offsets(&o, f, 99999), f < 35 ? 99999 : mid);	/* (the same frame again) */
+		}
+		CHECK_INT(o.n, 6);
+		CHECK_INT(mid, 500);
+		CHECK_INT(so_startup_hold_1f(76500, 1, 0, mid, 7000), 0);
+		/* one reading over the line among those under it: no hold (it latched) */
+		memset(&o, 0, sizeof(o));
+		so_start_offsets(&o, 35, 2000);
+		so_start_offsets(&o, 36, 3000);
+		CHECK_INT(so_startup_hold_1f(76500, 1, 0, so_start_offsets(&o, 37, 7000), 7000), 0);
+		/* two readings still of the halt: outvoted by the frame it matters */
+		memset(&o, 0, sizeof(o));
+		so_start_offsets(&o, 35, -40000);
+		so_start_offsets(&o, 36, -20000);
+		so_start_offsets(&o, 37, 9000);
+		so_start_offsets(&o, 38, 8000);
+		CHECK_INT(so_start_offsets(&o, 39, 10000), 8000);
+		/* no packet since frame 37's, a late one's: that reading counts once */
+		memset(&o, 0, sizeof(o));
+		so_start_offsets(&o, 35, 3000);
+		so_start_offsets(&o, 36, 3200);
+		so_start_offsets(&o, 37, 8000);
+		so_start_offsets(&o, 38, 8000);
+		so_start_offsets(&o, 39, 8000);
+		CHECK_INT(so_start_offsets(&o, 40, 8000), 3200);
+		CHECK_INT(o.n, 3);
+	}
+
+	/* DIRECT_HOLD_1F coordination in so_start_steer_step() at frame 40:
+	 * - hold_1f=1 passes poll_shift = 7000 - SO_FRAME_US = -9683 us -> offset 4000..10000 sends back 0
+	 *   (no false back 5 overshoot), offset 12500 sends back 1 (rate=0) or back 2 (post-halt rate=-83).
+	 * - hold_1f=0 (offset < 4000) keeps +7000 anticipation.
+	 * - fast_startup=0 (low ping / off-step / delay 2 < 91 ms) ignores poll_shift (100% baseline). */
+	{
+		static const struct { s32 pre; s32 off; s32 shift; int fast; int want_k; } cases[] = {
+			{ -76000,  4000, 7000 - SO_FRAME_US, 1, 0 },	/* x_eff = -5683 -> back 0 */
+			{ -76000,  6800, 7000 - SO_FRAME_US, 1, 0 },	/* x_eff = -2883 -> back 0 */
+			{ -76000, 10000, 7000 - SO_FRAME_US, 1, 0 },	/* x_eff =  +317 -> back 0 */
+			{   4000, 12500, 7000 - SO_FRAME_US, 1, 1 },	/* rate=0, x_eff = +2817 -> back 1 */
+			{ -76000, 12500, 7000 - SO_FRAME_US, 1, 2 },	/* post-halt rate=-83, x_eff = +2817 -> back 2 (vs 5) */
+			{ -76000,  3999, 7000,               1, 5 },	/* hold_1f=0: +7000 anticipation -> x_eff = +10999 */
+			{ -76000,  8500, 7000 - SO_FRAME_US, 0, 3 },	/* low ping / off-step: shift ignored, baseline back 3 */
+			{ -76000,  8500, 7000,               0, 3 },	/* baseline independent of poll_shift */
+			{ -76000,  8500, 0,                  0, 3 },	/* baseline independent of poll_shift */
+		};
+		u32 i;
+		for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+			SoStartSteer st;
+			s32 f;
+			int k40 = -1;
+			memset(&st, 0, sizeof(st));
+			for (f = 1; f <= 40; f++) {
+				s32 off = f <= 31 ? cases[i].pre : cases[i].off;
+				int k = so_start_steer_step(&st, f, off, SO_ECHO_US, cases[i].shift, cases[i].fast);
+				if (f == 40)
+					k40 = k;
+			}
+			CHECK_INT(k40, cases[i].want_k);
+		}
+	}
+
+	/* Closed-loop DIRECT_HOLD_1F check on J1225-009 failure mode (x_f32 = +8.5 ms at 77 ms d1 step 0):
+	 * holding 1 refresh at f40 turns +8.5 + 7.0 = +15.5 ms into +8.5 - 9.68 = -1.18 ms with back 0! */
+	{
+		SoStartSteer st;
+		SoEchoSteer ec;
+		s32 f, x_true = 8500, shift = 7000 - SO_FRAME_US;
+		int k40 = -1, hold;
+		memset(&st, 0, sizeof(st));
+		memset(&ec, 0, sizeof(ec));
+		ec.tight = 1;
+		hold = so_startup_hold_1f(77000, 1, 0, x_true, 7000);
+		CHECK_INT(hold, 1);
+		for (f = 1; f <= 60; f++) {
+			s32 off = f <= 31 ? -76000 : x_true;
+			int k;
+			if (f == 41)
+				x_true += shift;	/* poll_early_on + 1-refresh hold */
+			so_echo_steer(&ec, f, 2, 0, 1);
+			k = so_start_steer_step(&st, f, off, ec.gap, hold ? shift : 7000, 1);
+			if (f == 40)
+				k40 = k;
+		}
+		CHECK_INT(k40, 0);
+		CHECK(x_true >= -3000 && x_true <= 1000);
+	}
+
+	/* High-ping Peach (76.5 ms, delay 1, step 0): startup lead drops significantly before/during early play,
+	 * echo steps at f96 and reaches 0 by f192, no overshoot (lead stays > 0), and post-f120 cap holds */
+	{
+		StartupSimResult base = sim_startup(6800, 8000, 76500, 1, 0, 0);
+		StartupSimResult fast = sim_startup(6800, 8000, 76500, 1, 0, 1);
+		CHECK(fast.k40 > base.k40);
+		CHECK(fast.k90 > base.k90);
+		CHECK(fast.mean_lead_84_127 <= base.mean_lead_84_127 - 2500);
+		CHECK(fast.mean_lead_128_192 <= base.mean_lead_128_192 - 3500);
+		CHECK(fast.min_lead_post84 > 0);		/* never overshoots to behind */
+		CHECK(fast.max_dolphin_post120 < 22000);	/* strictly under Dolphin's 26.7 ms advance jump */
+		CHECK_INT(fast.gap_96, SO_ECHO_US - 2000);
+		CHECK_INT(fast.gap_192, 0);
+	}
+	/* High-ping L2-IC trace (moderate f40 lead + 7.5 ms poll_early jump): strong early reduction, zero overshoot */
+	{
+		StartupSimResult base = sim_startup(4500, 7500, 76500, 1, 0, 0);
+		StartupSimResult fast = sim_startup(4500, 7500, 76500, 1, 0, 1);
+		CHECK(fast.mean_lead_84_127 <= base.mean_lead_84_127 - 3000);
+		CHECK(fast.min_lead_post84 > 0);
+		CHECK(fast.max_dolphin_post120 < 22000);
+	}
+	/* Negative f32 lead (e.g. S1-IC / S1-Luigi) must not overshoot past 0 */
+	{
+		StartupSimResult ic = sim_startup(-4000, 8000, 76500, 1, 0, 1);
+		StartupSimResult luigi = sim_startup(-8000, 8000, 76500, 1, 0, 1);
+		CHECK(ic.min_lead_post84 > 0);
+		CHECK(luigi.min_lead_post84 >= 0);
+		CHECK(ic.max_dolphin_post120 < 22000);
+		CHECK(luigi.max_dolphin_post120 < 22000);
+	}
+	/* Low-ping (40 ms, 47 ms, 55 ms d1), delay 2 (70 ms, 85 ms), and off-step (76.5 ms step 1): 100% identical to baseline */
+	{
+		static const struct { u32 ping; u8 delay; int off; } cases[] = {
+			{ 40000, 1, 0 }, { 47000, 1, 0 }, { 55000, 1, 0 },
+			{ 70000, 2, 0 }, { 85000, 2, 0 }, { 76500, 1, 1 },
+		};
+		u32 i;
+		for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+			StartupSimResult b = sim_startup(6500, 7500, cases[i].ping, cases[i].delay, cases[i].off, 0);
+			StartupSimResult n = sim_startup(6500, 7500, cases[i].ping, cases[i].delay, cases[i].off, 1);
+			CHECK_INT(n.mean_lead_84_127, b.mean_lead_84_127);
+			CHECK_INT(n.mean_lead_128_192, b.mean_lead_128_192);
+			CHECK_INT(n.min_lead_post84, b.min_lead_post84);
+			CHECK_INT(n.gap_96, b.gap_96);
+			CHECK_INT(n.gap_192, b.gap_192);
+			CHECK_INT(n.k40, b.k40);
+			CHECK_INT(n.k60, b.k60);
+			CHECK_INT(n.k90, b.k90);
+		}
+	}
+	/* A side that is to stay 8 ms ahead (the second packet 16 ms after the first) is steered there, not to level */
+	{
+		s32 start;
+		for (start = 6000; start <= 14000; start += 4000) {
+			SoStartSteer st;
+			SoTimeSync ts;
+			s32 f, x = start, rate = 0, least = start, at120 = 0;
+			int k, back = 0, valid = 0;
+			so_time_sync_reset(&ts);
+			for (f = 1; f <= 600; f++) {
+				x -= rate;
+				st.ahead = 8000;
+				k = so_start_steer_step(&st, f, x, 16000, 0, 1);
+				if (k >= 0)
+					back = k;
+				so_time_sync_add(&ts, x - 8000 + back * (SO_FRAME_US / 2));
+				if (f >= 60 && f % SO_TIME_SYNC_SAMPLES == 0) {
+					s32 mid = so_time_sync_offset(&ts, &valid);
+					rate = mid > 250 ? mid / 300 : mid < -8000 ? mid / 600 : 0;
+				}
+				if (x < least)
+					least = x;
+				if (f == 120)
+					at120 = x;
+			}
+			CHECK(least >= (start < 7000 ? start : 7000));
+			CHECK(at120 <= 9500 && x <= 8500);
+		}
+	}
+	/* Post-frame-120 strict 22 ms cap + clean reset at frame 1 + end-of-window clear at frame 601 */
+	{
+		SoStartSteer st;
+		s32 f;
+		int k120 = -1, k150 = -1, k601 = -1;
+		memset(&st, 0xA5, sizeof(st));
+		for (f = 1; f <= 601; f++) {
+			int k = so_start_steer_step(&st, f, 16000, 0, 5500, 1);
+			if (f == 120) {
+				k120 = k;
+				CHECK(st.x + k * (SO_FRAME_US / 2) <= 22000);
+			} else if (f == 150) {
+				k150 = k;
+				CHECK(st.x + k * (SO_FRAME_US / 2) <= 22000);
+			} else if (f == 601) {
+				k601 = k;
+			}
+		}
+		CHECK(k120 >= 0 && k150 >= 0);
+		CHECK(st.k == 0);
+		CHECK(k601 == 0 || k601 == -1);
+		/* duplicate frame poll is a no-op; game restart at frame 1 resets cleanly */
+		CHECK_INT(so_start_steer_step(&st, 1, 12000, SO_ECHO_US, 5500, 1), -1);
+		CHECK_INT(st.last, 1);
+		CHECK_INT(st.k, 0);
+		CHECK_INT(st.rate, 0);
+		CHECK_INT(so_start_steer_step(&st, 1, 12000, SO_ECHO_US, 5500, 1), -1);
+		CHECK(so_start_steer_coming(&st) >= 0);
+	}
+}
+
+/* DIRECT_HOLD_1F latched only while the steer's decision at frame 40 can still count it in */
+static void test_startup_hold_open(void)
+{
+	SoStartSteer st;
+	s32 f;
+	memset(&st, 0, sizeof(st));
+	for (f = 1; f <= 40; f++) {
+		CHECK_INT(so_startup_hold_open(&st, f, (u32)f - 1), f >= 36);
+		so_start_steer_step(&st, f, 12000, SO_ECHO_US, 7000, 1);
+	}
+	/* a second poll of frame 40 (the first answered SKIP), and 41 with the game a frame behind its polls */
+	CHECK_INT(so_startup_hold_open(&st, 40, 39), 0);
+	so_start_steer_step(&st, 40, 12000, SO_ECHO_US, 7000, 1);
+	CHECK_INT(so_startup_hold_open(&st, 41, 39), 0);
+	/* the engine has begun (its word read) before the steer's 40 */
+	memset(&st, 0, sizeof(st));
+	so_start_steer_step(&st, 38, 12000, SO_ECHO_US, 7000, 1);
+	CHECK_INT(so_startup_hold_open(&st, 39, 39), 1);
+	CHECK_INT(so_startup_hold_open(&st, 39, 40), 0);
+}
+
 static void test_direct_mode(void)
 {
 	/* with a band of 15 ms over the limit (rollback_direct_try_ms); 2 delay frames, the limit as set, 75 ms */
+	/* a network event: 50 ms over the ping, 5 frames at least, 7 at most (the usual depth: 1, 2, 2, 3, 4, 5) */
+	CHECK_INT(so_net_deep(0, 1), 5);
+	CHECK_INT(so_net_deep(46000, 1), 5);
+	CHECK_INT(so_net_deep(77000, 1), 5);
+	CHECK_INT(so_net_deep(100000, 1), 5);
+	CHECK_INT(so_net_deep(116000, 1), 6);
+	CHECK_INT(so_net_deep(150000, 1), 7);
+	CHECK_INT(so_net_deep(166000, 1), 7);
+	CHECK_INT(so_net_deep(400000, 1), 7);
+	CHECK_INT(so_net_deep(120000, 2), 5);
+	CHECK_INT(so_net_deep(166000, 2), 6);
 	CHECK_INT(so_direct_mode(38000, 75, 15, 0), 1);
 	CHECK_INT(so_direct_mode(74999, 75, 15, 0), 1);
 	CHECK_INT(so_direct_mode(75000, 75, 15, 0), 3);
@@ -735,6 +1671,248 @@ static void test_direct_mode(void)
 	CHECK_INT(so_direct_mode(41000, 42, 0, 0), 1);
 	CHECK_INT(so_direct_mode(42000, 42, 0, 0), 0);
 	CHECK_INT(so_direct_mode(1000, -10, 0, 0), 0);
+
+	/* so_direct_band: step-1 state (0x81) must NOT unlock step-0's +5 ms hysteresis band */
+	{
+		u8 was = 0;
+		CHECK_INT(so_direct_band(55000, 52, 0, 20, &was), 0x401);
+		CHECK_INT(so_direct_band(55000, 52, 0, 20, &was), 0x401);
+		CHECK_INT(so_direct_band(55000, 52, 0, 20, &was), 0x401);
+		/* step-1 hysteresis holds up to limit + early + 5 ms (76 ms), drops at 77 ms */
+		CHECK_INT(so_direct_band(76000, 52, 0, 20, &was), 0x401);
+		CHECK_INT(so_direct_band(77000, 52, 0, 20, &was), 0);
+		/* step-0 hysteresis holds up to limit + 5 ms (83 ms for limit=79), drops to step 1 at 84 ms */
+		was = 0;
+		CHECK_INT(so_direct_band(77000, 79, 0, 20, &was), 1);
+		CHECK_INT(so_direct_band(83000, 79, 0, 20, &was), 1);
+		CHECK_INT(so_direct_band(84000, 79, 0, 20, &was), 0x401);
+		CHECK_INT(so_direct_band(82000, 79, 0, 20, &was), 0x401);
+		CHECK_INT(so_direct_band(78000, 79, 0, 20, &was), 1);
+	}
+}
+
+static void test_ping_mid(void)
+{
+	SoPingMid p;
+	u32 i;
+	memset(&p, 0, sizeof(p));
+	CHECK_INT(p.mid, 0);
+	so_ping_mid_add(&p, 250000);	/* the only one */
+	CHECK_INT(p.mid, 250000);
+	so_ping_mid_add(&p, 80000);	/* of two, the lower */
+	CHECK_INT(p.mid, 80000);
+	so_ping_mid_add(&p, 81000);
+	CHECK_INT(p.mid, 81000);
+	/* a spike of 7 pads in a full window is not seen, and 8 are */
+	for (i = 0; i < SO_PING_MID; i++)
+		so_ping_mid_add(&p, 80000 + (i & 1) * 1000);
+	for (i = 0; i < 7; i++) {
+		so_ping_mid_add(&p, 200000);
+		CHECK(p.mid <= 81000);
+	}
+	so_ping_mid_add(&p, 200000);
+	CHECK_INT(p.mid, 200000);
+	CHECK_INT(p.added, 3 + SO_PING_MID + 8);
+	CHECK_INT(p.game, p.added);
+	/* 40 to 48 ms: steady; 26 to 66: not, within 2 s, and again within 2 s; a spike of 100 ms is over in 3 */
+	memset(&p, 0, sizeof(p));
+	for (i = 0; i < 600; i++) {
+		so_ping_mid_add(&p, 40000 + i * 7919 % 8001);
+		CHECK_INT(p.unsteady, 0);
+	}
+	for (i = 0; i < 600; i++) {
+		so_ping_mid_add(&p, 26000 + i * 7919 % 40001);
+		CHECK(p.unsteady || i < 120);
+	}
+	for (i = 0; i < 600; i++) {
+		so_ping_mid_add(&p, 40000 + i * 7919 % 8001);
+		CHECK(!p.unsteady || i < 120);
+	}
+	for (i = 0; i < 600; i++) {
+		so_ping_mid_add(&p, i < 8 ? 146000 : 40000 + i * 7919 % 8001);
+		CHECK(!p.unsteady || i < 180);
+	}
+}
+
+/* A game as so_exi.c and the engine have it: a poll a frame, whose word the engine reads at that frame (its
+ * tick), the timing step at SO_DIRECT_BEGIN alone. `rtt` gives a frame's round trip in ms, 0: none came. */
+typedef struct {
+	SoPingMid ping;
+	u8 was;
+	u32 begun;	/* the word the engine began the game by */
+	u32 last;	/* and the last one */
+	int changes, late_changes;	/* after that; too late for the engine's skip to come before players move */
+} DirectSim;
+#define SIM_LIMIT(delay) (112 + ((delay) - 2) * 33)
+
+static void sim_direct(DirectSim *s, int delay, s32 frames, s32 (*rtt)(s32 frame))
+{
+	SoDirectGame g;
+	s32 f;
+	memset(&g, 0, sizeof(g));
+	s->ping.game = 0;	/* (so_np_start_game) */
+	s->changes = s->late_changes = 0;
+	for (f = 1; f <= frames; f++) {
+		u32 word;
+		if (rtt(f))
+			so_ping_mid_add(&s->ping, (u32)rtt(f) * 1000);
+		word = so_direct_in_game(&g, (u32)f - 1, &s->ping, SIM_LIMIT(delay), 0, 20, &s->was);
+		if (f > SO_DIRECT_BEGIN && word != s->last) {
+			s->changes++;
+			s->late_changes += f + 8 > 84;
+		}
+		s->last = word;
+		if (f == SO_DIRECT_BEGIN)
+			s->begun = word;
+	}
+}
+
+static s32 sim_ping, sim_first, sim_from, sim_to, sim_other;
+static s32 rtt_steady(s32 f) { return f < sim_first ? 0 : sim_ping; }
+/* the first round trip far off */
+static s32 rtt_first_off(s32 f) { return f < sim_first ? 0 : f == sim_first ? sim_other : sim_ping; }
+/* another ping from sim_from up to sim_to */
+static s32 rtt_window(s32 f) { return f < sim_first ? 0 : f >= sim_from && f < sim_to ? sim_other : sim_ping; }
+/* steady to frame 60, then up to 6 ms either way of sim_other */
+static s32 rtt_jitter(s32 f) { return f < sim_first ? 0 : f < 60 ? sim_ping : sim_other + (s32)((u32)f * 2654435761u >> 16) % 13 - 6; }
+
+static u32 one_game(int delay, s32 frames, s32 (*rtt)(s32 frame), DirectSim *s)
+{
+	memset(s, 0, sizeof(*s));
+	sim_direct(s, delay, frames, rtt);
+	return s->last;
+}
+
+static void test_direct_in_game(void)
+{
+	static const struct { int delay; s32 edge, ping; u32 word; } edges[] = {
+		/* 1 delay frame: step 0's limit and 5 ms over it, step 1's and 5 ms over it, from either side */
+		{ 1, 79, 77, 1 }, { 1, 79, 81, 0x401 }, { 1, 84, 77, 1 }, { 1, 84, 86, 0x401 },
+		{ 1, 99, 97, 0x401 }, { 1, 99, 101, 0 }, { 1, 104, 97, 0x401 }, { 1, 104, 106, 0 },
+		/* 2 delay frames */
+		{ 2, 112, 110, 1 }, { 2, 112, 114, 0x401 }, { 2, 117, 110, 1 }, { 2, 117, 119, 0x401 },
+		{ 2, 132, 130, 0x401 }, { 2, 132, 134, 0 }, { 2, 137, 130, 0x401 }, { 2, 137, 139, 0 },
+	};
+	DirectSim s;
+	u32 i;
+	s32 f;
+	sim_first = 6;
+	for (i = 0; i < sizeof(edges) / sizeof(edges[0]); i++) {
+		/* in play, single round trips on both sides of a band's edge */
+		u8 was = 0;
+		u32 raw, raw_last = 0;
+		int raw_changes = 0;
+		sim_ping = edges[i].ping;
+		sim_other = edges[i].edge;
+		CHECK_INT(one_game(edges[i].delay, 3600, rtt_jitter, &s), edges[i].word);
+		CHECK_INT(s.begun, edges[i].word);
+		CHECK_INT(s.changes, 0);
+		/* (each round trip's own, as it was: it does change) */
+		for (f = sim_first; f <= 3600; f++) {
+			raw = so_direct_band((u32)rtt_jitter(f) * 1000, SIM_LIMIT(edges[i].delay), 0, 20, &was);
+			raw_changes += f > SO_DIRECT_BEGIN && raw != raw_last;
+			raw_last = raw;
+		}
+		CHECK(raw_changes > 0);
+		/* and the ping gone to the edge's other side for good */
+		sim_from = 60;
+		sim_to = 3601;
+		sim_other = edges[i].ping < edges[i].edge ? edges[i].edge + 8 : edges[i].edge - 8;
+		CHECK_INT(one_game(edges[i].delay, 3600, rtt_window, &s), edges[i].word);
+		CHECK_INT(s.changes, 0);
+	}
+
+	/* the first game against someone, its first round trip at frame 5, 39 or 45: the word by it, never 3 */
+	for (i = 0; i < 3; i++) {
+		static const s32 first[] = { 5, 39, 45 }, pings[] = { 60, 90, 120 };
+		static const u32 words[] = { 1, 0x401, 0 };
+		int k;
+		sim_first = first[i];
+		for (k = 0; k < 3; k++) {
+			/* (the engine has begun by the 3, at step 0: 90 ms is not step 1's any more) */
+			u32 word = first[i] > SO_DIRECT_BEGIN ? words[k] & 0xFF : words[k];
+			sim_ping = pings[k];
+			CHECK_INT(one_game(1, 3600, rtt_steady, &s), word);
+			CHECK_INT(s.begun, first[i] > SO_DIRECT_BEGIN ? 3 : words[k]);
+			CHECK_INT(s.changes, first[i] > SO_DIRECT_BEGIN);	/* (3 to it, at that frame) */
+			CHECK_INT(s.late_changes, 0);
+			/* that round trip far off (the game loading): not what the game is left with */
+			sim_other = 250;
+			CHECK_INT(one_game(1, 3600, rtt_first_off, &s), word);
+			CHECK_INT(s.late_changes, 0);
+		}
+	}
+	/* none measured: 3 as long as that lasts (known opponents, on a new connection, have their skip with it) */
+	sim_first = 5000;
+	CHECK_INT(one_game(1, 1000, rtt_steady, &s), 3);
+
+	/* fewer than SO_PING_SURE by the countdown's end: held by those there are */
+	{
+		SoDirectGame g;
+		SoPingMid p;
+		u8 was = 0;
+		memset(&g, 0, sizeof(g));
+		memset(&p, 0, sizeof(p));
+		for (i = 0; i < 3; i++)
+			so_ping_mid_add(&p, 90000);
+		CHECK_INT(so_direct_in_game(&g, 30, &p, 79, 0, 20, &was), 0x401);
+		CHECK_INT(so_direct_in_game(&g, 76, &p, 79, 0, 20, &was), 0x401);
+		for (i = 0; i < 4; i++)
+			so_ping_mid_add(&p, 200000);
+		CHECK_INT(so_direct_in_game(&g, 300, &p, 79, 0, 20, &was), 0x401);
+		for (i = 0; i < 20; i++)
+			so_ping_mid_add(&p, 40000);
+		CHECK_INT(so_direct_in_game(&g, 900, &p, 79, 0, 20, &was), 0x401);
+	}
+
+	/* a lag spike as the engine begins: a refresh behind only until it is over, in the countdown; and never
+	 * step 1 from there, which the engine would not take */
+	sim_first = 6;
+	sim_ping = 60;
+	sim_other = 200;
+	sim_from = 28;
+	sim_to = 50;
+	CHECK_INT(one_game(1, 3600, rtt_window, &s), 1);
+	CHECK_INT(s.begun, 0);
+	CHECK_INT(s.changes, 1);
+	CHECK_INT(s.late_changes, 0);
+	sim_ping = 90;
+	CHECK_INT(one_game(1, 3600, rtt_window, &s), 0);
+	CHECK_INT(s.changes, 0);
+	/* one that outlasts the countdown, whenever it ends: no skip in play */
+	sim_ping = 60;
+	for (sim_to = 50; sim_to <= 100; sim_to++) {
+		CHECK_INT(one_game(1, 3600, rtt_window, &s), sim_to <= 69);	/* (8 round trips later) */
+		CHECK_INT(s.late_changes, 0);
+	}
+	/* and a shorter one is not seen at all */
+	sim_from = 34;
+	sim_to = 41;
+	CHECK_INT(one_game(1, 3600, rtt_window, &s), 1);
+	CHECK_INT(s.begun, 1);
+	CHECK_INT(s.changes, 0);
+}
+
+/* Rematches on one connection: by the new ping, with 5 ms to stay at the level the last game had. */
+static void test_direct_rematch(void)
+{
+	static const struct { s32 ping; u32 word; } games[] = {
+		{ 76, 1 }, { 82, 1 }, { 95, 0x401 }, { 82, 0x401 }, { 101, 0x401 }, { 110, 0 }, { 101, 0 }, { 60, 1 },
+	};
+	DirectSim s;
+	u32 i, k;
+	memset(&s, 0, sizeof(s));
+	for (i = 0; i < sizeof(games) / sizeof(games[0]); i++) {
+		sim_first = 7;	/* (its first ack: until then the last game's ping) */
+		sim_ping = games[i].ping;
+		sim_direct(&s, 1, 3600, rtt_steady);
+		CHECK_INT(s.begun, games[i].word);
+		CHECK_INT(s.last, games[i].word);
+		CHECK_INT(s.changes, 0);
+		/* (a game's last round trips: anything) */
+		for (k = 0; k < 20; k++)
+			so_ping_mid_add(&s.ping, 400000 - k * 15000);
+	}
 }
 
 static void test_peer_games(void)
@@ -1755,6 +2933,216 @@ static void test_logfile(void)
 	so_logfile_test_reset();
 }
 
+/* ---- so_sched -------------------------------------------------------------- */
+
+static void test_hw_poll_due(void)
+{
+	u32 base = 100000u;
+	u32 pre = SO_HW_TICKS_PER_FIELD - SO_HW_POLL_EARLY;
+
+	/* poll_hw == 0 always returns 0 (falls back to last_poll_us). */
+	CHECK_INT(so_hw_poll_due(0, 0, 0), 0);
+	CHECK_INT(so_hw_poll_due(12345, 0, 0), 0);
+	CHECK_INT(so_hw_poll_due(SO_HW_TICKS_PER_FIELD, 0, 999), 0);
+
+	/* Post-poll before B0 completes (done_hw != poll_hw): active across [0, LATE],
+	 * inactive in (LATE, TICKS_PER_FIELD - EARLY), active again in pre-poll window. */
+	CHECK_INT(so_hw_poll_due(base, base, 0), 1);
+	CHECK_INT(so_hw_poll_due(base + 1, base, base - SO_HW_TICKS_PER_FIELD), 1);
+	CHECK_INT(so_hw_poll_due(base + 500, base, base - SO_HW_TICKS_PER_FIELD), 1);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_POLL_LATE, base, base - SO_HW_TICKS_PER_FIELD), 1);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_POLL_LATE + 1, base, base - SO_HW_TICKS_PER_FIELD), 0);
+	CHECK_INT(so_hw_poll_due(base + pre - 1, base, base - SO_HW_TICKS_PER_FIELD), 0);
+	CHECK_INT(so_hw_poll_due(base + pre, base, base - SO_HW_TICKS_PER_FIELD), 1);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_TICKS_PER_FIELD - 1, base, base - SO_HW_TICKS_PER_FIELD), 1);
+
+	/* Immediately after B0 completes (done_hw == poll_hw): drops out of 20 us spin
+	 * immediately and stays 0 until the next refresh's pre-poll window. */
+	CHECK_INT(so_hw_poll_due(base, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + 1, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + 250, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + 1000, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_POLL_LATE, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + pre - 1, base, base), 0);
+
+	/* Pre-poll window for the next refresh re-arms automatically even while
+	 * poll_hw == done_hw (before PPC writes the next refresh's T_POLL_HW). */
+	CHECK_INT(so_hw_poll_due(base + pre, base, base), 1);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_TICKS_PER_FIELD - 1, base, base), 1);
+
+	/* Missed refresh (poll_hw unchanged across a full refresh): re-arms through
+	 * [TICKS_PER_FIELD, TICKS_PER_FIELD + LATE], then sleeps until next pre-poll. */
+	CHECK_INT(so_hw_poll_due(base + SO_HW_TICKS_PER_FIELD, base, base), 1);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_TICKS_PER_FIELD + SO_HW_POLL_LATE, base, base), 1);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_TICKS_PER_FIELD + SO_HW_POLL_LATE + 1, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + 2u * SO_HW_TICKS_PER_FIELD - SO_HW_POLL_EARLY - 1, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + 2u * SO_HW_TICKS_PER_FIELD - SO_HW_POLL_EARLY, base, base), 1);
+
+	/* The next refresh's line passes before a late 0xB0 is done (so_exi.c, b0_hw): done is the 0xB0's own
+	 * refresh, so the loop is still quick for the next one's. */
+	CHECK_INT(so_hw_poll_due(base + SO_HW_TICKS_PER_FIELD + 200, base + SO_HW_TICKS_PER_FIELD, base), 1);
+
+	/* 32-bit HW_TIMER wraparound: post-poll, done, pre-poll, and missed refresh. */
+	base = 0xFFFFFC00u;	/* 1024 ticks before 2^32 wrap */
+	CHECK_INT(so_hw_poll_due(0xFFFFFFFFu, base, base - SO_HW_TICKS_PER_FIELD), 1);
+	CHECK_INT(so_hw_poll_due(0x00000000u, base, base - SO_HW_TICKS_PER_FIELD), 1);	/* elapsed 1024 <= 1900 */
+	CHECK_INT(so_hw_poll_due(base + SO_HW_POLL_LATE, base, base - SO_HW_TICKS_PER_FIELD), 1);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_POLL_LATE + 1, base, base - SO_HW_TICKS_PER_FIELD), 0);
+	/* Immediately after B0 across wraparound */
+	CHECK_INT(so_hw_poll_due(0x00000000u, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_POLL_LATE, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + pre - 1, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + pre, base, base), 1);
+	CHECK_INT(so_hw_poll_due(base + SO_HW_TICKS_PER_FIELD, base, base), 1);
+	/* Pre-poll window itself straddling 0xFFFFFFFF -> 0x00000000 */
+	base = 0xFFFFFFFFu - pre + 100u;	/* pre-poll starts at 0x00000063 */
+	CHECK_INT(so_hw_poll_due(base + pre - 1, base, base), 0);
+	CHECK_INT(so_hw_poll_due(base + pre, base, base), 1);
+	base = 0xFFFFFFFFu - pre - 100u;	/* pre-poll starts at 0xFFFFFF9B, crosses 0 */
+	CHECK_INT(so_hw_poll_due(0xFFFFFF9Au, base, base), 0);
+	CHECK_INT(so_hw_poll_due(0xFFFFFF9Bu, base, base), 1);
+	CHECK_INT(so_hw_poll_due(0x00000000u, base, base), 1);
+
+	/* the short time in which the command comes: the main loop does nothing else */
+	base = 100000;
+	CHECK_INT(so_hw_watch(base, 0, 0), 0);
+	CHECK_INT(so_hw_watch(base, base, base), 0);
+	CHECK_INT(so_hw_watch(base + 10, base, base - SO_HW_TICKS_PER_FIELD), SO_HW_WATCH_LATE - 10);
+	CHECK_INT(so_hw_watch(base + SO_HW_WATCH_LATE, base, base - SO_HW_TICKS_PER_FIELD), 0);
+	CHECK_INT(so_hw_watch(base + SO_HW_TICKS_PER_FIELD - SO_HW_WATCH_EARLY - 1, base, base), 0);
+	CHECK_INT(so_hw_watch(base + SO_HW_TICKS_PER_FIELD - SO_HW_WATCH_EARLY, base, base), SO_HW_WATCH_EARLY + SO_HW_WATCH_LATE);
+	CHECK_INT(so_hw_watch(base + SO_HW_TICKS_PER_FIELD + 20, base, base), SO_HW_WATCH_LATE - 20);
+	CHECK_INT(so_hw_watch(base + SO_HW_TICKS_PER_FIELD + SO_HW_WATCH_LATE, base, base), 0);
+
+	/* a pad about to go, for the ack that can go with it */
+	CHECK_INT(so_hw_pad_soon(base, 0), 0);
+	CHECK_INT(so_hw_pad_soon(base, base), 0);
+	CHECK_INT(so_hw_pad_soon(base + SO_HW_TICKS_PER_FIELD - SO_HW_PAD_SOON - 1, base), 0);
+	CHECK_INT(so_hw_pad_soon(base + SO_HW_TICKS_PER_FIELD - SO_HW_PAD_SOON, base), 2000 + SO_PAD_OUT_US);
+	CHECK_INT(so_hw_pad_soon(base + SO_HW_TICKS_PER_FIELD - 19, base), 10 + SO_PAD_OUT_US);
+	CHECK_INT(so_hw_pad_soon(base + 2 * SO_HW_TICKS_PER_FIELD - 19, base), 10 + SO_PAD_OUT_US);
+	CHECK_INT(so_hw_pad_soon(base + 3 * SO_HW_TICKS_PER_FIELD - 19, base), 0);	/* (the game has stopped asking) */
+
+	/* how long until the window opens: the main loop sleeps no longer */
+	base = 100000;
+	pre = SO_HW_TICKS_PER_FIELD - SO_HW_WATCH_EARLY;
+	CHECK_INT(so_hw_poll_in(base, 0), 0);
+	CHECK_INT(so_hw_poll_in(base, base), pre);
+	CHECK_INT(so_hw_poll_in(base + pre - 1, base), 1);
+	CHECK_INT(so_hw_poll_in(base + pre, base), 0);
+	CHECK_INT(so_hw_poll_in(base + SO_HW_TICKS_PER_FIELD - 1, base), 0);
+	CHECK_INT(so_hw_poll_in(base + SO_HW_TICKS_PER_FIELD, base), pre);
+	CHECK_INT(so_hw_poll_in(base + SO_HW_TICKS_PER_FIELD + 1000, base), pre - 1000);
+}
+
+static void test_send_stages(void)
+{
+	SoSendStages s;
+	so_send_stages_reset(&s);
+	CHECK_INT(s.count, 0);
+	CHECK_INT(s.txq_count[0], 0);
+	CHECK_INT(s.txq_count[1], 0);
+
+	/* Sample 1 (idle): q->net=40, enet=210, txq=120, sendto=1800, tot=2170 */
+	so_send_stages_record(&s, 1000, 1040, 1250, 1370, 3170, 0);
+	/* Sample 2 (ack_busy): q->net=60, enet=250, txq=1600, sendto=1900, tot=3810 */
+	so_send_stages_record(&s, 20000, 20060, 20310, 21910, 23810, 1);
+	/* Sample 3 (idle): q->net=20, enet=200, txq=80, sendto=1700, tot=2000 */
+	so_send_stages_record(&s, 40000, 40020, 40220, 40300, 42000, 0);
+	/* Sample 4 (ack_busy): q->net=50, enet=220, txq=2400, sendto=1850, tot=4520 */
+	so_send_stages_record(&s, 60000, 60050, 60270, 62670, 64520, 1);
+
+	CHECK_INT(s.count, 4);
+	CHECK_INT(s.sum_us[0], 170);
+	CHECK_INT(s.max_us[0], 60);
+	CHECK_INT(s.sum_us[1], 880);
+	CHECK_INT(s.max_us[1], 250);
+	CHECK_INT(s.sum_us[2], 4200);
+	CHECK_INT(s.max_us[2], 2400);
+	CHECK_INT(s.sum_us[3], 7250);
+	CHECK_INT(s.max_us[3], 1900);
+	CHECK_INT(s.sum_us[4], 12500);
+	CHECK_INT(s.max_us[4], 4520);
+
+	/* txq split: idle vs ack_busy */
+	CHECK_INT(s.txq_count[0], 2);
+	CHECK_INT(s.txq_sum_us[0], 200);
+	CHECK_INT(s.txq_max_us[0], 120);
+	CHECK_INT(s.txq_count[1], 2);
+	CHECK_INT(s.txq_sum_us[1], 4000);
+	CHECK_INT(s.txq_max_us[1], 2400);
+
+	/* Non-monotonic timestamps clamp cleanly to 0 without underflow. */
+	so_send_stages_record(&s, 500, 400, 300, 200, 100, 1);
+	CHECK_INT(s.count, 5);
+	CHECK_INT(s.sum_us[2], 4200);
+	CHECK_INT(s.txq_count[1], 3);
+	CHECK_INT(s.txq_sum_us[1], 4000);
+	CHECK_INT(s.txq_max_us[1], 2400);
+
+	so_send_stages_reset(&s);
+	CHECK_INT(s.count, 0);
+	CHECK_INT(s.max_us[4], 0);
+	CHECK_INT(s.txq_count[0], 0);
+	CHECK_INT(s.txq_count[1], 0);
+	CHECK_INT(s.txq_sum_us[0], 0);
+	CHECK_INT(s.txq_max_us[1], 0);
+}
+
+static void test_b0_gap_hist(void)
+{
+	SoB0GapHist h;
+	so_b0_gap_reset(&h);
+
+	/* EXI command before any B0 is ignored. */
+	so_b0_gap_on_exi(&h, 100, 0xE0);
+	CHECK_INT(h.count, 0);
+
+	/* Exact bucket boundaries: <250, 250-500, 500-1000, 1000-2000, 2000+ */
+	so_b0_gap_mark_b0(&h, 0);
+	so_b0_gap_on_exi(&h, 249, 0xE0);
+	so_b0_gap_on_exi(&h, 300, 0xB0);	/* second EXI before next B0 ignored */
+
+	so_b0_gap_mark_b0(&h, 1000);
+	so_b0_gap_on_exi(&h, 1250, 0xDE);	/* 250 -> bucket 1 */
+	so_b0_gap_mark_b0(&h, 2000);
+	so_b0_gap_on_exi(&h, 2499, 0xEF);	/* 499 -> bucket 1 */
+
+	so_b0_gap_mark_b0(&h, 3000);
+	so_b0_gap_on_exi(&h, 3500, 0xE0);	/* 500 -> bucket 2 */
+	so_b0_gap_mark_b0(&h, 4000);
+	so_b0_gap_on_exi(&h, 4999, 0xD1);	/* 999 -> bucket 2 */
+
+	so_b0_gap_mark_b0(&h, 5000);
+	so_b0_gap_on_exi(&h, 6000, 0xD2);	/* 1000 -> bucket 3 */
+	so_b0_gap_mark_b0(&h, 7000);
+	so_b0_gap_on_exi(&h, 8999, 0xB0);	/* 1999 -> bucket 3 */
+
+	so_b0_gap_mark_b0(&h, 10000);
+	so_b0_gap_on_exi(&h, 12000, 0xB0);	/* 2000 -> bucket 4 */
+	so_b0_gap_mark_b0(&h, 20000);
+	so_b0_gap_on_exi(&h, 36683, 0xB0);	/* 16683 -> bucket 4 */
+
+	CHECK_INT(h.count, 9);
+	CHECK_INT(h.hist[0], 1);
+	CHECK_INT(h.hist[1], 2);
+	CHECK_INT(h.hist[2], 2);
+	CHECK_INT(h.hist[3], 2);
+	CHECK_INT(h.hist[4], 2);
+	CHECK_INT(h.min_us, 249);
+	CHECK_INT(h.min_cmd, 0xE0);
+
+	so_b0_gap_mark_b0(&h, 50000);
+	so_b0_gap_on_exi(&h, 50120, 0xD1);
+	CHECK_INT(h.min_us, 120);
+	CHECK_INT(h.min_cmd, 0xD1);
+	CHECK_INT(h.hist[0], 2);
+
+	so_b0_gap_reset(&h);
+	CHECK_INT(h.count, 0);
+	CHECK_INT(h.armed, 0);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);	/* (a crash still shows the test it was in) */
@@ -1774,9 +3162,18 @@ int main(void)
 	RUN(test_start_watch);
 	RUN(test_local_pads);
 	RUN(test_remote_pads);
+	RUN(test_pad_msg);
 	RUN(test_ack_timers);
 	RUN(test_time_sync);
 	RUN(test_direct_mode);
+	RUN(test_echo_steer);
+	RUN(test_echo_room);
+	RUN(test_echo_pull);
+	RUN(test_start_steer);
+	RUN(test_startup_hold_open);
+	RUN(test_ping_mid);
+	RUN(test_direct_in_game);
+	RUN(test_direct_rematch);
 	RUN(test_peer_games);
 	RUN(test_versions);
 	RUN(test_mm_match);
@@ -1785,8 +3182,12 @@ int main(void)
 	RUN(test_disc_files);
 	RUN(test_logfile);
 	RUN(test_mq);
+	RUN(test_hw_poll_due);
+	RUN(test_send_stages);
+	RUN(test_b0_gap_hist);
 	RUN(test_suggest);
 	RUN(test_suggest_send);
+	RUN(test_pad_record);
 	RUN(test_next);
 	test_ranked();
 	RUN(test_disc);
@@ -1798,6 +3199,7 @@ int main(void)
 	test_replay();
 	test_exi_ranked();
 	test_iso_cache();
+	RUN(test_netplay);
 	printf("%d checks, %d failures\n", test_checks, test_failures);
 	return test_failures ? 1 : 0;
 }

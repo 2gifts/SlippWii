@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.10.0-beta.2
+
+- **Fixed: a crash in the 1.10.0 beta with *L-Cancel Red Flash* on.** The first L-cancel you missed online could crash the game.
+
+## 1.10.0-beta.1
+
+- **A tournament console's input delay at every ping you would play at.** At *Delay Frames* 1 games now play at a
+  console's delay up to about 150 ms of ping. In 1.9.0 that ended at about 50, many games below it slipped 8 ms, and
+  above it the picture came a frame later.
+- **Far fewer hitches.** The frames that were shown twice while the game rolled back are almost gone at the pings most people play
+  at, in the first seconds of a game too.
+- **Smoother for the player on PC.** Up to about 83 ms of ping your opponent's game now rolls back for about one in ten of your inputs at
+  most; in 1.9.0, from about 70 ms, it did for nearly every one. At a higher ping a Wii costs them about what another PC does.
+- **Fixed: one hitch no longer changes the input delay.** A single late frame could add 8 or 17 ms for the rest of the game,
+  most often with Ice Climbers or Peach, and when Pokemon Stadium transformed. The game now goes back to its timing.
+- **The Wii no longer shortens video frames online.** It did so by a line to catch up with the opponent, mostly after the
+  connection stalled, and some TVs and capture cards can flicker or go black for a moment on such frames.
+- **Fixed: games lost before they began.** With a slow card, a game with many files to load could take over 7 seconds, and Slippi on
+  the PC gave up on it. The Wii now tells it in time that it is still there.
+
 ## 1.9.1
 
 - **Fixed two Ranked crashes between games.** After a game, the stage screen for the next one could

@@ -551,7 +551,9 @@ int _main( int argc, char *argv[] )
 		}
 
 		if (!so_exi_file_busy())	/* (Slippi Online: a file loading in a game, the game waiting for each step) */
-			udelay(so_main_loop_quick || so_exi_poll_due() ? 20 : so_main_loop_sleep_us); //wait for other threads (Slippi Online: longer while online)
+			do
+				so_main_loop_nap(so_exi_loop_nap(so_main_loop_sleep_us)); //wait for other threads (Slippi Online: longer while online)
+			while (EXIWatch());
 		so_main_loop_quick = 0;
 
 		if( WaitForRealDisc == 1 )

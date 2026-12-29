@@ -18,6 +18,12 @@ u32 so_optional_codes(u8 *out, u32 room)
 		memcpy(out, host_optional_codes, n);
 	return n;
 }
+
+const u8 *so_online_codes(u32 *len)
+{
+	*len = 0;
+	return 0;
+}
 #include "so_client.h"
 
 const SoConfig *so_client_config(void)
@@ -27,6 +33,7 @@ const SoConfig *so_client_config(void)
 }
 
 static u64 now_us;
+int host_mutex_taken;	/* tests: another thread has every lock (so_mutex_try) */
 static u32 random_state = 0x2545F491;
 static int log_echo;
 
@@ -49,10 +56,12 @@ u32 so_random(void)
 
 int so_mutex_init(SoMutex *m) { m->queue = 1; return 0; }
 void so_mutex_lock(SoMutex *m) { (void)m; }
+int so_mutex_try(SoMutex *m) { return !host_mutex_taken; }
 void so_mutex_unlock(SoMutex *m) { (void)m; }
 
 int so_event_init(SoEvent *e) { e->queue = 0; return 0; }
 void so_event_signal(SoEvent *e) { e->queue = 1; }
+void so_main_loop_wake(void) {}
 int so_event_wait(SoEvent *e, u32 timeout_us)
 {
 	int signalled = e->queue;

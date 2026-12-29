@@ -56,6 +56,18 @@ void test_suggest(void)
 	SoSuggestRemote r;
 	u8 firsts[SO_SUGGEST_FRAMES];
 
+	/* one held for a frame, and from there on, until that frame's input is in */
+	so_suggest_reset(&r);
+	real(&r, 99, 0);
+	CHECK_INT(so_suggest_any(&r, 200), 0);
+	suggest(&r, 101, 1, 1);
+	CHECK_INT(so_suggest_any(&r, 100), 0);
+	CHECK_INT(so_suggest_any(&r, 101), 1);
+	real(&r, 100, 0);
+	CHECK_INT(so_suggest_any(&r, 102), 1);
+	real(&r, 101, 1);
+	CHECK_INT(so_suggest_any(&r, 200), 0);
+
 	/* newest applicable suggestion fills each slot */
 	so_suggest_reset(&r);
 	real(&r, 100, 0);
@@ -168,6 +180,37 @@ void test_suggest(void)
 	CHECK_INT(r.count, SO_SUGGEST_KEEP);
 	fill(&r, 100, 0, firsts);
 	CHECK_INT(firsts[6], SO_SUGGEST_KEEP + 10);
+
+	/* (SlippWii's own) a wrong suggestion is a rollback even where the input did not change; a right one,
+	 * or one off only in what the game's check passes over (a trigger inside the deadzone), is not */
+	so_suggest_reset(&r);
+	real(&r, 100, 0);
+	suggest(&r, 101, 1, 1);
+	real(&r, 101, 0);
+	CHECK_INT(r.wrong_frame, 101);
+	CHECK_INT(r.wrong_unchanged, 1);
+	suggest(&r, 102, 2, 1);
+	real(&r, 102, 1);
+	CHECK_INT(r.wrong_frame, 101);
+	CHECK_INT(r.wrong_unchanged, 1);
+	suggest(&r, 103, 3, 0);
+	real(&r, 103, 2);
+	CHECK_INT(r.wrong_frame, 103);
+	CHECK_INT(r.wrong_unchanged, 1);
+	{
+		u8 a[SO_SUGGEST_PAD], b[SO_SUGGEST_PAD];
+		pad(a, 0);
+		pad(b, 0);
+		b[6] = 40;
+		CHECK_INT(so_suggest_inputs_differ(a, b), 0);
+		b[6] = 43;
+		CHECK_INT(so_suggest_inputs_differ(a, b), 1);
+		b[6] = 0;
+		b[0] = 0x80;	/* (a bit the check masks off) */
+		CHECK_INT(so_suggest_inputs_differ(a, b), 0);
+		b[3] = 1;
+		CHECK_INT(so_suggest_inputs_differ(a, b), 1);
+	}
 }
 
 /* ---- the sending side: slippi-rust-extensions' pad.rs tests (934f373), with SI answers ---- */
@@ -307,4 +350,43 @@ void test_suggest_send(void)
 		so_suggest_send_on_poll(&s, 10 + i, 0, a, 1, &out);
 	CHECK_INT(s.next_target, 10 + SO_SUGGEST_AGREE_RUN);
 	CHECK_INT(so_suggest_send_on_si(&s, b, &out), 0);
+}
+
+/* The pad record (test_pad_record): which of the controller's answers the game played. */
+void test_pad_record(void)
+{
+	u8 a[SO_SUGGEST_PAD], b[SO_SUGGEST_PAD], c[SO_SUGGEST_PAD];
+	SoPadRecord r;
+	memset(a, 0, sizeof(a));
+	memset(b, 0, sizeof(b));
+	memset(c, 0, sizeof(c));
+	b[0] = 0x01;	/* A pressed */
+	c[2] = 60;	/* the stick */
+	so_pad_record_reset(&r);
+	/* the answer at the read made the pad: the same, whatever came between */
+	CHECK_INT(so_pad_record_poll(&r, a, a), SO_PAD_SAME);
+	so_pad_record_between(&r, b);
+	CHECK_INT(so_pad_record_poll(&r, a, a), SO_PAD_SAME);
+	/* the pad is the answer between the reads and not the one at the read: the older answer played */
+	so_pad_record_between(&r, a);
+	CHECK_INT(so_pad_record_poll(&r, b, a), SO_PAD_BEFORE);
+	/* that answer is used once: the next poll has none between */
+	CHECK_INT(so_pad_record_poll(&r, b, a), SO_PAD_OTHER);
+	/* neither answer: not this controller's input */
+	so_pad_record_between(&r, a);
+	CHECK_INT(so_pad_record_poll(&r, b, c), SO_PAD_OTHER);
+	/* no sample of the answer at the read: not known, even when the answer between matches */
+	so_pad_record_between(&r, a);
+	CHECK_INT(so_pad_record_poll(&r, NULL, a), SO_PAD_UNKNOWN);
+	/* an input that did not change between the two answers is the same, not the older one */
+	so_pad_record_between(&r, b);
+	CHECK_INT(so_pad_record_poll(&r, b, b), SO_PAD_SAME);
+	CHECK_INT(r.polls, 7);
+	CHECK_INT(r.kinds[SO_PAD_SAME], 3);
+	CHECK_INT(r.kinds[SO_PAD_BEFORE], 1);
+	CHECK_INT(r.kinds[SO_PAD_OTHER], 2);
+	CHECK_INT(r.kinds[SO_PAD_UNKNOWN], 1);
+	so_pad_record_reset(&r);
+	CHECK_INT(r.polls, 0);
+	CHECK_INT(r.have_between, 0);
 }

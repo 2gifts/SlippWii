@@ -30,6 +30,7 @@ It takes `0xB1` and `0xB2` before they reach the kernel; every other command goe
 | `excludes.py` | The ranges left out of savestates, written into `glue.s`. |
 | `frame_end.s` | Times each frame's work for the report (C2 at `HSD_PerfSetTotalTime`). |
 | `sync_loads.s` | Makes the game's file loads finish inside the frame that starts them (C2 in `lbFile_800164A4`). |
+| `heaps_reset.s`, `alloc_short.s` | A scene's heaps are about to go (C2 at `lbHeap_80015900`); the game's heap has no cell of the size asked for (C2 in `OSAllocFromHeap`). |
 | `fpu_switch.s` | Keeps a background save's page fault out of the OS's floating point switch, whose return address it would overwrite (C2 in `OSSwitchFPUContext`). |
 | `gx_copy_dst.s`, `gx_copy_tex.s` | Verify builds: where the GPU copies the screen into textures (shadows, refraction). It writes them with no C bit, so verify leaves them alone. |
 | `find_engine.inc` | How the hooks find the engine: through the branch at `HSD_PerfSetStartTime`. |
@@ -48,6 +49,13 @@ on the first write to it. The first 2 MB (code and low data) stay on a BAT and a
 The page table and the savestates live in a 16 MB MEM2 scratch the kernel sets aside
 (`SO_PPC_SCRATCH_SIZE`). The engine reaches it through the Homebrew Channel's own MEM2 BAT. It never
 maps MEM2 again: two BATs for one address are undefined.
+
+In a match the page table (64 KB) and the tables a capture and a load go through (from `T_PTE_OF` to `HOT_END`)
+lie in MEM1, above the MEM1 pool: a first read of a line takes 67 ns there and 253 in MEM2, and the 64 KB come
+into the locked cache in 46 us where they took 142 (J1226-080). The game itself gains too: each TLB miss reads
+the page table. The tables are seen at 0x81800000 through a BAT of their own (DBAT6, which nothing else uses), so
+that they can move: to MEM2 when the game's heap has no room for them, when it runs out, and at the game's end
+(`hot_to`). The kernel finds both by the two words at `T_HOT_AT`.
 
 **The page table is read from memory, never through the data cache.** A C bit that the MMU sets in
 memory need not reach a cached copy of the table's line. Reading the cached line would hide it.
@@ -70,6 +78,18 @@ lines first (`changed_pages`).
   was used as found: a bit set there was a page no load took from a later capture (Known issues).
 - **Eight captures are kept**; Slippi needs seven. The oldest is folded into the base by moving
   pointers, without a copy.
+- **The MEM1 pool.** Up to 512 pages cut from the top of the largest free cell of the game's heap (512 KiB left)
+  hold the newest copies: a load reads MEM1 about three times faster than MEM2. In the game's idle time the copies
+  older than the frame the next load asks for (Slippi's `ODB_SAVESTATE_FRAME`) go to MEM2, and those of that frame
+  that are in MEM2 come to MEM1 (`mem1_idle_reclaim`). When the heap has no cell
+  of the size the game asks for (`alloc_short.s`, in `OSAllocFromHeap`), 64 pages go back to it from
+  the pool's low end and the game looks again, until it finds one or the pool is empty (the tables' own place goes
+  last): no memory only when
+  there would have been none without the pool. Pages given back are the game's, saved from their first write. A
+  load of a frame from before puts back a free list without them, and adds them to it again. At the game's end
+  the rest goes back. Once a scene's heaps are gone (`heaps_reset.s`) nothing is captured or loaded until the next
+  game. Ranked's stage screen after a game drew the ranks from the character select screen's file, freed long before
+  and lying where the pool does; it now loads that file again for itself (`SO_GCT_ICONS_FIX`, `so_files.h`).
 - **The copies** go through Broadway's locked cache and its DMA engine (four 4 KB buffers, the queue
   kept full). That is about three times faster than the CPU. Melee never uses the locked cache.
   HID2's queue length need not count the transfer in progress, so the engine never trusts an empty
@@ -113,11 +133,39 @@ Two consequences are handled explicitly:
   input.
 - **Time sync.** In the first 2 s, the kernel waits out up to 5 frames when ahead by over 10 ms.
   After that, when behind by over a frame and 10 ms, it runs up to 3 frames twice (one every 5).
+- **The second pad packet** (one opponent, from a 50 ms ping). Slippi Dolphin places the Wii by when its pads come, less half a ping that
+  holds the console's slow answers, and so runs a few ms ahead of it; the Wii's inputs then reach it late. Each pad goes out
+  a second time 8 ms after the first (or twice the lead below, where the Wii has one), and the middle of what Dolphin reads is right again. What it costs
+  is the Wii's own rollbacks, two frames deep where they were one. Most games have the room: the engine tells the kernel how long its
+  passes of 3 loops take (`T_PASS2`), and only where they average over 12 ms (Ice Climbers, Peach, Pokemon Stadium) does the gap close, 2 ms
+  at a time, on frames predicted two deep (`so_echo_room`, `so_echo_steer`). One that would leave as the next pad does goes
+  after it (`so_echo_second`). Under 50 ms there is none on a steady connection, which has nothing to gain by it; where the game's round trips lie more than 10 ms
+  apart (`so_ping_mid_add`) each pad goes again 3 ms after the first, and one that comes late or not at all is made good.
+- **The Wii a few ms ahead** (`so_echo_room`, `so_echo_pull`). How many frames the PC runs again goes up by one with each refresh that the Wii's inputs take to
+  reach it, and is flat between; so does the Wii's, with each 14.3 ms. So the Wii plays ahead by what takes the PC over its last step (its first is at 61 ms of ping with the two level),
+  up to 8 ms, no further than its own next step, and not at all where that does not get the PC over: 1 ms at 60 ms of ping, 8 at 80, none from 84 to 89.
+  Dolphin runs faster when it reads itself behind, but slower only from 8 ms ahead: where a game's start or the
+  two clocks leave it, it stays. So in a game that is short of its place, each pad goes out three times (13 and 14.5 ms on),
+  Dolphin reads itself 13 ms ahead less the Wii's lead, and runs 0.1% slower until the Wii is there: a millisecond or so a second. More than
+  3 ms short, as after a stall, the two go 27 and 28.5 ms on, and it is 3 ms a second until 1.5 ms are left. A game
+  too heavy for it, or a ping where a lead pays nothing, has none: there the Wii may lag as far as costs the PC nothing, 1 ms short
+  of the PC's next step, and is brought level from there.
+- **The opponent's inputs, told as they arrive.** The receive thread takes the pads out of a datagram itself and gives the engine the frame and whether it guessed right
+  (`so_exi.c`), 1.3 to 1.8 ms before the network thread has it. The network thread then goes over the same datagram as before.
+- **The pad's way out.** The game gives each command in two halves: the kernel looks for the second right after the first, and watches for the command from 60 us before the pad's read is due.
+  The pad is then the first thing it does: the kernel's main thread writes the datagram ENet would make of it straight into the sender's queue, with
+  any ack that is about to leave in it, and what can wait until the pad has gone waits. From the controller's read to IOS having sent it: 1.7 ms, of which IOS's `sendto` is 1.0.
+- **The countdown's hold.** The pad's read moves 7 ms earlier at tick 40 (15 at step 1), which puts the Wii that much further ahead. Where
+  that is too far the engine holds one refresh there, in the still picture, by the middle of the offsets read from
+  frame 35 on (`so_start_offsets`, `so_startup_hold_1f`), and only if the Wii is then no more than 4 ms behind.
 - **Missed refreshes made up.** Melee runs one frame per screen refresh, so a frame over 16.7 ms
   (a deep rollback) leaves the Wii a frame behind for good. Slippi Dolphin's frame limiter paces
   by the clock and makes such a frame up at once. The kernel does the same: for each refresh
-  missed between two `0xB0` polls it answers *advance* (two frames in one refresh), at most one
-  every 3 frames. Left to the network time sync alone (3 frames every 30), a run of slow frames
+  lost it answers *advance* (two frames in one refresh), at most one every 3 frames. A refresh is
+  lost when a rollback spans two retraces: Slippi puts off a pad renewal that comes during a
+  rollback, and two put off renew once. The engine counts those (`T_LOST`); until 2026-11-24 the
+  kernel guessed from the time between `0xB0` polls, and at a 70 ms ping 12 advances in 84 games
+  were for nothing, each a frame never shown. Left to the network time sync alone (3 frames every 30), a run of slow frames
   put the Wii several frames behind, and Dolphin halted at its rollback limit: frozen frames
   for the PC player.
 - **Desync detection** with Slippi's per-frame checksums.
@@ -183,6 +231,12 @@ dropping the queue's extra messages, so a signal between the two left `pending` 
 the sender thread, which waits with no timer, slept for good (sent count frozen, `send_dropped` rising, about
 1 game in 18 at 25-30 ms). It drains first now. The same code is in release 1.2.0.
 
+**Waits inside a rollback.** At a high ping an input that comes a ms after a rollback began used to cost the next poll another rollback, a frame deeper. Now
+what is known runs again at once, in the idle time before the pad's read, and before each further frame the engine waits for that frame's own input (`pass_waits`, `refresh_wait`),
+as long as it is due by the usual lateness of the opponent's inputs and what is left to run still fits: the rest of the frames at the game's own
+time for one run again (2.4 ms), and the new frame begun no later than its picture allows (`start_most`). A read with nothing due waits likewise for an input whose
+frame has already run (`hold_for`). These waits are in the game's own thread, with interrupts on.
+
 **The input wait and the retrace.** `input_wait` spins for a late input with interrupts on, for the sound's sake.
 The next retrace must stay out: its poll, nested in the waiting one, is a whole frame's input with that frame's
 number, and the outer poll then sends the number again. The game's frames run ahead of its polls for good, and
@@ -225,6 +279,13 @@ next retrace, 16.7 ms sooner. It stays there as long as every frame's work fits:
 a refresh, less the GPU's part, about 19 ms. A frame that does not fit is shown a refresh late (the
 one before it twice), and the game is a refresh behind again, where a late frame costs nothing.
 
+A frame that comes only a little late is still this refresh's (`late_flip`). The retrace's interrupt comes at a field's first
+line; the VI takes the frame buffer's address 1.3 ms later, just before the picture starts. So a frame whose copy to its
+buffer starts within 1.15 ms of the retrace (`LATE_FLIP_US`, measured with a capture card) goes up at once: nothing is shown
+twice, and the game stays level. The copy runs from the top down far faster than the picture is read, so its start is soon
+enough; a GPU token before the copy says when (`copy_start.s`), and the finished draw's interrupt is the second chance.
+Not in 480p, where the time to the picture has not been measured.
+
 The engine (`direct_track` in tools/rollback/rollback.c):
 
 - asks Slippi's visual buffer code to leave one frame out, in the frozen countdown (tick 49;
@@ -232,42 +293,37 @@ The engine (`direct_track` in tools/rollback/rollback.c):
   after every load the engine sets it again to what it means. (Found the hard way: a rollback
   between the asking and the skip erased the request, 10 of 23 times at a 70 ms ping, and the
   engine took the erased flag for a skip taken.)
-- counts each game's passes whose work is over 19 ms (`DIRECT_FIT_US`), level or behind, and keeps
-  a number for the opponent from game to game, made at each game's end: half of what it was, two
-  for each such pass of the game just played, eight more if a level run ended in its play, and
-  eight more if over 1 in 16 of its passes were rollbacks of two frames or more (3 engine loops:
-  0-2% of a game's passes at 70 ms, 4-26% at 100 ms). A skip only with that number at 2 or less.
-  So one such pass in a game leaves the next game level, two do not, a game that lost its level
-  run or was one of deep rollbacks is followed by two behind, and games that stay that way stay
-  behind. A game of under 600 passes leaves the number as it was (an opponent who left in the
-  countdown has shown nothing). A ping
-  does not say whether a game fits: at 100 ms, light matchups have their 2-frame rollbacks at
-  13.5 ms and heavy ones at 15-17 ms. (Until d30662d the count was the last 512-1024 ticks' passes.
-  A game with 12 of them and calm last seconds was followed by one that asked and lost its run in
-  the first second of play; at 100 ms 4 games of 8 lost theirs in play, a frame shown twice each.
-  And the pass of tick 40, two refreshes long because the pad's read moves there, was counted in
-  most games and was all that count allowed.) A lone pass of 19 to 21.7 ms is still on time; a
-  level run ends on two or three of them within a few ticks, or on a 16-17 ms pass after a stretch
-  of frames each a little over a refresh;
-- asks only in the countdown, never in play, and after a frame late while level leaves the game
-  a refresh behind to its end. A skip changes how soon the game answers by a whole frame: in the
-  frozen countdown that is nothing, in play it is the timing the player's hands have just settled
-  on. The lag a game starts with is the lag it keeps, but for that one step;
+- begins each game at the step its ping gives (step 0, the tournament console's timing, under the
+  ping limit; step 1, the pad read an answer earlier, 8.3 ms more, in a band over it) and carries
+  nothing from one game to the next. (Until 2026-11-23 it kept a number for the opponent from game
+  to game, by each game's passes over 19 ms, and began later games a step down when it was high; it
+  made one game's lag differ from the next's for reasons a player could not see, and with early
+  rollback it mostly stepped down after clean games. docs/FINDINGS.md has its history.);
+- in the first seconds of play (420 frames) puts a game with a frame late level again, never a step
+  down; after them, a second frame late within 600 frames is a step down for the rest of the game;
+- asks in the countdown, and in play only to put a game level again after a frame late: one frame shown twice, one left
+  out, and the timing the player's hands have settled on is kept;
+- counts a frame's retraces from its read's line, also when Slippi put that read off to a rollback's end (`poll_count`; until
+  2026-12-26 from the renewal, so the frame after a late one read as level and the skip was taken back);
 - withdraws a skip not yet taken when the game is found level by itself (Melee's loop ran two
   waiting frames and drew one);
-- while it has the game level, does not copy its savestates in the background (the kernel has
-  those copies on from an 80 ms ping, so this matters only with the band below);
+- counts a game level by itself in play (the kernel's hold at tick 40 does it with no skip) as a run
+  like any other, so that its first late frame is put right too;
+- does not count a late frame toward a step down within 2 s of a network event (either way 50 ms over what the ping
+  makes usual: `so_net_deep`, `ack_late`), or of a file the kernel hands the game in play (Stadium's transformations);
 - drops a skip it has asked if the kernel's word goes to 0 before it is taken (the ping is first
   measured in the countdown).
 
 The kernel says how a game starts (`rollback_direct`, default 1 since 1.4.0-beta.3; `rollback_direct=0`
 in `config.ini` is never, the off-switch for a problem report: there is no menu entry, everyone runs
 the same). With 1: the skip in the
-countdown under `rollback_direct_ping_ms` (75, less 33 ms for each delay frame under 2: a frame
-less of delay is a frame more of each of the Wii's own rollbacks), unless the opponent's number
-is against it; over the limit, never: a game there is what it is with the setting off. (With the
+countdown under `rollback_direct_ping_ms` (193, 85 to 1.8.6, less 33 ms for each delay frame under 2: a frame
+less of delay is a frame more of each of the Wii's own rollbacks). In the 20 ms over it (`rollback_direct_early_ms`) the
+game is level with the pad read an answer earlier, 8.3 ms more; over that it is a refresh behind. The ping is
+the middle of the last 15 round trips, and what the engine reads at tick 40 holds to the game's end
+(`so_direct_in_game`; a 0 may still become 1 until tick 75). (With the
 ping not measured yet, a new connection's first seconds, the first game against an opponent is
-played a refresh behind and counted; the opponent is known by a hash of the connect code, kept in
+played a refresh behind; the opponent is known by a hash of the connect code, kept in
 memory only.)
 
 `rollback_direct_try_ms` (0) is a band over the limit in which the engine does the same as with an
@@ -316,10 +372,9 @@ Not done, and why:
   the engine never asks for the skip in one: the verify runs with the setting on say nothing about
   level play. What stands for it: the games' checksums against the opponent's (about 130 games
   level, all in sync) and the replays of 8 level games compared with Dolphin's, frame by frame.
-- **`rollback_nudge_poll=0`** (staying in step with the opponent by ending a frame a line early,
-  never by reading the pad earlier) is 2 to 6 ms less lag while level and 14% fewer rollbacks for
-  the PC player in one run at 70 ms. It shortens a field by a line 1-2 times a second: to be looked
-  at on a real CRT before it is anyone's default.
+- **Frames ending a line early** (until 1.9.1: `vi_nudge`, a Wii over 4.5 ms behind shortened every second field
+  by a line) are gone. Some receivers drop such a field: black fields on a player's capture card. The picture's timing is
+  never touched now; `sync_early` in `rollback.c` says what keeps the two level instead.
 
 **Offline.** Outside Slippi's online scenes no engine runs, and tauKhan's fix is on its own. Its
 flag is set by an instruction of its own in `HSD_VICopyXFBAsync`'s buffer wait (0x80376200: the
@@ -358,6 +413,30 @@ the retrace:
 
 The polling drift fix alone (`--kernel test_lag_reduction=2`, Slippi Nintendont's PDF code in
 place of Slippi's PD+VB) measured 33.3 ms on 2026-11-09: the same as SlippWii offline.
+
+### Rollbacks begun before the pad's read (`rollback_early`)
+
+A rollback is found at a pad's renewal: the opponent's input for a frame already run is not what was predicted. The load,
+the frames run again and the new frame then all come after the pad's read, in the 19 ms there are at step 0. Yet that
+input mostly came well before the read, while the game sat idle with its frame done.
+
+With delay frames the pad read at a renewal is only stored and sent; the frame it starts plays an older one. So when an
+input that changes a frame already run is in, and the game idles after the retrace that follows its last read (`rb_idle`),
+the engine has Slippi make the renewal at once, with the pad as it reads then. The rollback runs in the idle time. At the
+usual line (`er_pad`) the pad is read again, put where the renewal put its stand-in and sent to the opponent (`0xE0`): the
+pad that plays and the moment it leaves are the usual ones. The kernel holds the stand-in back (bit 7 of the `0xB0`'s
+delay byte). The frame goes up at the usual retrace, never sooner. Only in a game level with its retraces, against one
+opponent, from frame 90.
+
+An input that comes in the last 2.5 ms before the read, or finds the frame before still at work, is too late for that. When
+the rollback it brings would not fit in what is left (`er_put_off`: the frames to run by this game's mean time for one), the
+engine puts it off (bit 6): the kernel answers with the inputs the game had, nothing is run again, and the next frame's
+early renewal, right after the retrace, brings the rollback a frame deeper, with 28 ms for it instead of 19. The opponent's picture is
+put right a refresh later. Never more than two frames in a row, and never past Slippi's 7 frames.
+
+The same goes for a frame after a late one, for step 1 and for a game a refresh behind, each by the room it has. No early
+renewal follows there, but past about 150 ms of ping a heavy game's rollback takes longer than a refresh, and one after
+another they fall further behind; a frame with nothing run again gives about 10 ms back.
 
 ### Slippi Dolphin's optional codes
 
@@ -433,19 +512,21 @@ logged as `PERF rb ...`):
 | `ld=` | a load's ticks: scan / whole pages / partial pages, and partial pages per load; `cs=` a capture's scan; `dvd=` savestates taken with a disc read out; `lw=` file loads waited for (`sync_loads.s`), the longest in µs |
 | `rb p` | passes of the game's loop, by engine loops in the pass (1, 2, then 3, 4, 5 or more): each count / average µs / how many went over a refresh |
 | `rb exi` | the CPU's waits on the EXI, by what for (the `0xB0` sent, its answer, the rest): each count / average µs |
+| `rb g` | write faults no page was waiting for; `m1=` the MEM1 pool: its pages at the game's start / pages captured into it / pages loaded from it / copies moved from it to MEM2 / the least the game's heap had free below it, in KiB / times the heap ran out and got pages back |
 
 The kernel's own lines at a game's end (`game over`, `game rollback`, `game checksums` and the rest) are followed by two
 `game quality` lines: Slippi's match quality rule as this game would have been judged by it (`so_mq.h`): the intervals
 judged, the highest debt of the 30 that end a Ranked match, the average depth (how far the game ran ahead of the
-opponent's newest input, in frames), the unhealthy intervals by signal, and whether a Ranked match would have been
-ended. During the game, a `quality:` line for an unhealthy interval (a game's first 10) and for the one that reaches
+opponent's newest input, in frames, without this side's own lead), the unhealthy intervals by signal, that lead
+(`own lead`, in frames: a depth SlippWii chooses, for the opponent's sake, and the connection is not to be blamed for),
+and whether a Ranked match would have been ended. During the game, a `quality:` line for an unhealthy interval (a game's first 10) and for the one that reaches
 the limit.
 
 ## Testing
 
 | Test | Runs on | What it checks |
 |---|---|---|
-| `python tools/rollback/test/run.py [frames] [seed]` | PC | The engine against a simulated Wii (MEM1, MEM2, the locked cache's DMA, C bits, the heaps, the alarm queue). Random writes, captures and loads. After every load, all memory is compared with a snapshot of the frame. The engine's tables start as junk, as MEM2 may hold (but for the words the kernel clears at boot). Then `test_direct`: the decisions of `rollback_direct` (when a frame is left out, when a game stays a refresh behind, what a savestate load does to a skip asked), frame by frame with no console. |
+| `python tools/rollback/test/run.py [frames] [seed]` | PC | The engine against a simulated Wii (MEM1, MEM2, the locked cache's DMA, C bits, the heaps, the alarm queue). Random writes, captures and loads. After every load, all memory is compared with a snapshot of the frame. The engine's tables start as junk, as MEM2 may hold (but for the words the kernel clears at boot). Games that use up their heap (`test_give_back`): every block where it would be with no MEM1 pool (but for the 0x20 bytes left at the pool's edge, which the allocator hands out too), every load exact across pages given back. Then `test_direct`: the decisions of `rollback_direct` (when a frame is left out, when a game stays a refresh behind, what a savestate load does to a skip asked), frame by frame with no console. |
 | `python tools/online_selftest.py pc --game --rollback LAG [--drop PCT]` | PC | The kernel's side: its online client built for Windows, driven by a fake Melee that plays as Slippi's online code does with the engine. It does the handshake before frame 1's poll, predicts, and rolls back. Every confirmed frame must have run with the opponent's real input, and no rollback may need a frame older than Slippi's 7 savestates. With `SO_PC_SLOW_EVERY=N` in the environment it plays like a console with slow frames (every Nth frame takes 1.3 refreshes, a missed refresh is lost) and must keep time. It also checks the connect-code suggestions against Slippi Dolphin's rules. Build the tools first: `sh Nintendont/kernel/slippi_online/tests/pc/build.sh` (MinGW gcc, or `CC="python -m ziglang cc -target x86_64-windows-gnu"`). The fake matchmaking server and opponent come from `--tools`. |
 | `CC="python -m ziglang cc" sh tests/run_tests.sh` (in `Nintendont/kernel/slippi_online`) | PC | The online code's units: pads, time-sync maths, whose games the engine has counted (`SoPeerGames`), matchmaking messages, the config, files. |
 | `python tools/sweep/run_sweep.py --rollback LAG [--spike MS] [--verify] [--rounds N]` | Wii and PC | Real games against a local Slippi Dolphin, both driven by autoplay. Every game's replays are compared frame for frame (`tools/slp_compare.py`). `LAG` frames of injected input lag make the Wii predict, and roll back, every frame; `--spike` holds the opponent back `MS` every 5 s, so the Wii waits at the rollback limit, then rolls back 7 frames. The report opens with what the PC player felt, from Slippi Dolphin's own log: its halts at the rollback limit (before the Wii's first input, and in play), its time sync's halts, its speed. Against another PC on a LAN all of them are about 0. `--repeat-round N` plays every round with round N's characters and stage (a set against one opponent), `--lras-s S` sets a game's length. One sweep at a time: a second refuses to start, and `python tools/sweep/stop.py --wii-ip IP` stops one and its helpers properly. |
@@ -505,10 +586,6 @@ the file stays open between writes: opening it each time made them 88-120 ms).
 - `--kernel test_scratch_junk=1` fills the engine's part of the scratch with junk at boot. With
   `--spike 150` (a rollback of 4-7 frames every 5 s) it is the test for a table trusted before it is
   set: an engine without 24f5ab6 crashes at the first spike's first load.
-- `--kernel test_mark_page=N` sets one MEM1 page's mark at boot and leaves the rest as found
-  (1017, 0x803F9: the page of the HUD's table, written at the countdown's end).
-- Each boot's log says what the page marks held before the game ran ("the engine's page marks as
-  this boot found them: N words of 192 not 0").
 
 **Checks for a deep load** (run_sweep.py, each with `--no-delay-buttons`; test builds only):
 

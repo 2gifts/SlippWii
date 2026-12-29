@@ -35,6 +35,7 @@ typedef struct {
 
 int so_mutex_init(SoMutex *m);
 void so_mutex_lock(SoMutex *m);
+int so_mutex_try(SoMutex *m);	/* 1: locked; 0: another thread has it (never waits) */
 void so_mutex_unlock(SoMutex *m);
 
 /* A wake-up event: any thread may signal it, one thread waits on it with a
@@ -52,6 +53,14 @@ void so_event_signal(SoEvent *e);
  * only (no timer), as does a wait that gets no IOS timer (counted in
  * so_timer_failures). */
 int so_event_wait(SoEvent *e, u32 timeout_us);
+/* The sleep between two passes of the kernel's main loop (main.c). While the game stands still for something another
+ * thread brings (so_main_loop_waited), that thread ends the sleep (so_main_loop_wake): the game's command, which is
+ * then on its way, waited half a millisecond at most for a loop that knew nothing of it. */
+int so_main_loop_init(void);
+void so_main_loop_nap(u32 us);
+void so_main_loop_wake(void);
+int so_main_loop_woken(void);	/* 1: so_main_loop_wake lately, and the command it is for is yet to come */
+extern volatile u32 so_main_loop_waited;
 /* How many waits could not get an IOS timer (diagnostics). */
 extern volatile u32 so_timer_failures;
 
@@ -211,6 +220,8 @@ extern int so_ppc_scratch_free;
  * Gecko codes one after the other (Patch.c, SlippWiiOptionalCodes); off the Wii, none unless a test
  * sets some. Returns the bytes written, at most `room`. */
 u32 so_optional_codes(u8 *out, u32 room);
+/* SlippWii's codes for the online codeset (Patch.c, SlippWiiOnlineCodes): *len bytes */
+const u8 *so_online_codes(u32 *len);
 
 /* A word of MEM2 the PowerPC reads or writes too (so_diag.h's test exit word
  * and exit steps), past the ARM's cache; off the Wii, plain memory. */

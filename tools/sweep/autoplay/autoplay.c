@@ -35,6 +35,9 @@ typedef struct {
 
 #define MAGIC 0x4155544Fu	/* 'AUTO' */
 #define PLAN_MAX 64
+#if !defined(AP_RANKED) && !defined(AP_SMALL)
+#define AP_FULL	/* the bots that grab, that shield and that play as a hand on a controller: not in the build for size, which has no room, nor in Ranked's */
+#endif
 
 typedef struct {
 	/* filled in by build_autoplay.py */
@@ -74,6 +77,7 @@ typedef struct {
 	s8 jx, jy;		/* 0xC4 the stick's unsteadiness this frame */
 	u8 team;		/* 0xC6 (build_autoplay.py) Teams: the team to pick with Slippi's button: 0 red, 1 blue, 2 green */
 	u8 grabby;		/* 0xC7 (build_autoplay.py) the bot grabs: goes to its opponent, grabs, pummels, throws, mashes */
+#ifdef AP_RANKED
 	u8 ranked;		/* 0xC8 (build_autoplay.py) the Online Play option is Ranked (0): an explicit choice, as mode 0 is Direct */
 	u8 gs_step;		/* 0xC9 GameSetup: the step the next three are for (0xFF: none yet) */
 	u8 gs_mask;		/* 0xCA GameSetup: the selectors this bot chose in it (bit 7: colour changed) */
@@ -86,11 +90,31 @@ typedef struct {
 	u32 gs_at;		/* 0xEC GameSetup: the scene's poll this bot's current step came at */
 	u8 ledge[16];		/* 0xF0 (build_autoplay.py) 2 bits a game, as outcome: over the ledge grab limit near the
 				 * timer's end, bit 0 this bot's player, bit 1 its opponent (ledge_over; a tie's game) */
+#else
+	u8 shieldy;		/* 0xC8 (build_autoplay.py) one bot shields and smash-DIs out of its shield's hitlag, the other attacks it */
+	u8 hands_off;		/* 0xC9 (build_autoplay.py) in a game the controller in the port plays, not the bot, until the bot quits it */
+	u8 clock;		/* 0xCA (build_autoplay.py) presses on the clock (clock_press) */
+	u8 clock_n;		/* 0xCB the number of the press on the clock being made or next */
+	u32 clock_at;		/* 0xCC the time base when that press begins (0: not chosen yet this scene) */
+	u32 clock_len;		/* 0xD0 how long it is held, in the time base's ticks */
+	u32 clock_rng;		/* 0xD4 its own random numbers, so the bot's game inputs stay as without it */
+	u8 hand;		/* 0xD8 (build_autoplay.py) the plan is played on the clock, as a hand on a controller does (hand_pad) */
+	u8 hand_polls;		/* 0xD9 (build_autoplay.py) and the controller asked this many times a refresh, on a Wii */
+	u32 hand_t0;		/* 0xDC the time base when step 60 of the plan could begin (0: not yet this game) */
+	u32 hand_n;		/* 0xE0 steps made */
+	struct { u32 at, w[2]; } hands[8];	/* 0xE4 the newest: when each begins, its pad's first 8 bytes */
+#endif
 } Bot;
-/* build_autoplay.py writes these offsets, and glue.s's bot_data holds 0x100 bytes */
+/* build_autoplay.py writes these offsets, and glue.s's bot_data holds this much */
+#ifdef AP_RANKED
 typedef char bot_layout_check[(__builtin_offsetof(Bot, ranked) == 0xC8 && __builtin_offsetof(Bot, outcome) == 0xCC
                                && __builtin_offsetof(Bot, dwell) == 0xDC && __builtin_offsetof(Bot, ledge) == 0xF0
                                && sizeof(Bot) <= 0x100) ? 1 : -1];
+#else
+typedef char bot_layout_check[(__builtin_offsetof(Bot, shieldy) == 0xC8 && __builtin_offsetof(Bot, clock) == 0xCA
+                               && __builtin_offsetof(Bot, hand) == 0xD8 && __builtin_offsetof(Bot, hand_polls) == 0xD9
+                               && sizeof(Bot) <= 0x200) ? 1 : -1];
+#endif
 
 #define B_LEFT 0x0001
 #define B_RIGHT 0x0002
@@ -150,6 +174,73 @@ void autoplay_install(Bot *b, u32 wrapper, u32 tramp)
 	b->installed++;
 }
 
+#ifndef AP_RANKED
+static u32 time_base(void)
+{
+	u32 t;
+	__asm__ volatile ("mftb %0" : "=r"(t));
+	return t;
+}
+#endif
+
+/* Presses on the clock (run_sweep.py --clock-presses). A person presses at an instant the console
+ * doesn't choose: when the game is held up (an input wait, a stall), the press waits for the next
+ * read, or ends before any read returns it. The bot's own presses follow the game's frames and so
+ * never meet a stall. These follow the time base: d-pad left (which Melee's games and main menu
+ * ignore), held 20 to 100 ms (longer than the 16.7 ms between two fresh controller answers, so a
+ * steady console reads each one), the next one 2.5 to 3.3 s after its start. The probe
+ * (tools/latency_probe) follows one press at a time and is blind after one the game never plays
+ * for 90 refreshes and then 40 reads (online one a frame): about 2.2 s, and with a 150 ms stall and
+ * the press's own age 2.4 s. So every press comes when the probe is free for it, and one it never
+ * reports is one the game lost, not one the probe missed. While held, every read returns
+ * the press's age then and its number in the six analog values, inside Melee's dead zones, the way
+ * the test controller does (tools/latency/tadpole), so the probe and analyze.py read them unchanged.
+ * A press that no read returned leaves its number missing among those reported; one that a read
+ * returned and no frame played is one of the probe's timeouts. */
+#define TB_MS 60750u		/* the time base's ticks in a millisecond (bus 243 MHz / 4) */
+#define TB_16US 972u
+#ifndef AP_RANKED
+static void clock_press(Bot *b, Pad *o)
+{
+	u32 now = time_base(), age, a, x, n0, n1, n2, n3, k;
+	if (!b->clock_at) {
+		b->clock_rng = 0x2545F491u ^ b->seed ^ now;
+		b->clock_at = (now + TB_MS * 1000) | 1;
+		b->clock_len = TB_MS * 50;
+	}
+	age = now - b->clock_at;
+	if ((s32)age < 0)
+		return;
+	if (age >= b->clock_len) {
+		/* that press is over (returned by a read or not): the next one */
+		x = b->clock_rng;
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		b->clock_rng = x;
+		b->clock_n++;
+		b->clock_at += TB_MS * (2500 + x % 800);
+		if ((s32)(now - b->clock_at) >= 0)	/* (no reads for that long: from now) */
+			b->clock_at = now + TB_MS * (2500 + x % 800);
+		b->clock_len = TB_MS * (20 + (x >> 16) % 81);
+		return;
+	}
+	o->button |= B_LEFT;
+	a = age / TB_16US;
+	n0 = (a >> 12) & 15;
+	n1 = (a >> 8) & 15;
+	n2 = (a >> 4) & 15;
+	n3 = a & 15;
+	k = b->clock_n & 15;
+	o->sx = (s8)(n0 - 8);
+	o->sy = (s8)(n1 - 8);
+	o->cx = (s8)(n2 - 8);
+	o->cy = (s8)(n3 - 8);
+	o->l = (u8)(16 + k);
+	o->r = (u8)(1 + ((n0 + n1 + n2 + n3 + k) & 15));
+}
+#endif
+
 static u32 next_rand(Bot *b)
 {
 	u32 x = b->rng ? b->rng : 0x9E3779B9u ^ b->seed;
@@ -171,8 +262,14 @@ static void main_menu(Bot *b, Pad *o)
 #ifndef AP_RANKED
 	if (b->seed == 0xEC) {
 		/* test mode (tools/latency_probe): stay on the main menu, the d-pad up and down by
-		 * turns, each held 6 polls: presses for the probe to follow, outside any game */
+		 * turns, each held 6 polls: presses for the probe to follow, outside any game. With
+		 * presses on the clock, those instead: offline's own figures for them */
 		u32 t = b->scene_polls % 82;
+		if (b->clock) {
+			if (b->scene_polls > 240)
+				clock_press(b, o);
+			return;
+		}
 		if (b->scene_polls > 240 && t < 6)
 			o->button = B_UP;
 		else if (b->scene_polls > 240 && t >= 41 && t < 47)
@@ -218,7 +315,11 @@ static void main_menu(Bot *b, Pad *o)
 #endif
 	if (rd8(0x804A04F0) == 8) {	/* Slippi's Online Play submenu */
 		if (b->scene_polls % 30 == 0)	/* Ranked (option 0) by its own flag; else Direct, unless the plan names another */
+#ifdef AP_RANKED
 			*(volatile u16 *)0x804A04F2 = b->ranked ? 0 : b->mode ? b->mode : 2;
+#else
+			*(volatile u16 *)0x804A04F2 = b->mode ? b->mode : 2;
+#endif
 		if (pulse(b, 30, 15))
 			o->button = B_A;
 	} else if (pulse(b, 40, 20)) {
@@ -499,6 +600,7 @@ static void next_frame(Bot *b)
 	b->last = r;
 }
 
+#if defined(AP_RANKED) || defined(AP_FULL)
 /* A player's fighter data (Melee 1.02: the static player block's entity at +0xB0, its user data at
  * +0x2C; in the fighter, the action state at +0x10, the position at +0xB0/+0xB4), or 0 */
 static u32 fighter_of(u32 port)
@@ -574,29 +676,38 @@ static void lose_stocks(Bot *b, Pad *o, s32 f)
 static void stay_on(Bot *b, Pad *o)
 {
 	u32 me = my_fighter(b);
-	o->button &= B_A | B_Z | B_L | B_R;
+	s32 most = b->lras_s ? 44 : 50;	/* (--ranked-play-s: the specials that stand still as well, on no side: under 48) */
+	o->button &= B_A | B_Z | B_L | B_R | (b->lras_s ? B_B : 0);
 	if (o->sy > 0)
 		o->sy = 0;
-	if (o->sx > 50)
-		o->sx = 50;
-	if (o->sx < -50)
-		o->sx = -50;
+	if (o->sx > most)
+		o->sx = (s8)most;
+	if (o->sx < -most)
+		o->sx = (s8)-most;
 	if (me) {
 		s32 x = (s32)rdf(me + 0xB0);
 		if (x > 25)
-			o->sx = -50;
+			o->sx = (s8)-most;
 		else if (x < -25)
-			o->sx = 50;
+			o->sx = (s8)most;
 	}
 }
 #endif
 
-#ifndef AP_RANKED
+#ifdef AP_FULL
 /* grabby: grabs, and what follows one, again and again. A grab is where rollbacks are thickest in a
  * real game (the one held mashes: a new input every frame, every prediction wrong) and where the
  * plain bot hardly ever is (it presses Z once in 16 actions, wherever it stands). A field report:
  * a freeze and a lost game "both times in a grab", 2026-11-18. Action states: 0xD4-0xDE catching
- * (0xD8 CatchWait holds), 0xDF-0xE8 being caught. */
+ * (0xD8 CatchWait holds), 0xDF-0xE8 being caught.
+ *
+ * With `shieldy`, hits on a shield with the shield's SDI instead, again and again. Every desync since
+ * early rollback went on (2026-11-23 to 25) was a frame of shield SDI in hitlag: the stick smashed in
+ * the frame of a hit on a shield, a step the Wii's game did not take (docs/FINDINGS.md, b105). The
+ * plain bot does that by chance, about once in 70 games. In one game one bot shields 14 frames in 40
+ * near its opponent and, while its shield is hit (0xB5, GuardSetOff), smashes the stick away and back every other frame;
+ * the other walks up and jabs. They swap each game, so the Wii's own player and its opponent both
+ * take the hits. */
 static void grabby(Bot *b, s32 f, Pad *o)
 {
 	u32 odb = rd32(0x804DB6A0 - 0x49E4), mine = valid_ptr(odb) ? rd8(odb) : b->port, port, me, op = 0, act, r;
@@ -643,6 +754,26 @@ static void grabby(Bot *b, s32 f, Pad *o)
 			o->sy = 127;
 			o->button = B_B;
 		}
+	} else if (b->shieldy && ((mine ^ b->round) & 1)) {
+		if (act == 0xB5) {
+			o->button = B_L;
+			o->l = 255;
+			if (f & 1)
+				o->sx = dx > 0 ? -127 : 127;
+		} else if (act >= 0xCD && act <= 0xD3) {
+			o->sx = (f & 1) ? 127 : -127;	/* (the shield broke: mash out of the dizzy) */
+		} else if (dx < 30 && dx > -30 && f % 40 < 20) {
+			o->button = B_L;	/* (in short spells: a shield held most of the time breaks, b106's first try) */
+			o->l = 255;
+		} else if (dx > 30 || dx < -30) {
+			o->sx = dx > 0 ? 80 : -80;	/* (back to the attacker when the hits have pushed it away) */
+		}
+	} else if (b->shieldy && dx < 16 && dx > -16 && oy - my < 12 && my - oy < 12) {
+		if (f % 40 == 36) {	/* a forward smash, landing in the shield's spell: a jab's hitlag (3 or 4 frames) is over
+					 * before the SDI's stick gets through the delay (b107's check, 11 steps in 3 games) */
+			o->sx = dx > 0 ? 127 : -127;
+			o->button = B_A;
+		}
 	} else if (dx < 14 && dx > -14 && oy - my < 12 && my - oy < 12) {
 		/* in reach: grab (Z pressed afresh), now and then a jab or a shield */
 		u32 k = (u32)f % 12;
@@ -660,11 +791,17 @@ static void grabby(Bot *b, s32 f, Pad *o)
 }
 #endif
 
+#endif
+
 static s8 stick_plus(s8 stick, s8 by)
 {
 	s32 v = (s32)stick + by;
 	return (s8)(v > 120 ? 120 : v < -120 ? -120 : v);
 }
+
+#ifdef AP_FULL
+static void hand_pad(Bot *b, Pad *o);
+#endif
 
 /* By the frame the inputs are for, Slippi's (ODB_FRAME), not by the polls: consoles
  * poll differently (a Wii's rollbacks put polls off and add some, so counted
@@ -675,8 +812,16 @@ static void in_game(Bot *b, Pad *o)
 	u32 odb = rd32(0x804DB6A0 - 0x49E4);
 	s32 f = valid_ptr(odb) ? (s32)rd32(odb + 3) : (s32)b->scene_polls;
 	/* (before the online data holds this game's frame it can hold anything: a number far past the
-	 * polls would leave `played` there, and the bot on one input for the whole game) */
-	if (f < 0 || f > (s32)b->scene_polls + 120)
+	 * polls would leave `played` there, and the bot on one input for the whole game. On a PC a
+	 * rollback puts the bot's own memory back too, and its count of polls loses that rollback's
+	 * frames: held to the polls alone, the PC's bot fell behind its plan and pressed 25 to 50% less
+	 * the more the PC rolled back, until 2026-12-26. Once in a game, a frame is held to the last one.
+	 * The Wii's rollbacks leave the bot alone: not in the build for size, which has no room.) */
+	if (f < 0 || (f > (s32)b->scene_polls + 120
+#ifndef AP_SMALL
+		      && f > b->played + 120
+#endif
+		      ))
 		f = (s32)b->scene_polls;
 	u32 bit = b->round <= 8 ? 1u << (b->round ? b->round - 1 : 0) : 0;	/* (a game the count missed: as the first) */
 #ifdef AP_RANKED
@@ -701,6 +846,7 @@ static void in_game(Bot *b, Pad *o)
 			o->sx = (s8)((f % 7) * 3 - 9);	/* (never the last frame's) */
 		return;
 	}
+#ifndef AP_RANKED	/* (Ranked has no pause) */
 	if (b->lras_s && f > (s32)b->lras_s * 60) {
 		/* Quit the game as a player does: pause (Start), then hold L+R+A
 		 * and press Start again (Melee wants a fresh press, so it repeats). */
@@ -715,16 +861,22 @@ static void in_game(Bot *b, Pad *o)
 		}
 		return;
 	}
+#endif
 	if (f < 60)
 		return;
 #ifdef AP_RANKED
-	if (outcome == OUT_LOSE) {
+	if (outcome == OUT_LOSE && f > (s32)b->lras_s * 60) {	/* (--ranked-play-s: a game before it is lost) */
 		lose_stocks(b, o, f);
 		return;
 	}
-#else
-	if (b->grabby) {
+#endif
+#ifdef AP_FULL
+	if (b->grabby || b->shieldy) {
 		grabby(b, f, o);
+		return;
+	}
+	if (b->hand) {
+		hand_pad(b, o);
 		return;
 	}
 #endif
@@ -758,9 +910,85 @@ static void in_game(Bot *b, Pad *o)
 #ifdef AP_RANKED
 	if (outcome == OUT_WIN)
 		stay_on(b, o);
+#else
+	if (b->clock) {
+		/* (its game is the sticks' and the triggers' alone, so the probe follows only the clock's
+		 * presses; from frame 84, when the players can move, to its quitting) */
+		o->button = 0;
+		if (f >= 84)
+			clock_press(b, o);
+	}
 #endif
 }
 
+#ifdef AP_FULL
+/* A hand on a controller (run_sweep.py --hand). The bot's plan goes by the game's frames, so each of its
+ * inputs begins at a read, and a read made early or twice (the Wii's early rollbacks) plays one twice or
+ * leaves one out. A person's begin between reads, by nobody's clock. Here step k of the same plan begins
+ * at a moment of its own within the k-th 16.683 ms of the game, and a read returns the newest step the
+ * controller's last answer has: on a PC (a 1000 Hz adapter) the read's own moment, on a Wii the SI's last
+ * poll, by the picture's line (two a refresh: SI_LINE and half a field on; `hand_polls` for more). On a Wii
+ * the steps, those to come too, are left for the kernel, whose input suggestions ask the SI between the
+ * game's reads and find nobody there (so_exi.c, hand_pad: --kernel test_hand=1). */
+#define HAND_OUT 0xD15BF000u	/* the engine's scratch + 0x4F000 (rollback.c: T_TRACE's end, no player's build uses it), uncached */
+#define FIELD_LINES 525u	/* in half lines */
+#define SI_HALF_LINE 18u	/* the first answer of a field, in half lines: 0.57 ms after the retrace */
+static void hand_pad(Bot *b, Pad *o)
+{
+	u32 ms = rd32(0x800000F8) / 4000, per = ms * 16683 / 1000, now = time_base(), at = now, k, i, wii = ms > 50000;
+	volatile u32 *out = (volatile u32 *)HAND_OUT;
+	u32 *w = (u32 *)o;
+	if (!b->hand_t0) {
+		b->hand_t0 = now | 1;
+		b->hand_n = 0;
+		b->rng = 0x9E3779B9u ^ b->seed ^ ((u32)b->round << 8);
+		b->hold = 0;
+	}
+	if (wii) {
+		u32 v = rd16(0xCC00202C) & 0x7FF, h = (v ? v - 1 : 0) * 2, step = FIELD_LINES / (b->hand_polls ? b->hand_polls : 2);
+		h = (h >= FIELD_LINES ? h - FIELD_LINES : h) + FIELD_LINES - SI_HALF_LINE;
+		at = now - (h % FIELD_LINES) % step * (per / FIELD_LINES);
+	}
+	/* (steps made to two past now's: the kernel looks up to a refresh ahead) */
+	while ((s32)(b->hand_t0 + b->hand_n * per - now) < (s32)(per * 2)) {
+		u32 r;
+		k = b->hand_n++;
+		next_frame(b);
+		r = next_rand(b);
+		b->jx = b->jy = 0;
+		if ((b->sx || b->sy) && (r & 1)) {
+			b->jx = (s8)((r >> 8) % 7) - 3;
+			b->jy = (s8)((r >> 16) % 7) - 3;
+		}
+		i = k & 7;
+		b->hands[i].at = b->hand_t0 + k * per + ((r >> 23) & 255) * (per >> 8);
+		b->hands[i].w[0] = (u32)b->buttons << 16 | (u32)(u8)stick_plus(b->sx, b->jx) << 8 | (u8)stick_plus(b->sy, b->jy);
+		b->hands[i].w[1] = (u32)(u8)b->cx << 24 | (u32)(u8)b->cy << 16 | (u32)b->tl << 8 | b->tr;
+		if (wii) {
+			out[8 + i * 4] = b->hands[i].at;
+			out[9 + i * 4] = b->hands[i].w[0];
+			out[10 + i * 4] = b->hands[i].w[1];
+		}
+	}
+	for (k = b->hand_n; k-- && k + 8 > b->hand_n;) {
+		if ((s32)(at - b->hands[k & 7].at) >= 0) {
+			w[0] = b->hands[k & 7].w[0];
+			w[1] = b->hands[k & 7].w[1];
+			break;
+		}
+	}
+	if (wii) {
+		out[0] = 0;	/* (being written) */
+		out[1] = at;
+		out[2] = now;
+		out[3] = rd32(0xCD800010);	/* Hollywood's timer: the time base / 32, the kernel's clock */
+		out[4] = per / (b->hand_polls ? b->hand_polls : 2);
+		__asm__ volatile ("sync");
+		out[0] = b->hand_n;
+	}
+}
+
+#endif
 static void results(Bot *b, Pad *o)
 {
 	if (pulse(b, 30, 15))
@@ -874,6 +1102,14 @@ static void game_setup(Bot *b, Pad *o)
 	}
 	o->button = b->buttons;
 }
+#else
+/* Whether this poll is the controller's own (hands_off, in a game, the bot not quitting it). Not inlined:
+ * inside autoplay_poll it changed what the compiler did with the rest (the bot 1136 bytes larger). */
+static __attribute__((noinline)) int hands_off(const Bot *b, const Pad *o, u32 scene)
+{
+	return b->hands_off && scene >> 24 == 8 && (scene & 0xFF) == 2 && o->button != B_START &&
+		(o->button & (B_L | B_R | B_A)) != (B_L | B_R | B_A);
+}
 #endif
 
 void autoplay_poll(Pad *status, Bot *b)
@@ -898,7 +1134,12 @@ void autoplay_poll(Pad *status, Bot *b)
 		b->hold = 0;
 		b->scan_t = 0;
 		b->cursor = 0;
+#ifdef AP_RANKED
 		b->gs_step = 0xFF;
+#else
+		b->clock_at = 0;
+		b->hand_t0 = 0;
+#endif
 	} else {
 		b->scene_polls++;
 	}
@@ -937,12 +1178,20 @@ void autoplay_poll(Pad *status, Bot *b)
 	} else if (major == 8 && minor == 3) {
 		results(b, &o);
 	}
-	if (o.button & B_A)
-		o.aa = 255;
-	/* (a real controller's d-pad left stays: the latency test's controller presses it by itself,
-	 * tools/latency/tadpole, and the game must see it beside the bot's inputs) */
-	if (status[b->port & 3].err == 0)
-		o.button |= status[b->port & 3].button & B_LEFT;
-	status[b->port & 3] = o;
+	/* (hands_off: in a game the controller's own answer stays, every byte as it came, for the pad record
+	 * and the test controller's time in its analog values. The bot plays the menus, and quits the game
+	 * when its time is up: its Start, and L, R and A together, are the only inputs of its own that count.) */
+#ifndef AP_RANKED
+	if (!hands_off(b, &o, scene))
+#endif
+	{
+		if (o.button & B_A)
+			o.aa = 255;
+		/* (a real controller's d-pad left stays: the latency test's controller presses it by itself,
+		 * tools/latency/tadpole, and the game must see it beside the bot's inputs) */
+		if (status[b->port & 3].err == 0)
+			o.button |= status[b->port & 3].button & B_LEFT;
+		status[b->port & 3] = o;
+	}
 	tell_probe(status);
 }

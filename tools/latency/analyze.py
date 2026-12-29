@@ -15,8 +15,15 @@ so press -> retrace is about show + gap / 2, the same on any display. On a CRT t
 the retrace by where the line is: the top of the picture about 1.3 ms later, the middle 9 ms.
 
 With the test controller (tools/latency/tadpole) the press itself is known: its age at R1 comes in
-the analog values, and replaces the gap / 2 estimate.
+the analog values, and replaces the gap / 2 estimate. So with the bot's presses on the clock
+(run_sweep.py --clock-presses), which carry theirs the same way: presses at instants the console
+doesn't choose, so a stall holds them up as it holds a person's. For those the table below the main
+one counts the presses the game lost (never read, or read and never played) and how late the
+others came.
+
+    python tools/latency/analyze.py RUN_DIR --json     # the same, one JSON object (the farm's scorer)
 """
+import json
 import argparse
 import re
 import statistics
@@ -57,6 +64,14 @@ def scene_name(scene, delay):
     return 'menus'
 
 
+def group_name(p):
+    """A press's row of the table: what was being played, and apart from the bot's or a person's, the presses
+    that carry their own time (the test controller's, tools/latency/tadpole, or the bot's on the clock)."""
+    if p.get('age') is None:
+        return scene_name(p['scene'], p['delay'])
+    return scene_name(p['scene'], p['delay']) + (', presses on the clock' if p.get('clock') else ', the test controller')
+
+
 def inband_age_us(ib):
     """The press's age at R1 from the test controller's analog values (tools/latency/tadpole: four
     nibbles of it in the sticks, in 16 us; its number and a check in the triggers), in us, or None."""
@@ -68,8 +83,18 @@ def inband_age_us(ib):
     return (n[0] << 12 | n[1] << 8 | n[2] << 4 | n[3]) * 16
 
 
+def clock_run(path):
+    """Whether the run's Wii bot pressed on the clock (its plan-wii.json, run_sweep.py --clock-presses)."""
+    d = Path(path) if Path(path).is_dir() else Path(path).parent
+    try:
+        return bool(json.loads((d / 'plan-wii.json').read_text()).get('clock'))
+    except (OSError, ValueError):
+        return False
+
+
 def read(path):
     presses, extra = {}, {}
+    clock = clock_run(path)
     for line in log_of(path).read_text(errors='replace').splitlines():
         m = LAT.search(line)
         if m:
@@ -90,7 +115,54 @@ def read(path):
         p.update(extra.get(n, dict(sr=-1, poll=0, logic_r1=0, logic_copy=0, ib=bytes(6), timeouts=0, period=0,
                                    repeats=0, retraces=0, jumps=0)))
         p['age'] = inband_age_us(p['ib'])
+        p['clock'] = clock
+        p['log'] = str(path)
     return [presses[n] for n in sorted(presses)]
+
+
+def clock_summary(presses):
+    """For the presses that carry their own time, by row: how many the game lost and how late the rest came.
+
+    Numbers: each press carries its number (mod 16), so between two presses reported in one scene a missing
+    number is a press the probe never reported. The probe gives up on a press read and never played (its
+    timeouts, counted in every report), so of the missing ones, the timeouts since the last report were read and
+    not played, and the rest no read ever returned: lost before the game's read, as a press during a stall that
+    ends before the stall does. (Presses missing before a scene's first report or after its last aren't seen.)
+    The first read: how long after the press the console's first read returned it; on a steady console at most
+    the time between two fresh answers, 16.8 ms (late: over 1.25 refreshes, 20.9 ms). Press -> retrace: that plus
+    the probe's reading -> retrace; steady, the presses spread over one refresh around the median (late: a
+    refresh or more over it: a frame later than the rest). Ages wrong: the read before the first had the button
+    up, so the press began after it and its age is under that gap; one over it (by more than 0.1 ms) is the
+    instrument's error, not the console's: 0 in every run, or the run's figures are not used."""
+    rows = defaultdict(list)
+    for p in presses:
+        if p['age'] is not None:
+            rows[group_name(p)].append(p)
+    out = {}
+    for name, g in rows.items():
+        missing = timed_out = 0
+        for a, b in zip(g, g[1:]):
+            if b['log'] != a['log'] or b['retraces'] < a['retraces']:
+                continue  # (another run, or another scene: the probe's counts start again)
+            d = (b['ib'][4] - a['ib'][4]) % 16
+            if d == 0:
+                continue  # (the same number: a press cut by a scene change, made again)
+            missing += d - 1
+            timed_out += min(d - 1, max(0, b['timeouts'] - a['timeouts']))
+        shown = [p for p in g if p['show'] < 5000000]
+        first = sorted(p['age'] / 1000 for p in shown)
+        total = sorted((p['show'] + p['age']) / 1000 for p in shown)
+        med = statistics.median(total) if total else None
+        out[name] = dict(
+            ages_wrong=sum(1 for p in g if p['gap'] < 100000 and p['age'] > p['gap'] + 100),
+            presses=len(g) + missing, shown=len(shown), lost_unread=missing - timed_out, lost_unplayed=timed_out,
+            first_read_median=statistics.median(first) if first else None,
+            first_read_90=pct(first, 0.9) if first else None, first_read_max=first[-1] if first else None,
+            first_read_late=sum(1 for v in first if v > 1.25 * 16.68),
+            total_median=med, total_90=pct(total, 0.9) if total else None,
+            total_99=pct(total, 0.99) if total else None, total_max=total[-1] if total else None,
+            total_frame_late=sum(1 for v in total if med is not None and v >= med + 16.68))
+    return out
 
 
 def direct_events(path):
@@ -122,19 +194,73 @@ def pct(values, q):
     return values[min(len(values) - 1, int(q * len(values)))]
 
 
+def replay_clock(paths):
+    """The presses on the clock each game played, from the run's Dolphin replays (dolphin-replays/*.slp): the Wii
+    player's inputs as both games played them, the last write of each frame. A press is a run of frames with d-pad
+    left held; its number is in the physical L value (raw 16 + n mod 16, recorded as raw / 140). Per game: presses
+    played, and numbers missing between the game's first and last (presses made in the game that it never played;
+    one made in GAME!'s freeze, after the replay ends, is not counted). A second instrument for the probe's lost
+    presses, from the game's own record. None without replays."""
+    import struct
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from slp_compare import read_events
+    runs = sorted({Path(p) if Path(p).is_dir() else Path(p).parent for p in paths})
+    games = []
+    for d in runs:
+        for slp in sorted((d / 'dolphin-replays').glob('*.slp')):
+            last = {}
+            for c, ev in read_events(slp):
+                if c == 0x37 and not ev[6]:
+                    last[(ev[5], struct.unpack('>i', ev[1:5])[0])] = (struct.unpack('>H', ev[0x31:0x33])[0],
+                                                                       struct.unpack('>f', ev[0x33:0x37])[0])
+            best = []
+            for port in {k[0] for k in last}:
+                nums, prev = [], False
+                for f in sorted(f for (pt, f) in last if pt == port):
+                    held, lf = last[(port, f)]
+                    raw = round(lf * 140)
+                    if held & 1 and not prev and 16 <= raw <= 31:
+                        nums.append(raw - 16)
+                    prev = bool(held & 1)
+                if len(nums) > len(best):
+                    best = nums
+            missing = sum((b - a) % 16 - 1 for a, b in zip(best, best[1:]))
+            games.append(dict(replay=slp.name, played=len(best), missing=missing))
+    if not games:
+        return None
+    return dict(games=len(games), played=sum(g['played'] for g in games), missing=sum(g['missing'] for g in games),
+                each=games)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('logs', nargs='+')
     ap.add_argument('--all', action='store_true', help='every press, one a line')
+    ap.add_argument('--json', action='store_true', help='one JSON object: each row\'s figures and the clock\'s')
     args = ap.parse_args()
     presses = [p for log in args.logs for p in read(log)]
     if not presses:
         sys.exit('no LAT lines: was the build made with --latency, and were buttons pressed?')
-    # (a gap of a second or more is a port just plugged in, or the first read of a scene)
-    good = [p for p in presses if p['gap'] < 100000 and p['show'] < 500000]
+    # (a gap of a second or more is a port just plugged in, or the first read of a scene; a press with its own
+    # time is kept whatever its gap: a stall makes that gap long, and the stall is what such a press is for)
+    good = [p for p in presses if (p['gap'] < 100000 or p['age'] is not None) and p['show'] < 500000]
+    if args.json:
+        rows = defaultdict(list)
+        for p in good:
+            rows[group_name(p)].append(p)
+        print(json.dumps(dict(
+            rows={n: dict(presses=len(g), show_median=statistics.median(p['show'] / 1000 for p in g),
+                          show_90=pct([p['show'] / 1000 for p in g], 0.9),
+                          refreshes={str(k): v for k, v in sorted(_count(p['refreshes'] for p in g).items())},
+                          levels=levels(played(g)),
+                          short_gap=sum(p['gap'] < SHORT_GAP for p in g))
+                  for n, g in rows.items()},
+            clock=clock_summary(presses), timeouts=presses[-1]['timeouts'],
+            replay=replay_clock(args.logs) if any(p['age'] is not None for p in presses) else None)))
+        return
     groups = defaultdict(list)
     for p in good:
-        groups[scene_name(p['scene'], p['delay'])].append(p)
+        groups[group_name(p)].append(p)
     periods = [p['period'] for p in good if 10000 < p['period'] < 25000]
     print(f'{len(presses)} presses followed ({len(presses) - len(good)} left out: a first reading or a stalled scene); '
           f'{presses[-1]["timeouts"]} more never reached the screen (let go too soon, or a loading screen).')
@@ -169,6 +295,18 @@ def main():
               + ', '.join(f'{k}: {v}' for k, v in sorted(by.items()))
               + f'; controller polls sr={",".join(map(str, srs))}; frames drawn before it: '
               + ', '.join(f'{k}: {v}' for k, v in sorted(_count(p["copies"] for p in g).items())))
+    rc = replay_clock(args.logs) if any(p['clock'] and p['age'] is not None for p in presses) else None
+    if rc:
+        print(f'The replays (the game\'s own record, {rc["games"]} games): {rc["played"]} presses on the clock played, '
+              f'{rc["missing"]} made in a game and never played in it')
+    for name, c in sorted(clock_summary(presses).items()):
+        print(f'{name}: {c["presses"]} presses, {c["shown"]} reached the screen; lost: {c["lost_unread"]} never read '
+              f'(a stall over the whole press), {c["lost_unplayed"]} read and never played. The first read after the '
+              f'press: median {c["first_read_median"]:.1f} ms, 90% {c["first_read_90"]:.1f}, the longest '
+              f'{c["first_read_max"]:.1f}, {c["first_read_late"]} over 1.25 refreshes. Press -> retrace: median '
+              f'{c["total_median"]:.1f} ms, 90% {c["total_90"]:.1f}, 99% {c["total_99"]:.1f}, the longest '
+              f'{c["total_max"]:.1f}; {c["total_frame_late"]} a refresh or more over the median'
+              + (f'. {c["ages_wrong"]} AGES OVER THE GAP BEFORE THEM: the figures are not to be used' if c['ages_wrong'] else ''))
     # what the screen did, by scene: its counters start again with each scene, so a scene's last press has its totals
     screen = defaultdict(lambda: [0, 0, 0])
     for i, p in enumerate(good):
@@ -186,7 +324,7 @@ def main():
     if any(counts[0] for counts, _, _ in games):
         print()
         print('Frames a refresh sooner, a game a line: skips asked/runs level ended/frames drawn behind/passes too '
-              "long for a frame level/the opponent's number it began with (over 2: no skip), then each "
+              "long for a frame level/the step (builds before 2026-11-23: the opponent's number it began with), then each "
               'event (the first 15): the frame, and for a run ended its length, the late frame: its work in ms '
               '(engine loops), the time from its poll to its render built, retraces in that, polls queued; for a '
               'pass too long for a frame level, its work and the retraces from its poll to its render built (2: late '
@@ -219,6 +357,49 @@ def main():
                   f'show {p["show"] / 1000:6.2f} ms, {p["refreshes"]} refreshes, lines {p["vct_r1"]}/{p["vct_show"]}, '
                   f'{p["reads"]} reads, logic {p["logic_copy"] - p["logic_r1"]} frames, sr {p["sr"]} '
                   f'poll {p["poll"]:08x} ib {p["ib"].hex()}')
+
+
+SHORT_GAP = 14500  # (us) a read this soon after the one before is next to an extra read in a refresh (played, below).
+# (An early renewal, rollback_early, reads the pad up to 14.2 ms before the console's own read, which plays: ER_LEAST_US
+# in rollback.c. Regular reads are 16.7 ms apart, and 16.1 at the least while the read moves.)
+PERIOD = 16683
+
+
+def played(presses):
+    """Each press's delay in ms from the read that plays it. Next to an extra read a press was first seen either by the
+    extra read, which is not played: its frame is the next regular read's, and the time between the two is not the
+    game's delay; or by the regular read after it, as any other. Which one it was is not reported, so it is the one nearer
+    a level of the presses of regular reads: a press truly off is off by both. (77 ms with early rollback, 12-26: 74
+    presses of regular reads at 40.4 ms, and 29 others: first seen at 40 to 49 ms, all 40.3 by the read that plays them.
+    The video line each was read at agrees: of 122 at 77 to 150 ms, the 57 taken for the extra read's were all read off
+    the console's two lines, the 65 others on them or up to 1 ms after.)"""
+    regular = [p['show'] / 1000 for p in presses if p['gap'] >= SHORT_GAP]
+    at = [ms for ms, _ in levels(regular) if ms is not None]
+    out = regular
+    for p in presses:
+        if p['gap'] < SHORT_GAP:
+            both = p['show'] / 1000, (p['show'] - (PERIOD - p['gap'])) / 1000
+            out.append(min(both, key=lambda v: min((abs(v - a) for a in at), default=0)))
+    return out
+
+
+def levels(values, near=2.0):
+    """The delays a row's presses were shown at, [ms, presses] each, most presses first. Each level is the reading ->
+    retrace time with the most presses within near ms of it, and those presses; then the next among the rest. A level
+    holds 3 presses and 5% of the row at least; the rest (a stall's lone presses, a step's edge) are [None, n]. The
+    refresh count can't tell the timing step's 8 ms apart (40.4 and 48.4 ms are both 3 refreshes): a run whose games,
+    or one game, moved by a step shows two levels. Given each press's time from the read that plays it (played)."""
+    vs = list(values)
+    least = max(3, 0.05 * len(vs))
+    out = []
+    while vs:
+        c = max(vs, key=lambda v: sum(abs(w - v) <= near for w in vs))
+        level = [v for v in vs if abs(v - c) <= near]
+        if len(level) < least:
+            break
+        out.append([round(statistics.median(level), 1), len(level)])
+        vs = [v for v in vs if abs(v - c) > near]
+    return out + ([[None, len(vs)]] if vs else [])
 
 
 def _count(values):

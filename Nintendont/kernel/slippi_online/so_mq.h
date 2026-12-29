@@ -17,6 +17,11 @@
  * healthy interval -1; the debt never goes under 0. After frame 3600 the
  * time and depth thresholds are 15% higher. At 30 a Ranked match is ended.
  * Ping is not judged.
+ *
+ * One thing is SlippWii's own: a lead this side takes on purpose (so_pads.h, so_echo_pull) is not in the
+ * depth. By it the opponent's inputs come that much later here and this side's that much sooner there: it
+ * is the opponent's gain, not the connection's fault. (At 100 ms of ping 3 ms of it made the depth 2.00 for
+ * intervals on end, on the rule's edge: 23 of the 30, where 1.9.0 and two PCs have none.)
  */
 #ifndef SO_MQ_H
 #define SO_MQ_H
@@ -37,6 +42,7 @@ typedef struct {
 	u64 interval_start_us;
 	u64 last_stall_us;
 	u32 depth_sum, depth_samples;
+	u32 ahead_us;	/* of the interval's passes, together: this side's own lead */
 	u32 current_stall_passes;	/* in the stall event under way, or the last one */
 	u32 interval_stall_events, interval_stalled_passes;
 
@@ -47,12 +53,13 @@ typedef struct {
 	/* intervals by each signal's debt: healthy, mild, bad, severe (stalls:
 	 * none, short ones, an event) */
 	u16 tiers[SO_MQ_SIGNALS][4];
-	u32 game_depth_sum, game_depth_samples;
+	u64 game_depth_us, game_ahead_us;	/* (the depth as judged, and the lead left out of it; 16683 us a frame) */
+	u32 game_depth_samples;
 
 	/* the interval last judged */
 	s8 change, signal[SO_MQ_SIGNALS];
 	u16 time_pct;	/* its real time, percent of 150 frames' */
-	u16 depth_x100;	/* its average depth, hundredths of a frame */
+	u16 depth_x100;	/* its average depth as judged, hundredths of a frame */
 	u16 last_stall_events, last_stalled_passes;
 } SoMq;
 
@@ -65,5 +72,8 @@ void so_mq_start(SoMq *q, u8 delay);
  * (its numbers are in `q`), or 2 when that interval also brought the debt
  * to the limit for the first time this game. */
 int so_mq_frame(SoMq *q, s32 frame, u64 time_us, int stalled, s32 latest_remote_frame);
+
+/* The pass to come is this much further ahead of the opponent than the two would be level, by this side's own choice. */
+void so_mq_ahead(SoMq *q, s32 us);
 
 #endif

@@ -32,12 +32,18 @@ when the connection loses it. Its data is why (Slippi: 1, the match quality rule
 on average every EVERY_S seconds in each direction (at random), nothing passes for 0.5..1x MS; what was
 held then arrives at once, in order.
 
+--stall A|B,MS,FOR_S,EVERY_S makes that player's own game stop for MS now and then (on average every EVERY_S
+seconds, at random), as Slippi Dolphin does on a PC for 30 to 50 ms: its datagrams come MS later, and less so by the
+FOR_S seconds after, as its time sync brings it back. The other direction is untouched.
+
 --suggest A|B|both plays input suggestions (Slippi 3.7.0, message 0x87) to that player, as an opponent
 on a GameCube adapter sends them: when the opponent's input changes, a suggestion with it reaches the
 player 1-15 ms (--suggest-lead) before the pad of the frame it first applies to, on the same connection
 (ENet unsequenced, its group numbers rewritten in order with the real ones), lost as often as anything.
 The bots' inputs change on a frame and not between, so each change is one suggestion of the frame's own
 pad: a person's controller between frames, read early. --suggest-share sends only that share of them.
+--suggest-real sends only the changes Slippi Dolphin itself suggests: a button or a trigger, or a stick
+that enters a range that starts an action (slippi-rust-extensions, is_meaningful_change; so_suggest.c).
 """
 import argparse
 import ctypes
@@ -57,6 +63,7 @@ ENET = {1: (8, None), 2: (48, None), 3: (44, None), 4: (8, None), 5: (4, None), 
         8: (24, 6), 9: (8, 6), 10: (12, None), 11: (16, None), 12: (24, 6)}
 SLIPPI_PAD, SLIPPI_PAD_ACK = 0x80, 0x81
 SLIPPI_SUGGESTION = 0x87
+TRIGGER_DEADZONE = 42  # (so_suggest.c, SO_TRIGGER_DEADZONE)
 PAD_WIRE, SUGGEST_PAD = 9, 8  # (3.7.0) a pad on the wire; a suggestion's inputs, a pad's first 8 bytes
 
 
@@ -123,6 +130,25 @@ def renumber_unsequenced(datagram, counters):
     return bytes(out)
 
 
+def stick_ranges(x, y, c_stick):
+    """The ranges of a stick that start an action, as Melee sees it (inside the unit circle of 80)."""
+    def beyond(v, w, t):
+        r2 = v * v + w * w
+        return v >= t and (r2 <= 6400 or v * v * 6400 >= t * t * r2)
+    return {n for n, hit in enumerate((beyond(x, y, 23) or beyond(-x, y, 23), beyond(y, x, 23) or beyond(-y, x, 23),
+                                       beyond(x, y, 64), beyond(-x, y, 64), beyond(y, x, 53),
+                                       beyond(-y, x, 53 if c_stick else 56))) if hit}
+
+
+def meaningful(prev, pad):
+    """so_suggest_meaningful: whether Slippi suggests `pad` after `prev` (a pad's first 8 bytes)."""
+    s8 = [[b - 256 if b > 127 else b for b in p[2:6]] for p in (prev, pad)]
+    return bool((prev[0] ^ pad[0]) & 0x1F or (prev[1] ^ pad[1]) & 0x70
+                or any((prev[i] > TRIGGER_DEADZONE) != (pad[i] > TRIGGER_DEADZONE) for i in (6, 7))
+                or stick_ranges(*s8[1][:2], False) - stick_ranges(*s8[0][:2], False)
+                or stick_ranges(*s8[1][2:], True) - stick_ranges(*s8[0][2:], True))
+
+
 def addr(s):
     host, port = s.rsplit(':', 1)
     return host, int(port)
@@ -184,8 +210,14 @@ def main():
     ap.add_argument('--trace', help="each frame's input times, a line a frame: frame, from A, from B (seconds)")
     ap.add_argument('--passes', help='every datagram with a pad, a line each: sent by or delivered to, time, newest frame')
     ap.add_argument('--spikes', help='MS,EVERY_S: now and then a direction is held up for 0.5..1x MS')
+    ap.add_argument('--stall', help='A|B,MS,FOR_S,EVERY_S: that player stops for MS now and then, and is level again FOR_S later')
     ap.add_argument('--suggest', choices=['A', 'B', 'both'], help='play input suggestions to this player')
+    ap.add_argument('--pad-echo', help="PLAYER,MS: each of that player's pad datagrams reaches the other a second time, MS later "
+                                       "(as a pad sent again): Slippi's time sync takes a sample from each, so the player looks MS/2 later")
+    ap.add_argument('--ack-delay', help="PLAYER,MS: that player's pad acks (datagrams with an ack and no pad) take MS longer: "
+                                        'a player that answers slowly, as a Wii does (about 5 ms)')
     ap.add_argument('--suggest-lead', default='1,15', help='how much earlier than the pad, ms: MIN,MAX (uniform)')
+    ap.add_argument('--suggest-real', action='store_true', help='only the changes Slippi Dolphin itself suggests')
     ap.add_argument('--suggest-share', type=float, default=1.0, help='the share of input changes suggested')
     # (SLIPPWII_RELAY_ARGS: options given to every relay a harness starts, an older harness's too)
     args = ap.parse_args(sys.argv[1:] + os.environ.get('SLIPPWII_RELAY_ARGS', '').split())
@@ -209,11 +241,27 @@ def main():
     spike_ms, spike_every = (float(x) for x in args.spikes.split(',')) if args.spikes else (0, 0)
     for d in (to_a, to_b):
         d.spike_next = time.perf_counter() + spike_rng.expovariate(1 / spike_every) if spike_every else float('inf')
+    stall_dir, stall_ms, stall_for, stall_every = None, 0.0, 1.0, 0.0
+    if args.stall:
+        who, *v = args.stall.split(',')
+        stall_dir, (stall_ms, stall_for, stall_every) = (to_b if who == 'A' else to_a), map(float, v)  # (A's datagrams travel to B)
+    stall_rng = random.Random(args.seed + 3000)
+    stall_at, stalls = float('-inf'), 0
+    stall_next = time.perf_counter() + stall_rng.expovariate(1 / stall_every) if stall_dir else float('inf')
     by_sock = {sa: to_a, sb: to_b}
+    ack_dir, ack_ms = (None, 0.0)
+    echo_dir, echo_ms = (None, 0.0)
+    if args.pad_echo:
+        who, ms = args.pad_echo.split(',')
+        echo_dir, echo_ms = (to_b if who == 'A' else to_a), float(ms)  # (A's pads travel to B)
+    if args.ack_delay:
+        who, ms = args.ack_delay.split(',')
+        ack_dir, ack_ms = (to_b if who == 'A' else to_a), float(ms)  # (A's acks travel to B)
     queue, seq = [], 0
     print(f'relay: A {args.a_adv} -> {args.a_real}, B {args.b_adv} -> {args.b_real}; delay {args.delay} ms, '
           f'jitter {args.jitter} ms, loss {args.loss}%' + (f'; {args.skew} ms more to A' if args.skew else '') + (f'; suggestions to {args.suggest}' if args.suggest else '')
-          + (f'; spikes up to {spike_ms:.0f} ms every {spike_every:.0f} s or so' if spike_every else ''), flush=True)
+          + (f'; spikes up to {spike_ms:.0f} ms every {spike_every:.0f} s or so' if spike_every else '')
+          + (f'; stalls {args.stall}' if stall_dir else ''), flush=True)
     next_stats = time.perf_counter() + 10
     lateness, lateness_all = [], []
     trace = open(args.trace, 'w', buffering=1) if args.trace else None
@@ -224,7 +272,7 @@ def main():
             avg = sum(d.delays) / len(d.delays) if d.delays else 0
             print(f'relay: {d.name}: {d.sent} sent, {d.dropped} dropped, average delay {avg:.1f} ms, '
                   f'most queued {d.peak}' + (f', {d.suggested} suggestions played ({d.sug_skipped} changes not)' if d.suggest else '')
-                  + (f', {d.spikes} spikes' if spike_every else ''),
+                  + (f', {d.spikes} spikes' if spike_every else '') + (f', {stalls} stalls' if d is stall_dir else ''),
                   flush=True)
             d.delays = []
         # each frame's input: from B (arriving for A) against from A
@@ -257,7 +305,7 @@ def main():
             now = time.perf_counter()
             while queue and queue[0][0] <= now:
                 _, _, d, data = heapq.heappop(queue)
-                if d.suggest:
+                if d.suggest or d is echo_dir:
                     data = renumber_unsequenced(data, d.groups)
                 try:
                     d.outbound.sendto(data, d.dest)
@@ -303,6 +351,10 @@ def main():
                     d.dropped += 1
                     continue
                 delay = (args.delay + rng.random() * args.jitter + (args.skew if d is to_a else 0)) / 1000
+                if d is ack_dir and not frames and slippi_frames(data, SLIPPI_PAD_ACK):
+                    seq += 1  # (out of the direction's order: only the ack is late)
+                    heapq.heappush(queue, (time.perf_counter() + delay + ack_ms / 1000, seq, d, data))
+                    continue
                 if d.suggest:
                     # each new frame whose inputs differ from what this player was last given of that
                     # opponent: a suggestion of them, sent that much before this pad, by the same path
@@ -315,7 +367,8 @@ def main():
                             if head is not None and f <= head:
                                 continue
                             pad = bytes(pads[i][:SUGGEST_PAD])
-                            if head is not None and pad != d.sug_last.get(player):
+                            if head is not None and pad != d.sug_last.get(player) and (
+                                    not args.suggest_real or meaningful(d.sug_last.get(player, bytes(8)), pad)):
                                 if sug_rng.random() < args.suggest_share:
                                     d.sug_seq += 1
                                     lead = lead_min + sug_rng.random() * (lead_max - lead_min)
@@ -340,11 +393,19 @@ def main():
                     d.spike_until = now_t + spike_ms / 1000 * (0.5 + 0.5 * spike_rng.random())
                     d.spike_next = now_t + spike_rng.expovariate(1 / spike_every)
                     d.spikes += 1
+                if now_t >= stall_next:  # (that player's game stops)
+                    stall_at, stall_next = now_t, now_t + stall_for + stall_rng.expovariate(1 / stall_every)
+                    stalls += 1
+                if d is stall_dir and now_t < stall_at + stall_for:
+                    delay += stall_ms / 1000 * (1 - (now_t - stall_at) / stall_for)
                 due = max(now_t + delay, d.last_due, d.spike_until + delay if now_t < d.spike_until else 0)  # in order
                 d.last_due = due
                 d.delays.append((due - time.perf_counter()) * 1000)
                 seq += 1
                 heapq.heappush(queue, (due, seq, d, data))
+                if d is echo_dir and frames:
+                    seq += 1
+                    heapq.heappush(queue, (due + echo_ms / 1000, seq, d, data))
                 d.peak = max(d.peak, sum(1 for q in queue if q[2] is d))
     except KeyboardInterrupt:
         pass

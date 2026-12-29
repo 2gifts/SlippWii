@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'tools'))
+import capture_card  # noqa: E402
 import decode_marker  # noqa: E402
 import dolphin_copy  # noqa: E402
 import match_quality as mq  # noqa: E402
@@ -314,6 +315,8 @@ def main():
                          'that version (run_sweep.py --next)')
     ap.add_argument('--timeout-min', type=int, default=30)
     ap.add_argument('--capture', action='store_true', help="record the Wii's video output (capture.mkv)")
+    ap.add_argument('--capture-card', default='auto', choices=['auto', *capture_card.CARDS],
+                    help='with --capture: the card (capture_card.py); auto takes the one plugged in')
     ap.add_argument('--skip-build', help="reuse this run directory's build")
     ap.add_argument('--kernel', action='append', default=[], metavar='KEY=VALUE', help="a line for the Wii's config.ini")
     ap.add_argument('--boot-arg', action='append', default=[], metavar='OPTION',
@@ -396,9 +399,10 @@ def main():
                                         *(['--first-arg', 'slippwii-files-root=/slippwii-next'] if args.next else []),
                                         '--timeout', args.timeout_min * 60], run_dir))
     if args.capture and args.wii_ip:
-        procs.append(rs.start('capture', [decode_marker.FFMPEG, '-y', '-f', 'dshow', '-rtbufsize', '200M', '-vcodec', 'mjpeg',
-                                          '-video_size', '720x480', '-framerate', '25', '-i', 'video=AV TO USB2.0',
-                                          '-c', 'copy', run_dir / 'capture.mkv'], run_dir))
+        card_name, card = capture_card.pick(args.capture_card)
+        capture_card.write_info(card_name, card, run_dir / 'capture.mkv')
+        procs.append(rs.start('capture', capture_card.record_cmd(card_name, card, run_dir / 'capture.mkv'), run_dir,
+                              stdin=subprocess.PIPE))
     proc_names = [''] * len(procs)
     for k, d in dolphins.items():
         procs.append(rs.start(f'dolphin-p{k + 1}', [d / 'Slippi Dolphin.exe', '-e', rs.ISO], run_dir, **dolphin_env))
@@ -460,6 +464,8 @@ def main():
             (run_dir / 'relay-stop').write_text('')
             time.sleep(1.5)
         for p, log in procs:
+            if p.stdin is not None:  # (the capture: ended with 'q' so its file is whole)
+                capture_card.stop(p)
             if p.poll() is None:
                 p.terminate()
             log.close()
@@ -476,9 +482,9 @@ def main():
         back = rs.wait_hbc(args.wii_ip)
         returned = (f'The Wii was back at the Homebrew Channel {back} s after the exit request.' if back is not None
                     else 'The Wii did NOT come back to the Homebrew Channel (2 minutes).')
-        logs = sorted((ROOT / 'build/online-selftest').glob('2026*/wii.log'), key=lambda p: p.stat().st_mtime)
-        if logs and logs[-1].stat().st_mtime >= started:
-            shutil.copy(logs[-1], run_dir / 'wii.log')
+        log = rs.newest_wii_log(started)
+        if log:
+            shutil.copy(log, run_dir / 'wii.log')
     if left:
         problem, said = leave_check(run_dir, args)
         failure = failure or problem

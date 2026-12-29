@@ -102,6 +102,13 @@ static QueuedPad *pad_queue;	/* on the online heap (the kernel's bss is full) */
 static volatile u32 pad_head, pad_tail;
 static u32 pad_latency_max;
 static u32 pad_send_sum, pad_send_n, pad_send_max;	/* so_np_send_pad's time, us */
+static void pad_send_note(u32 us)
+{
+	pad_send_sum += us;
+	pad_send_n++;
+	if (us > pad_send_max)
+		pad_send_max = us;
+}
 
 /* (3.7.0) An input suggestion (so_exi.c), through the same queue: its target frame in `frame`, its
  * seq in `checksum`, its inputs in `pad`. */
@@ -117,9 +124,29 @@ void so_client_queue_suggestion(const SoLocalPad *s)
 	so_event_signal(&c.wake);
 }
 
+static void echo_plan(s32 frame);
+
+/* 1: the pad is with the sender. Only when no other thread is in the client or in the send queue, and no pad waits */
+static int send_pad_now(const SoLocalPad *pad)
+{
+	u64 t0 = so_time_us();
+	int sent;
+	if (pad_tail != pad_head || !so_mutex_try(&c.lock))
+		return 0;
+	sent = so_np_send_pad_now(pad);
+	if (sent) {
+		echo_plan(pad->frame);
+		pad_send_note((u32)(so_time_us() - t0));
+	}
+	so_mutex_unlock(&c.lock);
+	return sent;
+}
+
 void so_client_queue_pad(const SoLocalPad *pad)
 {
 	u32 h = pad_head;
+	if (pad && send_pad_now(pad))
+		return;
 	if (!pad_queue || h - pad_tail >= PAD_QUEUE)
 		return;	/* the network thread is far behind; it resends what is not acked */
 	pad_queue[h % PAD_QUEUE].has_pad = pad != NULL;
@@ -166,29 +193,79 @@ void so_client_log_holds(void)
 	hold_max_us[0] = hold_max_us[1] = hold_long[0] = hold_long[1] = 0;
 }
 
-static void send_queued_pads(void)
+/* The second pad packet (its gap: so_exi.c, echo_steer): each pad packet goes out a second time, that long after the first. Slippi's time sync
+ * takes a sample from every pad packet (when it came, less half the ping, is when its newest frame was
+ * sent), and the ping it uses holds this console's slow ack (2.3 to 5 ms; a PC's: 0.05): the opponent
+ * takes the Wii for half of that ahead of where it is and runs ahead to match, and the Wii's inputs
+ * reach it late by as much. A second packet later by D moves the opponent's estimate by D/2 (the mean
+ * of the middle third of its last 30 samples), with nothing false in it: a pad sent again. 2026-11-21,
+ * two Dolphins, one acking 5 ms late: the other rolled back 1272 times a minute; with the echo at 5 ms
+ * 966, at 10 ms 10. On the Wii, 2 games each (rollbacks a minute of the PC, and how much later than the
+ * PC's own the Wii's input for a frame left): at 70 ms of ping 1487 and 1.8 ms without, 692 and -0.2 ms
+ * at 5 ms, 106 and -3.3 ms at 8 ms; at 78 ms 2022 and 2.9 ms without, 1343 and 0.1 ms at 5 ms; at 100 ms
+ * 4.3 ms without and 0.1 ms at 5 ms, the PC's rollbacks of two frames 1794 -> 442. The rollbacks move to
+ * the Wii (it predicted every frame at 70 ms, no frame late). 5 ms: level with the opponent, as a PC is.
+ * SO_ECHO_PING_MS (so_pads.h): only at this ping or more. Below about 58 ms a PC at 2 delay frames has no rollbacks
+ * to lose on a steady connection (none at 54 ms, 176 a minute at 61 without the echo, 8 with), and with 8 ms between
+ * them a Wii at 1 delay frame predicted more for nothing (at 30 ms: on 70% of frames against 20%), and with 3 still
+ * (at 46 ms: 51% against 28%, J1227-050). On an unsteady one (SoPingMid) a pad late or lost is made good by the second
+ * at any ping: 13 to 33 ms each way, the PC's rollbacks 150 to 210 a minute without, 91 with (J1227-049). */
+#define ECHOES 6
+static struct { u64 due_us; s32 frame; } echoes[ECHOES];	/* the next due first; two may be due after the next frame's */
+static u32 echo_n;
+
+static void echo_add(s32 frame, u64 due_us)
 {
+	u32 at = echo_n;
+	if (echo_n == ECHOES)
+		return;
+	for (; at && echoes[at - 1].due_us > due_us; at--)
+		echoes[at] = echoes[at - 1];
+	echoes[at].due_us = due_us;
+	echoes[at].frame = frame;
+	echo_n++;
+}
+
+static void echo_plan(s32 frame)
+{
+	u32 again = so_exi_echo_again();	/* a third, this long after (so_pads.h, so_echo_pull) */
+	u32 gap = again || so_np_ping_us(0) >= SO_ECHO_PING_MS * 1000u || so_np_ping_mid()->unsteady ? so_exi_echo_gap(frame) : 0;
+	u64 due = so_time_us() + gap;
+	if (gap)
+		echo_add(frame, due);
+	if (gap && again)
+		echo_add(frame, due + again);
+}
+
+/* 1: a pad of the game's went. */
+static int send_queued_pads(void)
+{
+	int sent = 0;
 	while (pad_queue && pad_tail != pad_head) {
 		u32 t = pad_tail;
 		u32 waited = (u32)(so_time_us() - pad_queue[t % PAD_QUEUE].queued_us);
 		if (so_np_status() == SO_NP_CONNECTED) {
 			u64 t0 = so_time_us();
-			u32 took;
 			if (pad_queue[t % PAD_QUEUE].has_pad == 2)
 				so_np_send_suggestion(pad_queue[t % PAD_QUEUE].pad.frame, pad_queue[t % PAD_QUEUE].pad.checksum,
 					pad_queue[t % PAD_QUEUE].pad.pad);
 			else
+			{
+				if (pad_queue[t % PAD_QUEUE].has_pad == 1)
+					so_socket_trace_pad(1, pad_queue[t % PAD_QUEUE].queued_us, t0);
 				so_np_send_pad(pad_queue[t % PAD_QUEUE].has_pad ? &pad_queue[t % PAD_QUEUE].pad : NULL);
-			took = (u32)(so_time_us() - t0);
-			pad_send_sum += took;
-			pad_send_n++;
-			if (took > pad_send_max)
-				pad_send_max = took;
+				so_socket_trace_pad(0, 0, 0);
+				sent |= pad_queue[t % PAD_QUEUE].has_pad == 1;
+				if (pad_queue[t % PAD_QUEUE].has_pad)
+					echo_plan(pad_queue[t % PAD_QUEUE].pad.frame);
+			}
+			pad_send_note((u32)(so_time_us() - t0));
 		}
 		if (waited > pad_latency_max)
 			pad_latency_max = waited;
 		pad_tail = t + 1;
 	}
+	return sent;
 }
 
 static int online_state(void)
@@ -319,7 +396,7 @@ static void begin_search(void)
 	so_socket_flush();
 	SO_TRACE(SO_THREAD_NET);
 	SO_STEP("mm resolve");
-	so_mutex_unlock(&c.lock);
+	so_client_unlock();
 	/* Wired only: over Wi-Fi an IOS send takes 13-18 ms, and the opponent gets
 	 * every input late (so_socket.h). */
 	res = on_wifi(0) ? -100 : server ? 0 : so_resolve(host, &server);
@@ -342,7 +419,7 @@ static void begin_search(void)
 		else
 			so_log("client: STUN lookup failed, the service will use the address it observes");
 	}
-	so_mutex_lock(&c.lock);
+	so_client_lock();
 	SO_TRACE(SO_THREAD_NET);
 	if (c.cancel_requested || c.search_requested)
 		return;	/* superseded while resolving */
@@ -574,10 +651,24 @@ void so_client_log_tick(void)
  * no more network (so_client_close). */
 static volatile int stopping, stopped_io, closing, closed, flush_asked;
 
+static s32 net_tid = -1;
+static u8 net_base;
+void so_client_lock(void);
+void so_client_unlock(void);
+
 static u32 NetworkThread(void *unused)
 {
 	u64 now;
 	(void)unused;
+	/* online_net_priority under the usual: this thread's work below IOS's network module (its
+	 * sendto 1.9 -> 1.3 ms, 2026-11-21), and at the usual priority while it holds the client's
+	 * lock, which the game's polls wait for (a holder below IOS kept them up to 4.4 ms). Started
+	 * at the usual one: a thread may not go above the priority it began with. */
+	net_tid = (s32)thread_get_id();
+	if (c.config.online_net_priority && c.config.online_net_priority < NET_THREAD_PRIORITY) {
+		net_base = c.config.online_net_priority;
+		thread_set_priority(net_tid, net_base);
+	}
 	for (;;) {
 		if (stopping && !stopped_io) {
 			so_logfile_service(1, 1);	/* (the card's last write: the game is over) */
@@ -590,9 +681,9 @@ static u32 NetworkThread(void *unused)
 			flush_asked = 0;
 		}
 		if (closing) {
-			so_mutex_lock(&c.lock);
+			so_client_lock();
 			stop_all();	/* the opponent is told */
-			so_mutex_unlock(&c.lock);
+			so_client_unlock();
 			forward_logs(1);
 			so_socket_close();
 			closed = 1;
@@ -603,12 +694,18 @@ static u32 NetworkThread(void *unused)
 		if (c.state == SO_CLIENT_SEARCHING || c.state == SO_CLIENT_CONNECTING ||
 		    c.state == SO_CLIENT_CONNECTED || c.state == SO_CLIENT_DISCONNECTED)
 			wait = so_np_wait_hint_us(SERVICE_US);
+		if (echo_n) {
+			u64 t = so_time_us(), due = echoes[0].due_us;
+			u32 left = due > t ? (u32)(due - t) : 1;
+			if (!wait || left < wait)
+				wait = left;
+		}
 		SO_TRACE(SO_THREAD_NET);
 		if (wait)
 			so_event_wait(&c.wake, wait);
 
 		SO_TRACE(SO_THREAD_NET);
-		so_mutex_lock(&c.lock);
+		so_client_lock();
 		if (c.cancel_requested) {
 			c.cancel_requested = 0;
 			stop_all();
@@ -627,7 +724,21 @@ static u32 NetworkThread(void *unused)
 		SO_TRACE(SO_THREAD_NET);
 		{
 			u64 t0 = so_time_us(), t1, t2;
-			send_queued_pads();	/* first: they are the game's inputs */
+			if (send_queued_pads() && c.state == SO_CLIENT_CONNECTED && !so_socket_pending()) {	/* first: they are the game's inputs */
+				/* (and nothing else now: the sender's thread and IOS's network module are below this one, and
+				 * what follows here kept the pad from them for some 0.5 ms. ENet's timers can wait 5 ms.) */
+				note_hold(0, so_time_us() - t0);
+				so_client_unlock();
+				continue;
+			}
+			if (echo_n && so_time_us() >= echoes[0].due_us) {
+				s32 frame = echoes[0].frame;
+				u32 i;
+				echo_n--;
+				for (i = 0; i < echo_n; i++)
+					echoes[i] = echoes[i + 1];
+				so_np_echo_pad(frame);
+			}
 			t1 = so_time_us();
 			step();
 			so_rkj_service(&c.config);	/* (Ranked's worker: the player's rank, its reports, its rank, its uploads) */
@@ -638,7 +749,7 @@ static u32 NetworkThread(void *unused)
 			note_hold(0, t1 - t0);
 			note_hold(1, t2 - t1);
 		}
-		so_mutex_unlock(&c.lock);
+		so_client_unlock();
 
 		forward_logs(0);
 		if (stopping)
@@ -673,7 +784,7 @@ int so_client_init(void)
 	arena = so_platform_arena(&arena_size);
 	if (so_alloc_init(arena, arena_size) < 0)
 		return -1;
-	if (so_mutex_init(&c.lock) < 0 || so_event_init(&c.wake) < 0)
+	if (so_mutex_init(&c.lock) < 0 || so_event_init(&c.wake) < 0 || so_main_loop_init() < 0)
 		return -2;
 	pad_queue = (QueuedPad *)so_malloc(PAD_QUEUE * sizeof(QueuedPad));
 	SO_PHASE("init socket");
@@ -710,12 +821,12 @@ int so_client_init(void)
 
 	SO_PHASE("init threads");
 	if (so_thread_start(NetworkThread, NULL, &__slippi_online_stack_addr, (u32)(size_t)&__slippi_online_stack_size,
-			c.config.online_net_priority ? c.config.online_net_priority : NET_THREAD_PRIORITY) < 0)
+			c.config.online_net_priority > NET_THREAD_PRIORITY ? c.config.online_net_priority : NET_THREAD_PRIORITY) < 0)
 		return -4;
 
-	so_mutex_lock(&c.lock);
+	so_client_lock();
 	set_state(res == 0 ? SO_CLIENT_IDLE : SO_CLIENT_OFF);
-	so_mutex_unlock(&c.lock);
+	so_client_unlock();
 	SO_PHASE(res < 0 ? "no account" : "idle");
 	if (res < 0)
 		return -5;
@@ -951,7 +1062,7 @@ static int on_wifi(int quiet)
 
 void so_client_find_match(const SoSearch *search)
 {
-	so_mutex_lock(&c.lock);
+	so_client_lock();
 	c.game_asked = 1;
 	if (c.state != SO_CLIENT_OFF && search->mode == SO_MODE_RANKED && so_config_ranked_refused(&c.config, &c.user)) {
 		/* Ranked with settings or an account it may not play with (so_config_ranked_refused: a release
@@ -974,13 +1085,13 @@ void so_client_find_match(const SoSearch *search)
 		c.error[0] = '\0';
 		set_state(SO_CLIENT_SEARCHING);
 	}
-	so_mutex_unlock(&c.lock);
+	so_client_unlock();
 	so_event_signal(&c.wake);
 }
 
 void so_client_cancel(void)
 {
-	so_mutex_lock(&c.lock);
+	so_client_lock();
 	if (c.state != SO_CLIENT_OFF) {
 		c.cancel_requested = 1;
 		c.search_requested = 0;
@@ -988,7 +1099,7 @@ void so_client_cancel(void)
 		 * thread tears down. */
 		set_state(SO_CLIENT_IDLE);
 	}
-	so_mutex_unlock(&c.lock);
+	so_client_unlock();
 	so_event_signal(&c.wake);
 }
 
@@ -1004,19 +1115,19 @@ const char *so_client_beacon(void)
 
 void so_client_apply_settings(const char *text, u32 len)
 {
-	so_mutex_lock(&c.lock);
+	so_client_lock();
 	so_config_parse(&c.config, text, len);
 	so_step_pause_us = (u32)c.config.diag_step_pause_ms * 1000;
-	so_mutex_unlock(&c.lock);
+	so_client_unlock();
 }
 
 int so_client_open_socket(u16 *port)
 {
 	int res;
-	so_mutex_lock(&c.lock);
+	so_client_lock();
 	res = open_session_socket();
 	*port = c.port;
-	so_mutex_unlock(&c.lock);
+	so_client_unlock();
 	return res;
 }
 
@@ -1069,9 +1180,9 @@ SoClientState so_client_state(void)
 
 void so_client_error(char *out, int size)
 {
-	so_mutex_lock(&c.lock);
+	so_client_lock();
 	strlcpy(out, c.state == SO_CLIENT_ERROR ? c.error : "", size);
-	so_mutex_unlock(&c.lock);
+	so_client_unlock();
 }
 
 const SoMatchResult *so_client_match(void)
@@ -1081,10 +1192,19 @@ const SoMatchResult *so_client_match(void)
 
 void so_client_lock(void)
 {
+	if (net_base && (s32)thread_get_id() == net_tid)
+		thread_set_priority(net_tid, NET_THREAD_PRIORITY);
 	so_mutex_lock(&c.lock);
+}
+
+int so_client_try_lock(void)
+{
+	return so_mutex_try(&c.lock);
 }
 
 void so_client_unlock(void)
 {
 	so_mutex_unlock(&c.lock);
+	if (net_base && (s32)thread_get_id() == net_tid)
+		thread_set_priority(net_tid, net_base);
 }

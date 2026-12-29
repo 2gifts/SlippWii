@@ -21,13 +21,11 @@ EVENTS = re.compile(r'PERF rb E([ 0-9a-f]*)\|([ 0-9a-f]*)')
 
 
 def describe(kind, a, b):
-    return {0: (f'frames {"start" if a == 0xFE else "stop"} ending a line early, at frame {b}' if a in (0xFD, 0xFE) else
-                f'late retrace: vi_retrace called from {b:08x}' if a == 0xFA else
+    return {0: (f'late retrace: vi_retrace called from {b:08x}' if a == 0xFA else
                 f'  PI cause {b >> 16:04x} mask {b & 0xFFFF:04x} (PE finish 0x400, VI 0x100)' if a == 0xF8 else
                 f'  VI at {["load in","load out","capture in"][a-0xF5]}: line {b>>16} DI0..3 {b&1}{b>>1&1}{b>>2&1}{b>>3&1} PI VI cause {b>>4&1} mask {b>>5&1} EE {b>>6&1}' if a in (0xF5,0xF6,0xF7) else
                 f'late retrace: VI line {b & 0x7FF} as vi_retrace began, path {b >> 16}' if a == 0xF9 else
                 f'pad read now {b} us before the retrace' if a == 0xF4 else
-                f'nudge over: {b >> 16} frames ended a line early, the pad read at least {b & 0xFFFF} us early' if a == 0xF3 else
                 (f'late retrace interrupted at {b:08x}' if a == 0xFC else f'late retrace: VI line {b >> 16 & 0x7FF} at its interrupt{" (through)" if b >> 31 else ""}, {b & 0xFFFF} us after the AI') if a in (0xFB, 0xFC) else
                 f'  saved {b >> 16} end {b & 0xFFFF}' if a == 0xFF else
                 f'poll {b >> 16}: game at {b & 0xFFFF}, active {a & 1} load {a >> 1 & 1} busy {a >> 2 & 1} EE {a >> 3 & 1} queue {a >> 4 & 7} nested {a >> 7}'),

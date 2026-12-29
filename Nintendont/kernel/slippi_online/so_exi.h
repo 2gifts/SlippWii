@@ -45,6 +45,10 @@ void so_exi_after_ack(void);
 void so_exi_scratch_boot(void);
 /* 1: the game's next poll is about due, so the main loop should not sleep. */
 int so_exi_poll_due(void);
+u32 so_exi_loop_nap(u32 usual_us);
+/* EXI.c: the ticks for which it is to look at nothing but the game's next command, which comes about now (0: none). */
+u32 so_exi_watch(void);
+u32 so_exi_pad_soon_us(void);	/* so_hw_pad_soon, in a game */
 int so_exi_file_busy(void);	/* main.c: a file load in a game: no sleep */
 /* DI.c: a disc read's data has been copied into the game's memory (by this kernel: the game's CPU,
  * and so the rollback engine's page table, sees no write) */
@@ -101,6 +105,8 @@ int so_exi_game_running(void);
 /* Every player has picked: the game's files are about to load (until its first poll) */
 int so_exi_game_coming(void);
 int so_exi_in_match(void);
+u32 so_exi_echo_gap(s32 frame);	/* so_client.c: the gap of the frame's second pad packet, in microseconds (0: none) */
+u32 so_exi_echo_again(void);	/* and a third's after it (0: none) */
 
 /* ---- Ranked (so_exi_ranked.h; docs/RANKED_PLAN.md tasks 12-15) ---------------------------------
  * The device's Ranked state, on the online heap from the first call (a failed allocation is NULL,

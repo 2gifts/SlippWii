@@ -154,7 +154,10 @@ typedef s8 err_t;
  */
 #define MEM_SIZE				(64*1024)
 
-#define PBUF_POOL_NUM			(HCI_HOST_MAX_NUM_ACL*MAX_NUM_CLIENTS)
+/* SlippWii: a GameCube has four ports, so 4 pads' worth (it was MAX_NUM_CLIENTS, 6). The controller never has
+ * more than HCI_HOST_MAX_NUM_ACL packets out in all, and each is handled and freed before the next read: this
+ * is still four times that. The 68 KB are the kernel's code's (kernel.ld). */
+#define PBUF_POOL_NUM			(HCI_HOST_MAX_NUM_ACL*4)
 #define PBUF_POOL_BUFSIZE		HCI_HOST_ACL_MAX_LEN
 
 #define PBUF_ROM_NUM			45

@@ -222,7 +222,11 @@ void so_socket_set_rx_hook(void (*hook)(const u8 *data, u32 len, u32 addr, u16 p
 
 /* (the Wii's goes ahead of its sender's queue; here every send goes at once. Its own sendto: send_on's
  * buffer is the main thread's, and this comes from the receive thread.) */
-int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len)
+u8 *so_socket_pad_begin(void) { return NULL; }
+u32 so_socket_urgent_take(u8 *out, u32 from) { return 0; }
+void so_socket_pad_end(u32 addr, u16 port, u32 len, u64 from_us) { (void)addr; (void)port; (void)len; (void)from_us; }
+
+int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len, u32 hold_us)
 {
 	struct sockaddr_in to;
 	int n;
@@ -301,6 +305,23 @@ int so_socket_experiment_async_send(u32 addr, u16 port, const void *data, u32 le
 void so_socket_stats_peek(SoSocketStats *out)
 {
 	*out = stats;
+}
+
+int so_socket_urgent_busy(void)
+{
+	return 0;
+}
+
+void so_socket_trace_pad(int active, u64 t0_us, u64 t1_us)
+{
+	(void)active;
+	(void)t0_us;
+	(void)t1_us;
+}
+
+void so_socket_take_send_stages(SoSendStages *out)
+{
+	so_send_stages_reset(out);
 }
 
 void so_socket_set_control(u32 host, void (*on_exit)(void))

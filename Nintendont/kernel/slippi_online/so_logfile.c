@@ -267,9 +267,9 @@ static int open_file(void)
 		n += so_snprintf(lf.chunk + n, CHUNK - n, "VERDICT %s\n", lf.r->verdict);
 	n += so_platform_info(lf.chunk + n, (int)(CHUNK - n));
 	if (config)
-		n += so_snprintf(lf.chunk + n, CHUNK - n, "online: delay %u, rollback %u, direct %u (under %u ms), background saves %u, "
+		n += so_snprintf(lf.chunk + n, CHUNK - n, "online: delay %u, rollback %u, direct %u (under %u ms), "
 			"input wait %u ms\n", (unsigned)config->delay, (unsigned)config->rollback, (unsigned)config->rollback_direct,
-			(unsigned)config->rollback_direct_ping_ms, (unsigned)config->rollback_bg_saves, (unsigned)config->rollback_wait_ms);
+			(unsigned)config->rollback_direct_ping_ms, (unsigned)config->rollback_wait_ms);
 	{
 		u32 failed, slow;
 		SoAllocStats mem;

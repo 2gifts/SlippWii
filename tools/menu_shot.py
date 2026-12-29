@@ -12,7 +12,7 @@ saved as build/menu/row-ROW.png. The settings shown are the ones on the Wii's SD
 The loader must be one with SlippWiiMenuTest in its device selection too (after 2026-11-10): an
 older one waits there for a button.
 
-The capture device is the one the sweeps use (ffmpeg, DirectShow "AV TO USB2.0").
+The capture card is the one the sweeps use (tools/sweep/capture_card.py: the one plugged in, or --capture-card).
 """
 import argparse
 import os
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools/sweep'))
 import wii_boot  # noqa: E402
-import decode_marker  # noqa: E402
+import capture_card  # noqa: E402
 
 
 def hbc(wii_ip, timeout_s):
@@ -46,11 +46,13 @@ def main():
     ap.add_argument('--wii-ip', default=os.environ.get('SLIPPWII_WII_IP'), required=not os.environ.get('SLIPPWII_WII_IP'))
     ap.add_argument('--rows', type=int, nargs='+', default=[0], help='the cursor rows to show (0: the first setting)')
     ap.add_argument('--dol', default=str(ROOT / 'Nintendont/loader/loader.dol'), help='the loader to boot (as tools/build.sh makes it)')
-    ap.add_argument('--device', default='AV TO USB2.0', help='the capture device (DirectShow name)')
+    ap.add_argument('--capture-card', default='auto', choices=['auto', *capture_card.CARDS],
+                    help='the capture card (tools/sweep/capture_card.py); auto takes the one plugged in')
     args = ap.parse_args()
     out = ROOT / 'build/menu'
     out.mkdir(parents=True, exist_ok=True)
     dol = Path(args.dol).read_bytes()
+    _, card = capture_card.pick(args.capture_card)
     for row in args.rows:
         if hbc(args.wii_ip, 60) is None:
             sys.exit('the Homebrew Channel does not answer')
@@ -60,9 +62,8 @@ def main():
             s.sendall(data)
         time.sleep(20)
         png = out / f'row-{row}.png'
-        r = subprocess.run([decode_marker.FFMPEG, '-y', '-loglevel', 'error', '-f', 'dshow', '-rtbufsize', '100M',
-                            '-vcodec', 'mjpeg', '-video_size', '720x480', '-framerate', '25', '-i', f'video={args.device}',
-                            '-frames:v', '1', '-update', '1', str(png)], capture_output=True, text=True)
+        r = subprocess.run(capture_card.still_cmd(card, png, '-frames:v', '1', '-update', '1'),
+                           capture_output=True, text=True)
         print(f'row {row}: {png}' if png.exists() and not r.returncode else f'row {row}: no picture ({r.stderr.strip()[-200:]})')
         time.sleep(22)  # (the loader leaves by itself)
     back = hbc(args.wii_ip, 60)

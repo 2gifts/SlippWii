@@ -12,7 +12,8 @@ For games that reach the timer: "timer_s" seconds in the rounds of the bit mask
 ledge grab limit in those of "over_limit" (one mask per port), and without
 tools/text_args/ in those of "no_text_fix_rounds". "mode": the Online Play option the
 bot chooses (3 Teams, 4 Party; Direct without it). "team": in Teams, how often the bot presses
-Slippi's team button (0 stays red, 1 blue, 2 green).
+Slippi's team button (0 stays red, 1 blue, 2 green). "hands_off": in a game the controller in the port
+plays, not the bot, which still plays the menus and quits the game.
 Both sides need the same values, or they drift apart.
 
 "mode": "ranked" (test builds only): the Ranked bot (autoplay.c built with AP_RANKED). It chooses
@@ -26,6 +27,7 @@ player ("G"), its opponent ("H") or both ("B") over Ranked's ledge grab limit at
 autoplay.c ledge_over; Slippi's rule then gives the game to the player not over it, or to stocks and percent when
 both are, a tie here) or
 "" (the random bot). Only the first game's character is chosen (on the CSS): the set keeps it.
+"play_s" (Ranked only, optional): seconds both bots play before the one that loses goes off the stage.
 "dwell" (Ranked only, optional): per game, how the bot takes its GameSetup steps: "" at once, "first" or
 "later" after a player's pause before each step (autoplay.c dwell_polls; a tiebreak's are "").
 
@@ -59,7 +61,7 @@ def build_blob(small=False, ranked=False):
     """`small`: built for size, 320 bytes less (it then runs a few instructions longer in each PADRead).
     `ranked`: the Ranked bot (AP_RANKED: what only Direct, Teams and the test modes use is left out)."""
     return pic_code.build(HERE / 'glue.s', [HERE / 'autoplay.c'], start='.ap_start', tail='.ap_tail', size=small,
-                          defines=['AP_RANKED'] if ranked else ())
+                          defines=(['AP_RANKED'] if ranked else []) + (['AP_SMALL'] if small else []))
 
 
 def ranked_stage_byte(stage_id):
@@ -75,7 +77,7 @@ def fill(blob, offset, plan, port, lras_s, seed):
     rounds = plan['rounds'][:64]
     if ranked and len(plan['rounds']) > 64:
         raise SystemExit('a Ranked plan has at most 64 games')
-    data = struct.pack('>IBBBBff', 0x4155544F, port, len(rounds), 0 if ranked else lras_s, seed, 1.0, 0.5)
+    data = struct.pack('>IBBBBff', 0x4155544F, port, len(rounds), plan.get('play_s', 0) if ranked else lras_s, seed, 1.0, 0.5)
     data += b''.join(struct.pack('>BB', r[0], ranked_stage_byte(r[1]) if ranked else r[1])
                      for r in rounds).ljust(128, b'\0')
     blob[offset:offset + len(data)] = data
@@ -86,20 +88,27 @@ def fill(blob, offset, plan, port, lras_s, seed):
                                                0 if ranked else plan.get('mode', 0)))
     blob[offset + 0xC6] = plan.get('team', 0)
     blob[offset + 0xC7] = plan.get('grabby', 0)
-    blob[offset + 0xC8] = 1 if ranked else 0  # (Ranked's explicit selector: mode 0 is Direct)
-    blob[offset + 0xC9] = 0xFF
-    outcome = bytearray(16)
-    for i, r in enumerate(rounds if ranked else ()):
-        outcome[i >> 2] |= OUTCOMES[r[2] if len(r) > 2 else ''] << (i & 3) * 2
-    blob[offset + 0xCC:offset + 0xDC] = outcome
-    ledge = bytearray(16)
-    for i, r in enumerate(rounds if ranked else ()):
-        ledge[i >> 2] |= LEDGE.get(r[2] if len(r) > 2 else '', 0) << (i & 3) * 2
-    blob[offset + 0xF0:offset + 0x100] = ledge
-    dwell = bytearray(16)
-    for i, d in enumerate(plan.get('dwell', [])[:64] if ranked else ()):
-        dwell[i >> 2] |= DWELLS[d] << (i & 3) * 2
-    blob[offset + 0xDC:offset + 0xEC] = dwell
+    if ranked:
+        blob[offset + 0xC8] = 1 if ranked else 0  # (Ranked's explicit selector: mode 0 is Direct)
+        blob[offset + 0xC9] = 0xFF
+        outcome = bytearray(16)
+        for i, r in enumerate(rounds if ranked else ()):
+            outcome[i >> 2] |= OUTCOMES[r[2] if len(r) > 2 else ''] << (i & 3) * 2
+        blob[offset + 0xCC:offset + 0xDC] = outcome
+        ledge = bytearray(16)
+        for i, r in enumerate(rounds if ranked else ()):
+            ledge[i >> 2] |= LEDGE.get(r[2] if len(r) > 2 else '', 0) << (i & 3) * 2
+        blob[offset + 0xF0:offset + 0x100] = ledge
+        dwell = bytearray(16)
+        for i, d in enumerate(plan.get('dwell', [])[:64] if ranked else ()):
+            dwell[i >> 2] |= DWELLS[d] << (i & 3) * 2
+        blob[offset + 0xDC:offset + 0xEC] = dwell
+    else:
+        blob[offset + 0xC8] = plan.get('shieldy', 0)
+        blob[offset + 0xC9] = plan.get('hands_off', 0)
+        blob[offset + 0xCA] = plan.get('clock', 0)
+        blob[offset + 0xD8] = plan.get('hand', 0)
+        blob[offset + 0xD9] = plan.get('hand_polls', 0)
 
 
 def c2(code):

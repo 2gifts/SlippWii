@@ -72,12 +72,15 @@ static void on_stall(SoMq *q, s32 frame, u64 time_us)
 static int on_interval(SoMq *q, s32 frame, u64 time_us)
 {
 	const u64 expected = (u64)FRAME_TIME_US * INTERVAL_FRAMES;
-	u32 depth_sum = q->depth_sum, samples = q->depth_samples;
+	u32 samples = q->depth_samples;
+	u64 depth_us = (u64)q->depth_sum * FRAME_TIME_US;
+	u32 ahead_us = q->ahead_us < depth_us ? q->ahead_us : (u32)depth_us;
 	u32 events = q->interval_stall_events, stalled = q->interval_stalled_passes;
 	u64 start = q->interval_start_us, elapsed;
 	int late = frame > LATE_GAME_FRAME, t[SO_MQ_SIGNALS], change, i;
 
-	q->depth_sum = q->depth_samples = 0;
+	depth_us -= ahead_us;
+	q->depth_sum = q->depth_samples = q->ahead_us = 0;
 	q->interval_stall_events = q->interval_stalled_passes = 0;
 	q->interval_start_us = time_us;
 	if (!q->clock_started) {	/* the first boundary only starts the clock */
@@ -89,7 +92,7 @@ static int on_interval(SoMq *q, s32 frame, u64 time_us)
 		samples = 1;
 
 	t[SO_MQ_TIME] = tier_of(elapsed > expected ? elapsed - expected : 0, expected, overrun_tiers, late);
-	t[SO_MQ_DEPTH] = tier_of(depth_sum, samples, depth_tiers, late);
+	t[SO_MQ_DEPTH] = tier_of(depth_us, (u64)samples * FRAME_TIME_US, depth_tiers, late);
 	t[SO_MQ_STALLS] = events ? 2 : stalled ? 1 : 0;
 	q->signal[SO_MQ_TIME] = (s8)tier_debt(t[SO_MQ_TIME]);
 	q->signal[SO_MQ_DEPTH] = (s8)tier_debt(t[SO_MQ_DEPTH]);
@@ -105,13 +108,14 @@ static int on_interval(SoMq *q, s32 frame, u64 time_us)
 
 	q->change = (s8)change;
 	q->time_pct = (u16)(elapsed * 100 / expected > 0xFFFF ? 0xFFFF : elapsed * 100 / expected);
-	q->depth_x100 = (u16)((u64)depth_sum * 100 / samples);
+	q->depth_x100 = (u16)(depth_us * 100 / (samples * FRAME_TIME_US));
 	q->last_stall_events = (u16)events;
 	q->last_stalled_passes = (u16)stalled;
 	q->intervals++;
 	for (i = 0; i < SO_MQ_SIGNALS; i++)
 		q->tiers[i][t[i]]++;
-	q->game_depth_sum += depth_sum;
+	q->game_depth_us += depth_us;
+	q->game_ahead_us += ahead_us;
 	q->game_depth_samples += samples;
 	if (q->debt > q->max_debt)
 		q->max_debt = q->debt;
@@ -121,6 +125,12 @@ static int on_interval(SoMq *q, s32 frame, u64 time_us)
 		return 2;
 	}
 	return 1;
+}
+
+void so_mq_ahead(SoMq *q, s32 us)
+{
+	if (us > 0)
+		q->ahead_us += (u32)us;
 }
 
 int so_mq_frame(SoMq *q, s32 frame, u64 time_us, int stalled, s32 latest_remote_frame)

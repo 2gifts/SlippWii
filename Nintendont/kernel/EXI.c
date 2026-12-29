@@ -717,6 +717,25 @@ void SlippiOnlineReplayData( void )
 		SlippiMemoryWrite(data, len);
 }
 
+// Slippi Online: the game's next command, taken as it comes while it is about to (so_exi_watch): 1 if one was
+int EXIWatch( void )
+{
+	u32 ticks = so_exi_watch(), from = read32(HW_TIMER);
+	if (!ticks || EXI_IRQ)
+		return 0;
+	do
+	{
+		_ahbMemFlush(1);	// (as before each pass: what the game wrote does not show without it)
+		sync_before_read((void*)EXI_BASE, 0x20);
+		if (read32(EXI_CMD_0) & 0xFF000000)
+		{
+			EXIUpdateRegistersNEW();
+			return 1;
+		}
+	} while (read32(HW_TIMER) - from < ticks);
+	return 0;
+}
+
 void EXIUpdateRegistersNEW( void )
 {
 	if( EXI_IRQ == true )//still working
@@ -725,8 +744,10 @@ void EXIUpdateRegistersNEW( void )
 	//u32 chn, dev, frq, ret, data, len, mode;
 	u32 chn, dev, ret, data, len, mode;
 	u8 *ptr;
+	u32 command;
+next:
 	sync_before_read((void*)EXI_BASE, 0x20);
-	u32 command = read32(EXI_CMD_0);
+	command = read32(EXI_CMD_0);
 
 	if( command & 0xFF000000 )
 	{
@@ -776,6 +797,22 @@ void EXIUpdateRegistersNEW( void )
 				write32( EXI_CMD_1, ret );
 				write32( EXI_CMD_0, 0 );
 				sync_after_write((void*)EXI_BASE, 0x20);
+
+				// Slippi Online: what the game selects its device for comes a few
+				// microseconds later. Taken now: the loop's sleep and its next pass
+				// were a second wait in each of the game's commands, with the game
+				// at a standstill.
+				if (chn == 1 && !slippi_use_port_a && so_exi_online_mode())	// (whether or not there is a card there)
+				{
+					u32 from = read32(HW_TIMER);
+					while (read32(HW_TIMER) - from < 40)	// 21 us
+					{
+						_ahbMemFlush(1);
+						sync_before_read((void*)EXI_BASE, 0x20);
+						if (read32(EXI_CMD_0) & 0xFF000000)
+							goto next;
+					}
+				}
 			} break;
 			case 0x11:	// EXI_Imm( s32 nChn, void *pData, u32 nLen, u32 nMode, EXICallback tc_cb );
 			{

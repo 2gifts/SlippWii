@@ -11,8 +11,8 @@
 #include "so_prefetch_tables.h"
 
 /* The engine's scratch (rollback.c RB_SCRATCH, so_platform.h): its tables
- * and rings take the first 0x50000; the page copies, the rest. */
-#define PF_BASE (0x11570000u + 0x60000u)
+ * and rings take the first 0x70000 (STORES_AT); the page copies, the rest. */
+#define PF_BASE (0x11570000u + 0x70000u)
 #define PF_END (0x11570000u + SO_PPC_SCRATCH_SIZE)
 #define PF_FST_MAX 0x10000	/* Melee's: 0x7529 */
 #define PF_FILES 64

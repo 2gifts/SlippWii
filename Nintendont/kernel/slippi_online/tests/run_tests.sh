@@ -14,11 +14,11 @@ for NEXT in 0 1; do
 # (the second also as a Ranked test build's, SO_RANKED_HOST_TEST: so_config_test_build; the first as a release's)
 RANKED_TEST=
 if [ $NEXT = 1 ]; then RANKED_TEST=-DSO_RANKED_HOST_TEST; fi
-${CC:-gcc} -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror -DSO_LOGFILE_TEST -DSO_SLIPPI_NEXT=$NEXT $RANKED_TEST \
+${CC:-gcc} -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror -DSO_LOGFILE_TEST -DENET_IOS -DSO_SLIPPI_NEXT=$NEXT $RANKED_TEST \
 	-fsanitize=undefined -fsanitize-trap=undefined -pthread \
-	-I"$HERE/shim" -I"$HERE" -I"$SRC" -I"$SRC/../../loader/include" \
-	"$HERE/test_main.c" "$HERE/test_mq.c" "$HERE/test_next.c" "$HERE/test_suggest.c" "$HERE/test_ranked.c" "$HERE/test_disc.c" "$HERE/host_platform.c" "$HERE/test_np_ranked.c" "$HERE/test_report.c" "$HERE/test_http.c" "$HERE/test_rank.c" "$HERE/test_replay.c" "$HERE/test_exi_ranked.c" "$HERE/inflate.c" "$HERE/test_iso_cache.c" "$HERE/test_ranked_job.c" \
-	"$SRC/so_util.c" "$SRC/so_json.c" "$SRC/so_alloc.c" "$SRC/so_config.c" "$SRC/so_pads.c" "$SRC/so_mm_msg.c" "$SRC/so_text.c" "$SRC/so_files.c" "$SRC/so_logfile.c" "$SRC/so_mq.c" "$SRC/so_stun.c" "$SRC/so_suggest.c" "$SRC/so_ranked.c" "$SRC/so_ws_frame.c" "$SRC/so_disc.c" "$SRC/so_np_ranked.c" "$SRC/so_report.c" "$SRC/so_http.c" "$SRC/so_ws.c" "$SRC/so_rank.c" "$SRC/so_gzip.c" "$SRC/so_replay_reader.c" "$SRC/so_ranked_replay.c" "$SRC/so_ranked_upload.c" "$SRC/so_exi_ranked.c" "$SRC/so_ranked_send.c" \
+	-I"$HERE/shim" -I"$HERE" -I"$SRC" -I"$SRC/enet/include" -I"$SRC/../../loader/include" \
+	"$HERE/test_main.c" "$HERE/test_mq.c" "$HERE/test_netplay.c" "$HERE/test_next.c" "$HERE/test_suggest.c" "$HERE/test_ranked.c" "$HERE/test_disc.c" "$HERE/host_platform.c" "$HERE/test_np_ranked.c" "$HERE/test_report.c" "$HERE/test_http.c" "$HERE/test_rank.c" "$HERE/test_replay.c" "$HERE/test_exi_ranked.c" "$HERE/inflate.c" "$HERE/test_iso_cache.c" "$HERE/test_ranked_job.c" \
+	"$SRC/so_util.c" "$SRC/so_json.c" "$SRC/so_alloc.c" "$SRC/so_config.c" "$SRC/so_pads.c" "$SRC/so_mm_msg.c" "$SRC/so_text.c" "$SRC/so_files.c" "$SRC/so_logfile.c" "$SRC/so_mq.c" "$SRC/so_sched.c" "$SRC/so_stun.c" "$SRC/so_suggest.c" "$SRC/so_ranked.c" "$SRC/so_ws_frame.c" "$SRC/so_disc.c" "$SRC/so_np_ranked.c" "$SRC/so_report.c" "$SRC/so_http.c" "$SRC/so_ws.c" "$SRC/so_rank.c" "$SRC/so_gzip.c" "$SRC/so_replay_reader.c" "$SRC/so_ranked_replay.c" "$SRC/so_ranked_upload.c" "$SRC/so_exi_ranked.c" "$SRC/so_ranked_send.c" \
 	-o "$OUT/test_main$NEXT" 2>&1
 echo "== SO_SLIPPI_NEXT=$NEXT"
 "$OUT/test_main$NEXT"

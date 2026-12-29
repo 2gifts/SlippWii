@@ -224,6 +224,52 @@ static void test_mq_rule(void)
 	CHECK_INT(q.signal[SO_MQ_DEPTH], -1);
 }
 
+/* This side's own lead is not in the depth: 3 ms of it takes an interval at 2 frames under the threshold,
+ * and none of the rule's other ways out. */
+static void test_mq_own_lead(void)
+{
+	SoMq q;
+	unsigned long long t = 0;
+	int f;
+	so_mq_start(&q, 2);
+	for (f = 1; f <= 270; f++) {
+		so_mq_ahead(&q, 3000);
+		so_mq_frame(&q, f, t += FRAME_US, 0, f - 2);
+	}
+	CHECK_INT(q.change, -1);
+	CHECK_INT(q.depth_x100, 182);
+	/* an interval's leads are its own: with none in the next, 2 frames are 2 */
+	play(&q, 271, 420, FRAME_US, 2, &t);
+	CHECK_INT(q.change, 4);
+	CHECK_INT(q.depth_x100, 200);
+	/* behind the opponent is no lead, and doesn't add to the depth */
+	for (f = 421; f <= 570; f++) {
+		so_mq_ahead(&q, -5000);
+		so_mq_frame(&q, f, t += FRAME_US, 0, f - 2);
+	}
+	CHECK_INT(q.depth_x100, 200);
+	/* a depth with more to it than the lead is judged as ever: 2.2 frames; and more lead than depth is a depth of 0 */
+	for (f = 571; f <= 720; f++) {
+		so_mq_ahead(&q, 3000);
+		so_mq_frame(&q, f, t += FRAME_US, 0, f - (f % 5 < 2 ? 3 : 2));
+	}
+	CHECK_INT(q.depth_x100, 222);
+	CHECK_INT(q.change, 4);
+	for (f = 721; f <= 870; f++) {
+		so_mq_ahead(&q, 3000);
+		so_mq_frame(&q, f, t += FRAME_US, 0, f);
+	}
+	CHECK_INT(q.depth_x100, 0);
+	CHECK_INT(q.change, -1);
+	/* the halts at the rollback limit count whatever the lead */
+	for (f = 0; f < 5; f++) {
+		so_mq_ahead(&q, 8000);
+		so_mq_frame(&q, 900, t += FRAME_US, 1, 892);
+	}
+	play(&q, 901, 1020, FRAME_US, 1, &t);
+	CHECK_INT(q.change, 9);
+}
+
 static unsigned rnd_state;
 static unsigned rnd(unsigned n)
 {
@@ -295,5 +341,6 @@ static void test_mq_against_doubles(void)
 void test_mq(void)
 {
 	test_mq_rule();
+	test_mq_own_lead();
 	test_mq_against_doubles();
 }

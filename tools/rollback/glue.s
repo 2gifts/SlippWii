@@ -15,6 +15,7 @@
 # Position independent (tools/pic_code.py): entry, data, wrapper, helpers,
 # the C, then tail.
 
+	.include "find_engine.inc"		# (ENGINE_SIZE)
 	.section .pic_start, "ax"
 	.globl	_start
 _start:
@@ -38,13 +39,15 @@ _start:
 # struct Engine (rollback.c)
 	.balign	32
 engine:
-	.space 0x320
-# frame_end.s calls this at engine + 0x320
+	.space ENGINE_SIZE
+# frame_end.s calls this at ENGINE_CALLS
 	b	rb_render_built			# (Engine *)
-# heaps_reset.s calls this at engine + 0x324
+# heaps_reset.s calls this at ENGINE_CALLS + 4
 	b	rb_heaps_reset			# (Engine *)
-# trace_hook.s calls this at engine + 0x328
+# trace_hook.s calls this at ENGINE_CALLS + 8
 	b	rb_trace_hook			# (Engine *, which, argument)
+# alloc_short.s calls this at ENGINE_CALLS + 12
+	b	rb_heap_short			# (Engine *, heap descriptor)
 # struct Data (rollback.c)
 data:
 	# Slippi Dolphin's savestate regions (SlippiSavestate.cpp; the heap's
@@ -126,8 +129,9 @@ exi_wrapper:
 # PADRead) to Slippi's TriggerSendInput now goes. A pad already sent to the
 # opponent (Engine.early_valid) takes the place of the one just read. Not when
 # Slippi skipped the read and branched here itself, leaving this address in r12:
-# those are a rollback's inputs. HSD_PadRenewRawStatus's PADStatus[4] is at
-# sp + 0x2C; the volatile registers are free here.
+# those are a rollback's inputs, and the opponent's that came during the rollback
+# go into its answer's predictions first (rb_refresh). HSD_PadRenewRawStatus's
+# PADStatus[4] is at sp + 0x2C; the volatile registers are free here.
 pad_shim:
 	lis	r11, 0x8037
 	ori	r11, r11, 0x6A28
@@ -166,7 +170,7 @@ pad_shim:
 	lis	r11, 0x8037
 	ori	r11, r11, 0x6A28
 	cmplw	r10, r11
-	beq	33f
+	beq	30f
 	lwz	r11, 0x70(r12)			# Engine.early_valid
 	cmpwi	r11, 0
 	beq	38f
@@ -189,6 +193,14 @@ pad_shim:
 	bl	39f
 39:	mflr	r12
 	addi	r12, r12, (engine - 39b)
+	b	33b
+30:	stwu	r1, -0x10(r1)			# a rollback's frame: the opponent's newer inputs
+	mr	r3, r12
+	bl	rb_refresh			# (Engine *)
+	addi	r1, r1, 0x10
+	bl	29f
+29:	mflr	r12
+	addi	r12, r12, (engine - 29b)
 	b	33b
 
 # early_shim: at 0x80019618, fn_800195FC's epilogue, where Slippi's hook branches
@@ -287,10 +299,39 @@ early_shim_at:
 	mtlr	r0
 	blr
 
-# ---- background saves (rollback.c, bg_*) -----------------------------------------
+# idle_shim: Melee's main loop, waiting for the next pad renewal (0x801A4DA8, a bl to
+# lb_800195D0 each time round): that call, then rb_idle, which may start the renewal
+# now for a rollback (rollback.c, early rollback). Nothing volatile is live there.
+idle_shim:
+	mflr	r0
+	stw	r0, 0x4(r1)
+	stwu	r1, -0x10(r1)
+	lis	r12, 0x8001
+	ori	r12, r12, 0x95D0
+	mtctr	r12
+	bctrl
+	bl	46f
+46:	mflr	r3
+	addi	r3, r3, (engine - 46b)
+	bl	rb_idle				# (Engine *)
+	lwz	r0, 0x14(r1)
+	addi	r1, r1, 0x10
+	mtlr	r0
+	blr
+
+	.globl	idle_shim_at
+idle_shim_at:
+	mflr	r0
+	bl	47f
+47:	mflr	r3
+	addi	r3, r3, (idle_shim - 47b)
+	mtlr	r0
+	blr
+
+# ---- pages saved at their first write (rollback.c, wp_*) -------------------------
 
 # dsi_stub: the DSI vector's first instruction (0x300, mtsprg 0, r4) is a ba here
-# while background saves are on. Real mode: only SPRGs (the OS uses SPRG0 alone,
+# in a rollback game. Real mode: only SPRGs (the OS uses SPRG0 alone,
 # here as there). A protection fault is ours, as nothing else protects a page:
 # into dsi_tramp, translation on. Anything else goes on into the OS's vector
 # just past that first instruction, everything as it found it.
@@ -307,7 +348,7 @@ dsi_stub:
 	mtsprg	3, r3				# the faulting instruction
 	mfsrr1	r4				# and its MSR, carried in r4
 	lis	r3, 0				# DSI_STUB_TRAMP (40): dsi_tramp's address, set
-	ori	r3, r3, 0			# at run time (bg_hook)
+	ori	r3, r3, 0			# at run time (wp_hook)
 	mtsrr0	r3
 	mfmsr	r3
 	ori	r3, r3, 0x30			# IR DR
@@ -374,10 +415,10 @@ dsi_tramp:
 	lwz	r3, 0x0C(r3)
 	rfi
 
-# dec_shim: DecrementerExceptionHandler's b to its callback (0x80343E40), while
-# background saves are on: every register is in the context (r4) by then.
-# rb_dec feeds the copies and, while they're going, sets the next tick and goes
-# back to the game itself (OSLoadContext); otherwise on into the callback.
+	.ifdef	RB_TRACE
+# dec_shim (the profiler's, tests): DecrementerExceptionHandler's b to its callback (0x80343E40) while
+# rb_dec looks on: every register is in the context (r4) by then. rb_dec sets the next tick and goes
+# back to the game itself (OSLoadContext), or puts the OS's branch back.
 # (The exception number and context ride in r30 and r31, already saved in the
 # context; seen with them on the stack: the callback given a null context.)
 dec_shim:
@@ -396,6 +437,7 @@ dec_shim:
 	ori	r12, r12, 0x3BC8
 	mtctr	r12
 	bctr
+	.endif
 
 	.globl	dsi_stub_at
 dsi_stub_at:
@@ -415,6 +457,7 @@ dsi_tramp_at:
 	mtlr	r0
 	blr
 
+	.ifdef	RB_TRACE
 	.globl	dec_shim_at
 dec_shim_at:
 	mflr	r0
@@ -423,6 +466,7 @@ dec_shim_at:
 	addi	r3, r3, (dec_shim - 86b)
 	mtlr	r0
 	blr
+	.endif
 
 # ---- helpers ------------------------------------------------------------------
 
@@ -542,6 +586,24 @@ rd_bat:
 rd_hid4:
 	mfspr	r3, 1011
 	blr
+
+# void set_hid4(u32 v), interrupts off. The manual lets HID4's features be turned on at any time and
+# off only with nothing under way on the bus ("could interfere with active operations"): so the write
+# is made with every load and store done, and its own instructions in the first-level cache, by a first
+# turn that writes what is there.
+	.globl	set_hid4
+set_hid4:
+	mfspr	r4, 1011
+	li	r5, 2
+	mtctr	r5
+1:	sync
+	isync
+	mtspr	1011, r4
+	isync
+	sync
+	mr	r4, r3
+	bdnz	1b
+	blr
 	.globl	rd_xbat
 rd_xbat:
 	cmpwi	r3, 0
@@ -589,6 +651,13 @@ set_dbat3:
 	sync
 	mtspr	542, r3
 	mtspr	543, r4
+	isync
+	blr
+	.globl	set_dbat6		# (HID4's SBE on: mem2_mapped)
+set_dbat6:
+	sync
+	mtspr	572, r3
+	mtspr	573, r4
 	isync
 	blr
 
@@ -737,6 +806,29 @@ lc_store:
 	ori	r6, r6, 0x02
 	mtspr	923, r6
 	blr
+
+# quiet_set (rollback.c): Melee's render-time stores that write a value already there
+	.globl	quiet_sites_at
+quiet_sites_at:
+	mflr	r0
+	bl	87f
+87:	mflr	r3
+	addi	r3, r3, (quiet_sites - 87b)
+	mtlr	r0
+	blr
+quiet_sites:
+	.long	0x803607A8, 0x803607C4, 0x803607E0, 0x80360854, 0x80360880, 0x8036088C	# HSD_TObjAssignResources
+	.long	0x803608D4, 0x803608F8, 0x80360904, 0x8036090C, 0x80360924, 0x80360934
+	.long	0x80360AC8, 0x80360AE8, 0x80360AF8, 0x80360B34				# HSD_TObjSetup: a palette's name
+	.long	0x80385478, 0x80385484							# HSD_TExpSetupTev
+	# (the census's second round, 2026-11-22: writers of pages the next capture found unchanged)
+	.long	0x8035E8F4, 0x8035EA24							# TObjUpdateFunc (the second a stb)
+	.long	0x8035DDC8								# HSD_DObjSetFlags
+	.long	0x80371D80, 0x80371E24, 0x80371EA8, 0x80372028, 0x803720B0		# HSD_JObjSetFlags, SetFlagsAll, ClearFlagsAll
+	.long	0x803641D4, 0x8036AAAC, 0x8036F58C					# HSD_AObjInterpretAnim, HSD_FObjReqAnimAll, HSD_JObjRemoveAnimAllByFlags
+	.long	0x8037D478, 0x8037D47C, 0x8037D484, 0x8037D490, 0x8037D49C		# HSD_WObjSetPosition
+	.long	0x80019928, 0x80362224, 0x80321B1C, 0x8005AFE8, 0x8037FB78, 0x800282A4	# a page each, every frame
+	.long	0x802FAE9C, 0x8039FCDC							# (stb)
 
 	.section .pic_tail, "ax"
 tail:
