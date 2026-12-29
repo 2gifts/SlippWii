@@ -80,11 +80,11 @@ static const char *desc_cheats[] = {
 };
 static const char *const desc_mcemu[] = {
 	"Emulates a 59-block memory",
-	"card in Slot A, saved as",
-	"saves/GALE.raw, so Melee",
+	"card in Slot A, so Melee",
 	"keeps its options and",
-	"records. A real memory card",
-	"is never used.",
+	"records. They are saved in",
+	"saves/SLIPPWII.raw. A real",
+	"memory card is never used.",
 	NULL
 };
 static const char *const desc_force_wide[] = {

@@ -224,6 +224,9 @@ enum SettingsPage
 //Mem1019 = 4, 0x40, 0x0800000
 //Mem2043 = 5, 0x80, 0x1000000
 #define MEM_CARD_MAX (5)
+// SlippWii: Melee's memory card, in /saves/ (loader/source/main.c, kernel/GCNCard.c). Its own file, not
+// Nintendont's GALE.raw, whose size (251 blocks by default) would take memory online play needs.
+#define MELEE_CARD_NAME "SLIPPWII.raw"
 #define MEM_CARD_CODE(x) (1<<(x+2))
 #define MEM_CARD_SIZE(x) (1<<(x+19))
 #define MEM_CARD_BLOCKS(x) ((1<<(x+6))-5)

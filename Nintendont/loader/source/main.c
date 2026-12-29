@@ -1033,6 +1033,7 @@ int main(int argc, char **argv)
 		snprintf(BasePath, sizeof(BasePath), "%s:/saves", GetRootDevice());
 		f_mkdir_char(BasePath);
 
+		const bool melee = memcmp(&ncfg->GameID, "GALE", 4) == 0;
 		char MemCardName[8];
 		memset(MemCardName, 0, 8);
 		if ( ncfg->Config & NIN_CFG_MC_MULTI )
@@ -1064,6 +1065,14 @@ int main(int argc, char **argv)
 
 		char MemCard[32];
 		snprintf(MemCard, sizeof(MemCard), "%s/%s.raw", BasePath, MemCardName);
+		if (melee)
+		{
+			// SlippWii: Melee has a file of its own, always 59 blocks: a new one is made at
+			// that size, and one of another size is moved out of the way first.
+			snprintf(MemCard, sizeof(MemCard), "%s/%s", BasePath, MELEE_CARD_NAME);
+			ncfg->MemCardBlocks = 0;
+			SlippWii_CheckCard(MemCard);
+		}
 		gprintf("Using %s as Memory Card.\r\n", MemCard);
 		FIL f;
 		if (f_open_char(&f, MemCard, FA_READ|FA_OPEN_EXISTING) != FR_OK)
