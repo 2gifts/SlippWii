@@ -7,7 +7,8 @@
  * work while searching or connected, as Slippi Dolphin's settings windows do:
  * Slippi's code reads the delay at the start of each game, so a change is for
  * the next game. Rumble off silences the controller in online play
- * (`motor` in glue.s, installed here at PADControlMotor).
+ * (`motor` in glue.s, installed here at PADControlMotor). Switching it on
+ * buzzes the controller, as Melee's Options > Rumble does.
  *
  * In Ranked, one more line in Slippi's search panel while the search waits
  * for the last set's replays to upload (EXI command 0xE6 [0] -> [waiting],
@@ -23,6 +24,7 @@
  *   0x804D6CF5 the hands made (1 in a one-player CSS: cursors[0] for any port)
  *   0x804C20BC HSD_PadCopyStatus[4], 0x44 each; trigger at +0x08
  *   0x8034DEBC PADControlMotor
+ *   0x804D4FF0 the rumble pattern Options > Rumble plays when it is switched on
  */
 typedef unsigned char u8;
 typedef signed char s8;
@@ -91,6 +93,8 @@ typedef struct {
 #define ONLINE_MODE_RANKED 0
 #define PAD_CONTROL_MOTOR 0x8034DEBCu	/* its first instruction: mflr r0 */
 #define MFLR_R0 0x7C0802A6u
+#define RUMBLE_PATTERN 0x804D4FF0u
+#define RUMBLE_FRAMES 14	/* Options > Rumble's */
 
 void flush_code(u32 address, u32 bytes);	/* glue.s */
 
@@ -103,6 +107,8 @@ void flush_code(u32 address, u32 bytes);	/* glue.s */
 #define GObj_Create ((void *(*)(int, int, int))0x803901F0)
 #define GObj_AddProc ((void *(*)(void *, void *, int))0x8038FD54)
 #define FN_EXITransferBuffer ((void (*)(void *, int, int))0x800055F0)
+#define HSD_PadRumbleRemove ((void (*)(int))0x80378170)
+#define HSD_PadRumbleAdd ((int (*)(int, int, int, int, u32))0x80378430)	/* port, id, frames, priority, pattern */
 #define SFX_Menu_CommonSound ((void (*)(int))0x80024030)
 
 static u32 rd32(u32 a) { return *(volatile u32 *)a; }
@@ -203,16 +209,29 @@ static void show_delay(Ui *u, int d)
 	Text_UpdateSubtextContents(u->text, u->sub[1], u->fmt, d);
 }
 
+/* A button's colour: lit while the hand points at it. (This and show_switch
+ * aren't inlined: the boot codes' room is tight.) */
+static __attribute__((noinline)) void light(Ui *u, int sub, int hover)
+{
+	Text_ChangeTextColor(u->text, sub, hover ? &u->yellow : &u->white);
+}
+
+/* A switch's "On" or "Off" */
+static __attribute__((noinline)) void show_switch(Ui *u, int sub, int on)
+{
+	Text_UpdateSubtextContents(u->text, sub, on ? u->on : u->off);
+}
+
 static void show_rumble(Ui *u, int on)
 {
 	u->rumble = (u8)on;
-	Text_UpdateSubtextContents(u->text, u->rumble_sub, on ? u->on : u->off);
+	show_switch(u, u->rumble_sub, on);
 }
 
 static void show_ping(Ui *u, int on)
 {
 	u->ping = (u8)on;
-	Text_UpdateSubtextContents(u->text, u->ping_sub, on ? u->on : u->off);
+	show_switch(u, u->ping_sub, on);
 }
 
 /* PADControlMotor's first instruction -> `motor` (once; it stays). */
@@ -376,16 +395,16 @@ void css_delay_think(void *gobj, Ui *u)
 	look = 2 + hover;
 	if (look != u->look) {
 		u->look = (u8)look;
-		Text_ChangeTextColor(u->text, u->sub[0], hover < 0 ? &u->yellow : &u->white);
-		Text_ChangeTextColor(u->text, u->sub[2], hover > 0 ? &u->yellow : &u->white);
+		light(u, u->sub[0], hover < 0);
+		light(u, u->sub[2], hover > 0);
 	}
 	if (rumble_hover + 1 != u->rumble_look) {
 		u->rumble_look = (u8)(rumble_hover + 1);
-		Text_ChangeTextColor(u->text, u->rumble_sub, rumble_hover ? &u->yellow : &u->white);
+		light(u, u->rumble_sub, rumble_hover);
 	}
 	if (ping_hover + 1 != u->ping_look) {
 		u->ping_look = (u8)(ping_hover + 1);
-		Text_ChangeTextColor(u->text, u->ping_sub, ping_hover ? &u->yellow : &u->white);
+		light(u, u->ping_sub, ping_hover);
 	}
 
 	if (!a)
@@ -393,8 +412,13 @@ void css_delay_think(void *gobj, Ui *u)
 	if (rumble_hover) {
 		int on = set_rumble(u, !u->rumble);
 		if (on != u->rumble) {
-			show_rumble(u, on);
+			show_rumble(u, on);	/* first: `motor` lets the buzz through only when on */
 			SFX_Menu_CommonSound(2);
+			/* as Options > Rumble: on buzzes, off ends a buzz still playing */
+			if (on)
+				HSD_PadRumbleAdd(port, 0, RUMBLE_FRAMES, 0, RUMBLE_PATTERN);
+			else
+				HSD_PadRumbleRemove(port);
 		}
 		return;
 	}
