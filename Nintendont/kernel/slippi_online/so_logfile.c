@@ -26,7 +26,10 @@
  *
  * Every line is kept in a ring of 32 KB as it is logged (so_logfile_line, from so_log). Without a
  * file the ring is only the last lines, for a crash to start from; with one, what the file has not
- * had yet. What a person would not post is taken out on the way in (so_logfile_scrub): the last
+ * had yet. A report whose game is over but which can't be written yet (quick rematches: the next game's
+ * files are read from the moment this one ends, so the card has no quiet moment until the lobby does)
+ * keeps its lines apart (so_logfile_report_end), or the later games' take their place in the ring: the
+ * first player's desync report came without a line of the desync (2026-12-30). What a person would not post is taken out on the way in (so_logfile_scrub): the last
  * two numbers of an IPv4 address, a connect code but for its first character. Lines with a name
  * in them are not given to this at all (so_log_private), and the play key is in no line. */
 #include "so_logfile.h"
@@ -35,9 +38,11 @@
 #include "so_util.h"
 #include "so_config.h"
 #include "so_client.h"
+#include "so_disc.h"
 #include "string.h"
 
 #define HISTORY 0x8000u	/* (a whole game's lines: none are written in it) */
+#define HELD 0x4000u	/* (a game's lines and those before it, 10 KB or so: the heap has Ranked's uploads too) */
 #define CHUNK 2048u		/* a write (from the heap: 32-byte aligned, as the SD driver wants) */
 #define FILE_MOST 0x100000u
 #define SLOTS 8
@@ -47,6 +52,8 @@
 static struct {
 	SoMutex lock;
 	char *ring, *chunk;
+	char *held;	/* an ended report's lines, kept until the card may be written; NULL when none are */
+	u32 held_len, held_at;
 	u32 head;	/* bytes ever logged */
 	u32 written;	/* of them, those the file has (or that are gone) */
 	u32 file_bytes, last_ms;
@@ -54,6 +61,7 @@ static struct {
 	u8 ready, diag, crash, now, opened, failed, lost, align;
 	u8 desync;	/* the file wanted (crash) is a desync's: named so, and ended with its game */
 	u8 ending;	/* its game is over: what is pending, and the file is done */
+	u8 last;	/* the kernel closes down: no game comes, and nothing is written after this */
 	u8 keep;	/* a crash has come: the file goes on whatever it started as */
 	u8 index_n;
 	char path[48];
@@ -197,6 +205,39 @@ void so_logfile_desync(void)
 	so_mutex_unlock(&lf.lock);
 }
 
+/* (the lock held) `written` on to a whole line's start, when the oldest bytes are gone */
+static void whole_line(void)
+{
+	if (!lf.align)
+		return;
+	while (lf.written != lf.head && lf.ring[lf.written % HISTORY] != '\n')
+		lf.written++;
+	if (lf.written != lf.head)
+		lf.written++;
+	lf.align = 0;
+}
+
+/* (the lock held; the game is over) What the ring has for the report, kept apart from what comes next:
+ * the first report's, when another comes before the card could be written. No room on the heap: the
+ * ring alone, as before. */
+static void hold(void)
+{
+	u32 n = lf.head - lf.written, i;
+	if (lf.held || !n || !(lf.held = (char *)so_malloc(HELD)))
+		return;
+	if (n > HELD) {
+		lf.written = lf.head - HELD;
+		lf.align = 1;
+	}
+	whole_line();
+	n = lf.head - lf.written;
+	for (i = 0; i < n; i++)
+		lf.held[i] = lf.ring[(lf.written + i) % HISTORY];
+	lf.held_len = n;
+	lf.held_at = 0;
+	lf.written = lf.head;
+}
+
 void so_logfile_report_end(void)
 {
 	if (!lf.ready)
@@ -205,6 +246,7 @@ void so_logfile_report_end(void)
 	if (lf.crash && lf.desync && !lf.keep) {
 		lf.ending = 1;
 		lf.now = 1;
+		hold();
 	}
 	so_mutex_unlock(&lf.lock);
 }
@@ -266,10 +308,14 @@ static int open_file(void)
 	if (lf.r->verdict[0])
 		n += so_snprintf(lf.chunk + n, CHUNK - n, "VERDICT %s\n", lf.r->verdict);
 	n += so_platform_info(lf.chunk + n, (int)(CHUNK - n));
+	n += so_snprintf(lf.chunk + n, CHUNK - n, "the game image: ");
+	so_disc_report_now(lf.chunk + n, (int)(CHUNK - n));
+	n += (int)strlen(lf.chunk + n);
+	n += so_snprintf(lf.chunk + n, CHUNK - n, "\n");
 	if (config)
-		n += so_snprintf(lf.chunk + n, CHUNK - n, "online: delay %u, rollback %u, direct %u (under %u ms), background saves %u, "
+		n += so_snprintf(lf.chunk + n, CHUNK - n, "online: delay %u, rollback %u, direct %u (under %u ms), "
 			"input wait %u ms\n", (unsigned)config->delay, (unsigned)config->rollback, (unsigned)config->rollback_direct,
-			(unsigned)config->rollback_direct_ping_ms, (unsigned)config->rollback_bg_saves, (unsigned)config->rollback_wait_ms);
+			(unsigned)config->rollback_direct_ping_ms, (unsigned)config->rollback_wait_ms);
 	{
 		u32 failed, slow;
 		SoAllocStats mem;
@@ -319,7 +365,7 @@ static int service(int now_anyway);
 
 static int may_write(void)
 {
-	return lf.keep || !so_logfile_quiet || so_logfile_quiet();
+	return lf.keep || lf.last || !so_logfile_quiet || so_logfile_quiet();
 }
 
 int so_logfile_service(int quiet, int now_anyway)
@@ -343,7 +389,7 @@ static int service(int now_anyway)
 	u32 pending, now;
 	int wrote = 0, ending;
 	so_mutex_lock(&lf.lock);
-	pending = lf.head - lf.written;
+	pending = lf.head - lf.written + (lf.held ? lf.held_len - lf.held_at : 0);
 	if (lf.now)
 		now_anyway = 1;
 	lf.now = 0;
@@ -370,19 +416,25 @@ static int service(int now_anyway)
 			return wrote;
 		}
 		so_mutex_lock(&lf.lock);
-		if (lf.lost) {
-			n = (u32)so_snprintf(lf.chunk, CHUNK, "(lines are missing here: more was logged than the buffer holds between two writes)\n");
-			lf.lost = 0;
+		if (lf.held) {		/* (first, and by itself: the lines a later game's have pushed out come after it) */
+			n = lf.held_len - lf.held_at;
+			if (n > CHUNK)
+				n = CHUNK;
+			memcpy(lf.chunk, lf.held + lf.held_at, n);
+			lf.held_at += n;
+			if (lf.held_at == lf.held_len) {
+				so_free(lf.held);
+				lf.held = NULL;
+			}
+		} else {
+			if (lf.lost) {
+				n = (u32)so_snprintf(lf.chunk, CHUNK, "(lines are missing here: more was logged than the buffer holds between two writes)\n");
+				lf.lost = 0;
+			}
+			whole_line();
+			while (n < CHUNK && lf.written != lf.head)
+				lf.chunk[n++] = lf.ring[lf.written++ % HISTORY];
 		}
-		if (lf.align) {
-			while (lf.written != lf.head && lf.ring[lf.written % HISTORY] != '\n')
-				lf.written++;
-			if (lf.written != lf.head)
-				lf.written++;
-			lf.align = 0;
-		}
-		while (n < CHUNK && lf.written != lf.head)
-			lf.chunk[n++] = lf.ring[lf.written++ % HISTORY];
 		so_mutex_unlock(&lf.lock);
 		if (!n)
 			break;
@@ -421,6 +473,14 @@ static int service(int now_anyway)
 		so_mutex_unlock(&lf.lock);
 	}
 	return wrote;
+}
+
+/* The card's last write. Left while the lobby's next game was being read from the card, it wrote a report's first lines
+ * and then waited, as for that game, for a moment that never came: a file of 744 bytes (20261230-210405-L2). */
+void so_logfile_last(void)
+{
+	lf.last = 1;
+	so_logfile_service(1, 1);
 }
 
 const char *so_logfile_path(void)

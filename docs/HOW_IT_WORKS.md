@@ -47,49 +47,26 @@ the games stay in sync. Desync detection (Slippi's per-frame checksums) works as
 
 ### Four players
 
-Teams and Party are games of four: three opponents, each on a connection of its own. Four things
-are different from one opponent.
+Teams and Party are games of four: three opponents, each on a connection of its own. Three
+things are different from one opponent.
 
-- **No rollback.** A rollback loads a savestate and runs the frames since again, all within one
-  refresh. With two characters the Wii fits that; with four it does not: a frame with nothing to
-  run again takes 11 ms of the 16.7, one with a single frame to run again 20, and with three
-  opponents some input changes on nearly every frame. Measured with every input shown one frame
-  late: the game correct (its replay the same as Dolphin's), but 6 refreshes in 10 without a new
-  picture and the game at 86% of its speed, its opponents waiting for it. So with more than one
-  opponent the game waits for every input, the *lockstep* of the paragraph above, and its opponents
-  roll back as against anyone.
-- **Delay by the ping.** A game that waits needs each input before its frame, and what gives an
-  input the time to arrive is the delay: it leaves its player that many frames early. Slippi's 2
-  frames cover about 27 ms of ping here, so the Wii takes a frame more for each 33 ms past that, up
-  to 6 (the lobby's slowest connection counts; a setting that is higher stays). Slippi's time sync
-  goes by the frames' numbers, so the opponents simply run that much ahead of the Wii: they see its
-  inputs no later, and play at their own delay.
-- **Level with the others.** With one opponent the rollback engine keeps the Wii level with it to
-  a millisecond or two. A game that waits has no engine, and Dolphin corrects in one direction only
-  (it runs faster the moment it is behind, slower only from about 8 ms ahead), so left alone the
-  three PCs sat 25 to 30 ms ahead of the Wii and saw its inputs that late. The kernel now runs a
-  frame early (two in one refresh) when it reads itself 11 ms behind on average.
+- **Rollback against all three.** The game rolls back as against one opponent, at the player's own delay. A frame waits for
+  no one: each opponent's inputs are told to the engine as they come, and it runs again from the oldest frame any of
+  them changed, mostly in the idle time before the pad's read (early rollback). Four characters' frames fit with two of
+  Melee's own functions replaced by faster ones that give the same bits (`tools/fast_anim`, `tools/fast_trig`).
+  Until 1.10 the game waited for every input instead, at 2 to 6 frames of delay by the ping: a game next to a big memory card, which leaves
+  the engine no memory, still does.
+- **Level from the start.** A Wii loads slower than a PC. Against one opponent it sends ahead the pads of the start's
+  frozen frames; with several the others wait for it, and it then runs 50 to 107 ms behind them. That is made up in
+  the countdown, before anyone can move (`start_sync_on`).
 - **One datagram an opponent a frame.** The Wii's system software (IOS) sends one datagram at a
   time and takes 2 to 3.5 ms for each. A pad and an acknowledgement apart, to each of three
   opponents, are six a frame: more than a frame's worth. So an acknowledgement waits for the next
   pad to the same opponent and travels with it.
 
-What three PC players get from a Wii in their lobby, against a fourth PC in its place (Slippi's
-match quality rule's measure, the frames each ran ahead of that player's inputs on average; three
-games of Teams a row through `tools/sweep/lobby.py`, 2026-11-14):
-
-| Ping | A fourth PC | The Wii | The Wii's delay |
-|---|---|---|---|
-| LAN | 0.00 | 0.21 | 2 |
-| 33 ms | 0.01 | 0.23 | 3 |
-| 63 ms | 0.11 | 1.11 | 4 |
-| 95 ms | 1.09 | 1.97 | 5 |
-| 128 ms | 2.28 | 2.35 | 6 |
-
-The Wii's inputs leave it 7 to 12 ms after a PC's own for the same frame (its three datagrams go
-one after the other, and the PCs take its acknowledgements, up to a frame late, for the line's
-time): half a frame of rollback on average, a whole one at a ping that sits just under a frame's
-edge, as 63 and 95 ms do. A player who leaves in the middle of a game is taken out of it on the
+What three PC players get from a Wii in their lobby (Slippi's match quality rule's measure, the frames each ran ahead of
+that player's inputs on average; Teams, 2026-12-29): 0.00 at 33 ms of ping, 0.3 to 0.5 at 60 ms and 1.1 to 1.3 at 85 ms, where
+the PCs have 0.00, 0.01 and 0.95 among themselves. The Wii's inputs leave it 4 to 9 ms after a PC's own for the same frame. A player who leaves in the middle of a game is taken out of it on the
 same frame on every console, by Slippi's own rule.
 
 What was tried on the way, what was dropped and why, what is not tested, and what to do next:

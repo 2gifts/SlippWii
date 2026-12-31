@@ -335,6 +335,29 @@ static void test_say(void)
 	CHECK_STR(out, "no check (a damaged block), unknown; isoHash empty");
 	so_disc_say(NULL, out, sizeof(out));
 	CHECK_STR(out, "no check (a damaged block), unknown; isoHash empty");
+	/* (a report's: the Launcher's verdict, from the block, and the digest's first digits only) */
+	{
+		u8 b[64];
+		SoDiscBoot boot = the_boot();
+		char said[128];
+		so_disc_report(&d, said, sizeof(said));
+		CHECK_STR(said, "no check (a damaged block), unknown");
+		block(b, DISC_HANDOFF_OK, DISC_FORMAT_FILE, 0, 1459978240u, 4242, path, 0, digest);
+		b[40] = DISC_VERDICT_UNKNOWN;
+		reseal(b);
+		CHECK_INT(so_disc_check(b, &boot, &d), DISC_HANDOFF_OK);
+		so_disc_report(&d, said, sizeof(said));
+		CHECK(strstr(said, "checked, an image file, not on the Slippi Launcher's list (modified, damaged or trimmed); MD5 ") == said);
+		CHECK_INT(strlen(strstr(said, "MD5 ")), 12);
+		b[40] = DISC_VERDICT_VALID;
+		reseal(b);
+		CHECK_INT(so_disc_check(b, &boot, &d), DISC_HANDOFF_OK);
+		so_disc_report(&d, said, sizeof(said));
+		CHECK(strstr(said, "a known good NTSC 1.02; MD5 ") != NULL);
+		b[40] = DISC_VERDICT_COUNT;
+		reseal(b);
+		CHECK_INT(so_disc_check(b, &boot, &d), SO_DISC_INVALID);
+	}
 }
 
 void test_disc(void)

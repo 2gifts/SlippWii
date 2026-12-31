@@ -35,6 +35,11 @@ typedef struct {
 	u32 bucket;	/* the cost of wrong suggestions, in frames' worth of draining */
 	/* (the game's report) */
 	u32 received, taken, used;
+	/* The newest frame whose real input was not the suggestion in effect for it: the game, having
+	 * predicted it with that, rolls back there (so_netplay.c's changed word); and how many of those had
+	 * the same input as the frame before, which the changed word missed until 2026-12-01. */
+	s32 wrong_frame;
+	u32 wrong_unchanged;
 } SoSuggestRemote;
 
 void so_suggest_reset(SoSuggestRemote *r);
@@ -43,11 +48,17 @@ void so_suggest_on_suggestion(SoSuggestRemote *r, s32 target, u32 seq, const u8 
 /* A real input arrived, for `frame` (each frame once, in any order: older ones are passed over).
  * Returns 1 when it is the one that got this player's suggestions ignored. */
 int so_suggest_on_real(SoSuggestRemote *r, s32 frame, const u8 *pad);
+
+/* Whether a suggestion held may have been used to predict `frame` or one before it (read with no lock: only a guide). */
+int so_suggest_any(const SoSuggestRemote *r, s32 frame);
 /* The inputs the game is to predict each of the SO_SUGGEST_FRAMES frames after `latest_frame` with:
  * where a suggestion applies, its 8 bytes and the rest of the slot zero (`stride` bytes a slot, as
  * Dolphin's: "suggestions only have the inputs"); other slots are left as they are (the latest input,
  * put there by the caller). Returns how many slots were filled from suggestions. */
 u32 so_suggest_fill(SoSuggestRemote *r, s32 latest_frame, u8 *out, u32 stride);
+/* Whether two pads' inputs differ as the game's rollback check has it (TriggerSendInput.asm): the buttons
+ * it looks at, the sticks exactly, the triggers outside the deadzone. */
+int so_suggest_inputs_differ(const u8 *a, const u8 *b);
 
 /* (the costs, for the tests) */
 u32 so_suggest_worse_cost(const u8 *previous, const u8 *suggested, const u8 *real);
@@ -90,5 +101,26 @@ void so_suggest_send_reset(SoSuggestSend *s);
 int so_suggest_send_on_poll(SoSuggestSend *s, s32 frame, int how, const u8 *pad, int agree, SoSuggestion *out);
 /* The SI's newer answer, between polls, as a pad. 1 with `out` set: a suggestion to send. */
 int so_suggest_send_on_si(SoSuggestSend *s, const u8 *pad, SoSuggestion *out);
+
+/* The pad record (tests, test_pad_record): for every poll, whether the game played the controller's answer
+ * a console plays. The kernel sees two of the controller's answers a refresh: the one at the game's read
+ * (`answer`, taken just after it), and the one between two reads (`between`: the console's other poll of
+ * the refresh, 8.3 ms older than the next read's). */
+enum { SO_PAD_SAME, SO_PAD_BEFORE, SO_PAD_OTHER, SO_PAD_UNKNOWN, SO_PAD_KINDS };
+typedef struct {
+	u8 between[SO_SUGGEST_PAD];	/* the answer between the last read and this one */
+	u8 have_between;
+	u32 polls, kinds[SO_PAD_KINDS];
+	u32 logged;			/* (the caller's: lines written this game) */
+} SoPadRecord;
+
+void so_pad_record_reset(SoPadRecord *r);
+/* The controller's answer between two of the game's reads, as a pad. */
+void so_pad_record_between(SoPadRecord *r, const u8 *pad);
+/* A poll: the pad the game played and the controller's answer at its read as a pad (NULL: no sample of
+ * it). SO_PAD_SAME: the pad is that answer. SO_PAD_BEFORE: it is not, and is the answer between the reads
+ * (the game played the older answer of the refresh). SO_PAD_OTHER: neither (not this controller's input:
+ * the test bot, or a fault). SO_PAD_UNKNOWN: no sample. The answer between the reads is used once. */
+int so_pad_record_poll(SoPadRecord *r, const u8 *answer, const u8 *pad);
 
 #endif

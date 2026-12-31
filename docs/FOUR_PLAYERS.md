@@ -6,7 +6,89 @@ the next look at them starts from here and repeats none of it. The design in sho
 [HOW_IT_WORKS.md](HOW_IT_WORKS.md) ("Four players"); the code's own notes are in the kernel's
 [README](../Nintendont/kernel/slippi_online/README.md) ("More than one opponent").
 
-## Where it stands
+**Since 2026-12-29 the Wii rolls back in these modes; the next section is how. From "Where it stood" on, this page is the
+record of the version that waited (1.6.0 to 1.10.0-beta.3).**
+
+## Rollback with three opponents (2026-12-29)
+
+Started from superginger65's fork (branch `teams-1.10-b3`), read line by line: the start made level in the
+countdown, the picture a refresh sooner, the faster animation and sine functions. All runs: one Wii and three copies of Slippi Dolphin, bots
+(which change inputs far more than people), 40 s games, through a relay; the PCs' replays the same in every game. The Wii's
+checksums the same too but in three games, a desync at the start that is fixed (below).
+
+**Input delay:** at 60 ms of ping and 1 delay frame the probe reads 40.4 ms on 339 of 341 presses, the tournament console's
+(20261229-210214-L2; the other two over a stopped scene). 1.10.0-beta.3 played the same lobby at 3 delay frames.
+With the desync below fixed: 40.4 ms on 323 of 325 presses at 60 ms (20261230-002006-L2) and on 330 of 334 at 85 ms
+(20261230-003638-L2), the others without a level. The run before at 85 ms had one game of four 8 ms later (Yoshi's Story, 20261229-220129-L2).
+
+**What each step gave** (late pictures a game, 60 ms unless said):
+
+| Step | Result |
+|---|---|
+| Rollback, no speedups | 2 to 14 late, games stepping down 8 ms: does not fit |
+| And the speedups | 0 to 1 on most stages, up to 6; Stadium 0 to 5, some step down |
+| And early rollback, `refresh` and captures left out for several opponents | 0 to 1 in most games, no step down; the work after the pad's read from 10 to 16 ms down to 7 to 10 |
+| 33 ms | 0 |
+| 73 ms, 1 delay frame | 0 to 5; several of these follow a stall of a PC or of all three (the relay's record of each pad) |
+| 85 ms | 3 to 6, and 6 games of 8 stepped down |
+| 85 ms, early rollback from frame 84 (not 90), a rollback put off once (not twice) | 6 games of 8 at the console's timing to the end |
+| 85 ms, and twice where no idle time came before the read | 11 games of 12; 0 to 20 late (20 on Final Destination), mostly in the first two seconds |
+| LAN and 60 ms on the same engine | LAN 0 in 4 games; 60 ms 0 in 3 and 5 on Final Destination |
+| Party, full games, 60 ms | 0 in 2 games of 3,716 and 5,844 frames |
+
+**The build with that fixed (d1db2746, 24 games of 40 s, 20261230-001432-L2 to -004207-L2):** no desync, no pad played that was not sent.
+
+| Ping | Late pictures a game | Stepped down 8 ms | The PCs' rollback depth against the Wii / among themselves |
+|---|---|---|---|
+| 60 ms | 1 in 12 games | 0 of 12 | 0.35 to 0.49 / 0.00 to 0.01 |
+| 73 ms | 0, 0, 0, 1 | 0 of 4 | 0.96 / 0.13 |
+| 85 ms | 5, 4, 0, 3, 0, 0, 0, 1 | 1 of 8 (Pokemon Stadium) | 1.33 and 1.35 / 0.97 and 0.98 |
+
+The rows above from "85 ms, early rollback from frame 84" on are of builds with the desync. **Open: what the PCs get.** Their rollbacks against the
+Wii are up to 0.8 of a frame deeper than among themselves, most at 73 ms: the Wii's pads leave 6 to 13 ms after a PC's own.
+
+**The desync at the start** (3 of 41 games, 20261229-214421-L2 and -220714-L2, at frames 91 and 92). Early rollback was moved to begin at
+frame 84 in the engine, while the kernel still took an early renewal for one only past frame 90. Between the two it sent the renewal's stand-in
+pad, and the game played the pad read at the usual moment after it: a stick that had moved in between was another input on the Wii than
+on the PCs. The fighter stood a fraction of a unit off until it lost a stock, so the checksums called it soft. The engine alone now says from
+which frame on, and the kernel logs `PAD PLAYED IS NOT THE ONE SENT` should the two ever differ. Shown with
+that check, 60 ms, games of 8 s: with the kernel's 90 back, 6 of 26 games desynced, each a few frames after such a line
+(20261229-234951-L2, 20261230-000151-L2); without it, on the same seeds, no line and no desync in 28 (-235541-L2, -000756-L2).
+
+**Why 85 ms is the hard one.** The opponents' inputs come within some 5 ms of the pad's read there, so there is no idle time to roll back in, and
+a pass of 3 or 4 loops runs from the read on: 15 to 22 ms, with 19 to the picture. At 60 ms they come 16 ms before it.
+Final Destination is the heaviest, 5 to 5.5 ms a frame run again in the first two seconds, 4 later.
+
+**A player who leaves** is taken out on the same frame on every console (20261229-212740-L2), after Slippi's own wait: 329 polls on the
+Wii, 345 on the PCs.
+
+**Before the beta (2026-12-30, 0c4f6155: 154 games in lobbies, no desync, no pad played that was not sent).** Late pictures are the first Wii's.
+
+| Run | Result |
+|---|---|
+| Party, full games, 60 and 85 ms (20261230-140422-L2, -142130-L2) | 0 and 3 late; 0 on Dreamland, 5 on Stadium; two of four games stepped down |
+| 1% and 3% loss, 60 ms (-141001-L2, -141548-L2) | 8 late in 4 games (7 at the start of one, Final Destination); 0 in 4 |
+| Starts, games of 8 s: 85 ms, and 60 ms with 3% loss (-143011-L2, -143632-L2) | 15 and 7 late in 14 games each |
+| The Wii as the host, teams picked; three players (-144247-L2, -144825-L2) | 0 late in 4 and 4 |
+| Two Wiis and two PCs, 60 ms (-145351-L2), starts (-150030-L2), 85 ms (-150739-L2), Party (-151408-L2) | 15 and 11 late in 4 games; 35 and 28 in 14 starts; 8 and 5 in 4; 5 and 7 in 2 |
+| 110 ms (-152153-L2) | 37 late in 4 games, 3 stepped down |
+| A player who leaves (-152732-L2) | taken out, the others' games alike to the end |
+| Pokemon Stadium for 110 s, 85 ms (-153108-L2) | 2, 11 and 0 late; two of three stepped down, one of them a refresh behind for 412 of 6650 frames |
+| 30 games in one session, 60 ms, 6000 frames at most (-153849-L2) | 6 late, 25 games without one; one stepped down (Stadium) |
+| 40 games of 25 s, 73 ms with 10 ms of jitter and 1% loss (-163515-L2) | 90 late, 17 games without one, up to 16 in a game; 3 stepped down |
+
+One against one beside 1.10.0-beta.3: 60 ms (J1230-001) and 85 ms (J1230-002, -005), 36 games a side, no desync, the PC's rollbacks the same; 2 late pictures
+in one game of the new build, after a gap of 81 ms at the relay. Ranked on the local server: 2 sets, 5 games, all reported and uploaded (J1230-004; J1230-003's relay
+had no port: no result).
+
+With two Wiis the PCs run some 35 ms ahead for play's first second, both Wiis having loaded later, until Slippi's time sync has them wait: each Wii rolls back
+4 frames at a time until then. Stadium above 80 ms is the heaviest game there is: 14 to 17 ms of work a refresh.
+The Teams character select, the delay's buttons and the three pings were seen on the capture (-143720).
+
+**Not done:** a game with people; the D-pad on Teams' stage select (the Wii was never given it); fast acknowledgements with several opponents (the PCs see the Wii's
+4 to 9 ms after a PC's).
+
+## Where it stood
 
 - **Teams and Party play on a Wii**, in any of the four seats, against three copies of Slippi
   Dolphin 3.6.4, from a LAN to about 130 ms of ping. In every run of the final code every replay
@@ -145,7 +227,7 @@ kind. Before the lag test, with the engine simply on: "rb MISS" (a savestate nee
 longer held) and a desync within seconds.
 
 **Decision:** with more than one opponent the engine is told "off" for the game, in the normal
-build. `test_multi_rollback=1` still forces it on, to measure again.
+build.
 
 ### 4. Waiting for inputs is not enough by itself
 
@@ -401,9 +483,9 @@ padding booted.
 In the order of what it would give the three PC players:
 
 1. **A finer step for the level-keeping.** Its step is a whole frame, so the Wii sits up to 11 ms
-   behind before it acts. The engine's own nudge of the video timing (used against one opponent)
-   would hold it within a millisecond or two; in a waiting game the engine is off, so that piece
-   would have to run without the rest. Expected: most of the 7 to 12 ms.
+   behind before it acts. (Not by the video's timing, as was the idea here: a field a line short
+   is lost on some TVs and capture cards, and the engine does it no more.) Against one opponent the second pad packet's
+   pull does it (`so_echo_pull`). Expected: most of the 7 to 12 ms.
 2. **Acknowledgements sooner.** They wait for the next pad (up to a frame), and the PCs take that
    for line time. Sending them at once costs datagrams the Wii does not have (finding 1); a middle
    way was not tried. Expected: about 3 ms.
@@ -423,7 +505,7 @@ In the order of what it would give the three PC players:
 |---|---|
 | The game's setup, the delay, the level-keeping, a player gone | `Nintendont/kernel/slippi_online/so_exi.c`: `build_game`, `rules_broken`, `rollback_wanted`, `lobby_delay`, `multi_level`, `fill_gone` |
 | Acknowledgements riding with pads, the lobby's ping, giving one player up | `so_netplay.c`: `held_ack`, `so_np_slowest_ping_ms`, `so_np_drop_player` |
-| Settings | `so_config.c`: `multi_delay_room_ms`, `multi_stream`; tests only: `test_multi_rollback` |
+| Settings | `so_config.c`: `multi_delay_room_ms`, `multi_stream` |
 | The disc timeout, the stall profiler in every scene | `tools/build_online_boot.py` (`DVD_TIMEOUT_HANDLER`, `--stall-all`), `tools/ppc/stall.s` |
 | The tests | `tools/sweep/lobby.py`, `lobby_relay.py`, `lobby_sum.py`; `tests/pc/pc_lobby_mm.c` |
 | In the Wii's log, each game | `game quality (Slippi's rule): ... delay N, debt at most N`; `game over: ... waited N frames`; `game checksums: ... N differ`; `SHOWN ... N fine` (the level-keeping's steps) |

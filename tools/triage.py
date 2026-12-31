@@ -2,11 +2,18 @@
 
     python tools/triage.py PATH [--all]
 
-PATH: the `slippwii/logs` folder from the SD card, or a zip of it. Prints reports.txt (every problem
+PATH: the `slippwii/logs` folder from the SD card, a zip of it, or one log file (a streamed
+`wii.log` too). Prints reports.txt (every problem
 this card has seen), then for each report file: its verdict, the console's setup and this boot's
 counts, the games in it, and every known signature it holds with what it means and what to ask for
 next (docs/TROUBLESHOOTING.md has the same table). --all: every line a signature matched, not the
 first few.
+
+It also says how each game in a file played ("feel"), from the numbers every build logs at a game's
+end: the delay and the ping, the game's speed, frames waited, polls that came late, rollbacks and
+their depth, how often the picture's timing was moved to stay level, and the timing step. A "!"
+marks what a player could have felt. What no log holds: frames shown twice (only a test build
+counts them), and the sound.
 
 The files are data from a player's console: nothing in them is run or followed.
 """
@@ -93,7 +100,8 @@ SIGNATURES = [
      'A game was set up and never started (stuck on the versus screen).', "The 'di:' and 'fs lock' lines after it."),
     ('frames-ending-early', r'game staying level: \d+ times behind, ([1-9]\d*) of them far enough',
      'The rollback engine ended video frames a line early to catch up with the opponent (a field a line short).',
-     'A suspect for a picture that jumps up or down for a moment on a CRT (2026-11-18 reports).'),
+     'Up to 1.9.1. Some TVs and capture cards lose the picture on it: black fields, a jump up or down '
+     '(2026-12-28). A newer version does not do it.'),
     ('dropped', r'REPORT dropped',
      'In a game of four, an opponent was given up after 7 s and the game went on.', 'That player\'s line or console.'),
 ]
@@ -104,9 +112,11 @@ VERSION = re.compile(r'SlippWii (\S+) on a (\S+), the game on (\S+); loader sett
 
 
 def read_folder(path):
-    """{name: text} of the folder or zip's .txt files."""
+    """{name: text} of the folder or zip's .txt files, or of one log file."""
     files = {}
     p = Path(path)
+    if p.is_file() and not zipfile.is_zipfile(p):
+        return {p.name: p.read_text('utf-8', 'replace')}
     if p.is_file() and zipfile.is_zipfile(p):
         with zipfile.ZipFile(p) as z:
             for n in z.namelist():
@@ -118,6 +128,110 @@ def read_folder(path):
     else:
         sys.exit(f'{path}: not a folder or a zip')
     return files
+
+
+FEEL_START = re.compile(r'exi: the game: mode (\d+), stage (\d+), teams (\d+), delay (\d+), (\d+) opp, rb (\d+)')
+FEEL_OVER = re.compile(r'game over: (\d+) frames in (\d+) ms \((\d+) at 59\.94 fps\); waited (\d+) frames '
+                       r'\((\d+) frames waited, longest (\d+)\), ping (\d+) us')
+FEEL_PACING = re.compile(r'game pacing: (\d+) polls over 20 ms apart \(longest (\d+) us\)')
+FEEL_SLOW = re.compile(r'game slow polls \(frame:ms\):(.*)')
+FEEL_RB = re.compile(r'game rollback: (\d+) frames predicted, (\d+) stalls at the 7-frame limit; time sync skipped (\d+), '
+                     r'advanced (\d+)')
+FEEL_LEVEL = re.compile(r'game staying level: (\d+) times behind, (\d+) of them (?:far enough|by over)')
+FEEL_LOST = re.compile(r'refreshes lost in rollbacks (\d+), made up (\d+)')
+FEEL_DEPTH = re.compile(r'game rollback depth needed \(frames 0\.\.8\+\):((?: \d+){9})')
+FEEL_ENGINE = re.compile(r'PERF rb w .*?(?: ndg (\d+))?(?: er \S+)? dir \d+/\d+/(\d+)/\d+/(?:\d+/)?([0-9a-f]+)\b')
+STEPS = {0: "the console's", 1: '8.3 ms later', 2: 'a refresh later'}
+
+
+def feel_games(lines):
+    """Each game of a log as a dict of its end-of-game numbers (a streamed log cuts lines at 150
+    characters, so every field is looked for by itself)."""
+    games, g = [], None
+    for l in lines:
+        m = FEEL_START.search(l)
+        if m:
+            g = dict(mode=int(m.group(1)), stage=int(m.group(2)), delay=int(m.group(4)), opponents=int(m.group(5)),
+                     rollback=int(m.group(6)))
+            games.append(g)
+            continue
+        if g is None:
+            continue
+        m = FEEL_OVER.search(l)
+        if m:
+            v = [int(x) for x in m.groups()]
+            g.update(frames=v[0], ms=v[1], expected=v[2], waited=v[3], longest_wait=v[5], ping_us=v[6])
+        m = FEEL_PACING.search(l)
+        if m:
+            g.update(late_polls=int(m.group(1)), longest_poll_us=int(m.group(2)))
+        m = FEEL_SLOW.search(l)
+        if m:
+            g['late_at'] = [(int(f), int(ms)) for f, ms in re.findall(r'(\d+):(\d+)', m.group(1))]
+        m = FEEL_RB.search(l)
+        if m:
+            g.update(predicted=int(m.group(1)), limit_stalls=int(m.group(2)), skipped=int(m.group(3)), advanced=int(m.group(4)))
+        m = FEEL_LEVEL.search(l)
+        if m:
+            g.update(behind=int(m.group(1)), lines_short=int(m.group(2)))
+        m = FEEL_LOST.search(l)
+        if m:
+            g.update(lost=int(m.group(1)), made_up=int(m.group(2)))
+        m = FEEL_DEPTH.search(l)
+        if m:
+            g['depth'] = [int(x) for x in m.group(1).split()]
+        m = FEEL_ENGINE.search(l)
+        if m and 'frames' in g and 'step' not in g:
+            g.update(nudges=int(m.group(1) or 0), drawn_behind=int(m.group(2)), step=m.group(3))
+    return [g for g in games if 'frames' in g]
+
+
+def feel_line(g):
+    """One line for a game, and whether anything in it could have been felt."""
+    marks = []
+    speed = g['frames'] / g['expected'] if g['expected'] else 1.0
+    out = [f'delay {g["delay"]}', f'ping {g["ping_us"] / 1000:.0f} ms', f'{g["frames"]} frames at {speed:.3f}x']
+    if abs(speed - 1) > 0.005:
+        marks.append('the speed')
+    if not g['rollback']:
+        out.append('no rollback (the game waits for inputs)')
+    out.append(f'waited {g["waited"]} frames' + (f' (longest {g["longest_wait"]})' if g['waited'] else ''))
+    if g['waited']:
+        marks.append('waits')
+    if 'late_polls' in g:
+        text = f'{g["late_polls"]} polls over 20 ms apart (longest {g["longest_poll_us"] / 1000:.1f} ms)'
+        late = [(f, ms) for f, ms in g.get('late_at', []) if f >= 84]  # (before frame 84 nobody can move)
+        if late:
+            text += ' at frames ' + ', '.join(f'{f} ({ms} ms)' for f, ms in late[:6])
+        out.append(text)
+        if late or (g['late_polls'] and 'late_at' not in g):
+            marks.append('late frames')
+    if 'depth' in g and g['rollback']:
+        d = g['depth']
+        rolled, total = sum(d[1:]), sum(d) or 1
+        deepest = max((i for i, n in enumerate(d) if n), default=0)
+        mean = sum(i * n for i, n in enumerate(d)) / rolled if rolled else 0
+        out.append(f'rollbacks on {100 * rolled / total:.1f}% of frames (mean depth {mean:.2f}, deepest {deepest}{"+" if deepest == 8 else ""})')
+        if g.get('limit_stalls'):
+            out.append(f'{g["limit_stalls"]} halts at the rollback limit')
+            marks.append('halts')
+    if g.get('lines_short'):
+        out.append(f'the picture moved a line to stay level {g["lines_short"]} times')
+        marks.append('short lines')
+    if g.get('lost'):
+        out.append(f'{g["lost"]} refreshes lost in rollbacks, {g.get("made_up", 0)} made up')
+    if 'step' in g and len(g['step']) not in (2, 8):  # (two digits: builds from 2026-12-25 on)
+        out.append('timing not in the log (its line was cut short)')
+    elif 'step' in g:
+        # (the engine's dir field: the step the game began at and ended at, a hex digit each; tools/sweep/ruler.py)
+        ended, began = int(g['step'][-1], 16) & 3, int(g['step'][-2:-1] or g['step'][-1], 16) & 3
+        text = f'timing {STEPS.get(ended, ended)}'
+        if began != ended:
+            text += f' (began at {STEPS.get(began, began)})'
+            marks.append('the timing changed in the game')
+        elif ended:
+            marks.append('the timing')
+        out.append(text)
+    return ('! ' if marks else '  ') + ', '.join(out) + (f'  [{"; ".join(marks)}]' if marks else '')
 
 
 def file_number(name):
@@ -138,9 +252,17 @@ def triage(name, text, show_all):
     setups = [SETUP.search(l).group(1) for l in lines if SETUP.search(l)]
     if setups:
         print(f'  games set up: {len(setups)}; the last: {setups[-1][:150]}')
-    for g in games[-5:]:
-        frames, ms, waited, ping = (int(x) for x in g.groups())
-        print(f'  game: {frames} frames in {ms / 1000:.1f} s, waited {waited} frames, ping {ping / 1000:.0f} ms')
+    felt = feel_games(lines)
+    if felt:
+        print(f'  feel, a game a line ({len(felt)} games; "!": something a player could have felt):')
+        for g in felt if show_all else felt[-8:]:
+            print(f'    {feel_line(g)}')
+        if not show_all and len(felt) > 8:
+            print(f'    ... {len(felt) - 8} earlier games (--all)')
+    else:
+        for g in games[-5:]:
+            frames, ms, waited, ping = (int(x) for x in g.groups())
+            print(f'  game: {frames} frames in {ms / 1000:.1f} s, waited {waited} frames, ping {ping / 1000:.0f} ms')
     found = {}
     for i, l in enumerate(lines):
         for sig, pat, _, _ in SIGNATURES:

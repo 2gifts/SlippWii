@@ -58,19 +58,19 @@ def check_object(obj):
             sys.exit(f'{obj.name}: absolute relocation {parts[2]} ({" ".join(parts[3:])})')
 
 
-def build(glue, sources, start='.pic_start', tail='.pic_tail', defines=(), size=False, savres=False):
-    """(code bytes, {symbol: offset}); `defines`: -D names for the C; `size`: -Os, with GCC's
-    register save routines (tools/rollback/savres.s); `savres`: those routines without -Os (ruler: the
-    engine's functions built for size by attribute)"""
+def build(glue, sources, start='.pic_start', tail='.pic_tail', defines=(), size=False):
+    """(code bytes, {symbol: offset}); `defines`: -D names for the C, and those without a value for the glue; `size`: -Os, with GCC's
+    register save routines (tools/rollback/savres.s)"""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         objs = [tmp / 'glue.o']
-        run(tool('as'), '-mregnames', '-mgekko', '-o', objs[0], glue)
+        run(tool('as'), '-mregnames', '-mgekko', '-I', Path(glue).parent,
+            *(f'--defsym={d}=1' for d in defines if '=' not in d), '-o', objs[0], glue)
         flags = [f if f != '-O2' or not size else '-Os' for f in CFLAGS]
         for i, src in enumerate(sources):
             objs.append(tmp / f'c{i}.o')
             run(tool('gcc'), *flags, *(f'-D{d}' for d in defines), '-c', '-o', objs[-1], src)
-        if size or savres:
+        if size or (ROOT / 'tools/rollback/rollback.c') in [Path(x) for x in sources]:
             objs.append(tmp / 'savres.o')
             run(tool('as'), '-mregnames', '-mgekko', '-o', objs[-1], ROOT / 'tools/rollback/savres.s')
         for obj in objs:

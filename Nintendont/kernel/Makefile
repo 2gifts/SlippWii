@@ -91,6 +91,12 @@ SlippiFileWriter.o SlippiNetwork.o SlippiNetworkBroadcast.o ES.o: CFLAGS += -Os
 # And the writer of the messages to a mirroring PC (SlippiCommunication.c's, nothing else's): the profile's rank left a
 # player's kernel 424 bytes over; and FST.c, a game kept as a folder of files: a test build 48 bytes over (1.9.0).
 ubj/ubjw.o FST.o: CFLAGS += -Os
+# And what never runs in a game's frames, room for the netcode's kernel side: the widescreen patcher (once, at the
+# game's load, with forced widescreen on), the memory card's emulation (the menus' saves), the Bluetooth pads and the
+# stack under them (not a supported use case, still built and working), the Wii U virtual console's disc reader
+# (never on a Wii) and the SRAM's set-up at boot.
+PatchWidescreen.o GCNCard.o BT.o wdvd.o SRAM.o: CFLAGS += -Os
+$(filter lwbt/%,$(OBJECTS)): CFLAGS += -Os
 
 # When make is invoked with `make SLIPPI_DEBUG=1`: compile SlippiDebug.o and
 # let GCC define SLIPPI_PROFILE as a macro. Use this for some profiling code.

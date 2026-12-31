@@ -992,7 +992,7 @@ static void disc_check_boot(unsigned int CurDICMD, u32 ISOShift, int files_ready
 		status = dc_status_for(md5);
 	dc_handoff_encode(block, status, format, files_ready ? DISC_FLAG_FILES_READY : 0,
 			  status == DISC_HANDOFF_NOT_COMPUTED || status == DISC_HANDOFF_OK ||
-			  status == DISC_HANDOFF_KNOWN_DESYNC ? &id : NULL, ncfg->GamePath, ncfg->UseUSB, md5);
+			  status == DISC_HANDOFF_KNOWN_DESYNC ? &id : NULL, ncfg->GamePath, ncfg->UseUSB, md5, sha1);
 	SlippWii_PublishDiscHandoff(block);
 	ranked_legacy_clean(dst_dev);	/* (Ranked's replays are in RAM now: its test builds' files on the card go) */
 }

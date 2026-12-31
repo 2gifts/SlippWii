@@ -64,6 +64,8 @@ enum ninconfigbitpos
 	NIN_CFG_BIT_SW_FRIENDLY	= (24),		// Slippi Dolphin's "Show Friendly Player Indicators"
 	NIN_CFG_BIT_SW_AUTO_UPDATE = (25),	// "Auto Update" (the loader's, update.c): three bits, 25 to 27,
 						// NIN_AUTO_UPDATE_*. The kernel never reads them
+	NIN_CFG_BIT_SW_REPORTS	= (28),		// "Send Reports" (the loader's, reports.c): two bits, 28 and 29,
+						// NIN_REPORTS_*. The kernel never reads them
 
 	// Internal kernel settings.
 	NIN_CFG_BIT_MC_SLOTB	= (31),	// Slot B image is loaded
@@ -99,6 +101,7 @@ enum ninconfig
 	NIN_CFG_SW_CHAT_DIRECT	= (1<<NIN_CFG_BIT_SW_CHAT_DIRECT),
 	NIN_CFG_SW_FRIENDLY	= (1<<NIN_CFG_BIT_SW_FRIENDLY),
 	NIN_CFG_SW_AUTO_UPDATE_MASK = (7<<NIN_CFG_BIT_SW_AUTO_UPDATE),
+	NIN_CFG_SW_REPORTS_MASK	= (3<<NIN_CFG_BIT_SW_REPORTS),
 
 	NIN_CFG_MC_SLOTB	= (1<<NIN_CFG_BIT_MC_SLOTB),
 };
@@ -107,6 +110,8 @@ enum ninextrasettings
 {
 	//NIN_SETTINGS_MAX_PADS	= NIN_CFG_BIT_LAST,
 	NIN_SETTINGS_AUTO_UPDATE = NIN_CFG_BIT_LAST,	// under "Auto Boot", the row above it
+	NIN_SETTINGS_REPORTS,		// "Send Reports"
+	NIN_SETTINGS_SEND_LOGS,		// "Send Logs Now": an action, not a setting
 	NIN_SETTINGS_LANGUAGE,
 	NIN_SETTINGS_VIDEO,
 	NIN_SETTINGS_VIDEOMODE,
@@ -128,6 +133,15 @@ enum ninautoupdate
 	NIN_AUTO_UPDATE_WEEKLY,
 	NIN_AUTO_UPDATE_MONTHLY,
 	NIN_AUTO_UPDATE_LAST,
+};
+
+// "Send Reports": what a start does with a new problem report (NIN_CFG_SW_REPORTS_MASK)
+enum ninreports
+{
+	NIN_REPORTS_ASK = 0,
+	NIN_REPORTS_ALWAYS,
+	NIN_REPORTS_OFF,
+	NIN_REPORTS_LAST,
 };
 
 enum ninslippisettings

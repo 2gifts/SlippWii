@@ -15,3 +15,7 @@
 	rlwinm	\tmp, \tmp, 0, 0, 29	# its displacement
 	add	\reg, \reg, \tmp
 .endm
+
+# struct Engine's size (rollback.c, engine_fits_glue): the branches to its functions lie after it (glue.s)
+	.set ENGINE_SIZE, 0x360
+	.set ENGINE_CALLS, 0x40 + ENGINE_SIZE

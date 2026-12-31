@@ -102,6 +102,7 @@ import time
 import zlib
 from collections import Counter
 from dataclasses import dataclass, field
+from email.utils import formatdate
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -1125,7 +1126,7 @@ REASONS = {200: 'OK', 307: 'Temporary Redirect', 400: 'Bad Request', 403: 'Forbi
 
 def encode_reply(reply, chunked=False):
     head = [f'HTTP/1.1 {reply.status} {REASONS.get(reply.status, "Status")}', f'Content-Type: {reply.ctype}',
-            'Connection: close'] + [f'{k}: {v}' for k, v in reply.headers]
+            f'Date: {formatdate(usegmt=True)}', 'Connection: close'] + [f'{k}: {v}' for k, v in reply.headers]
     body = reply.body
     if chunked:
         head.append('Transfer-Encoding: chunked')

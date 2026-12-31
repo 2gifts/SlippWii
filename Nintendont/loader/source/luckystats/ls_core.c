@@ -736,7 +736,7 @@ static int put_file(Session *s, Drive *d, LsFile *f)
 	if (ls_url(f->url, host, sizeof(host), &r.port, &r.path) < 0)
 		return LS_SERVER;
 	r.host = host;
-	r.storage = 1;
+	r.storage = LS_TO_STORAGE;
 	r.method = "PUT";
 	r.headers = headers;
 	r.content_type = "application/octet-stream";

@@ -11,7 +11,8 @@
 
 #define MAX_FILES 32
 #define MAX_NAME 32	/* Melee's file names are short ("GameSetup_gui.dat") */
-#define MAX_GCT 0x10000	/* the bootloader reads it in one DMA */
+#define MAX_GCT 0x14000	/* the bootloader reads it in one DMA. (64 KB until 2026-11-23: Slippi's 57-59 KB, the optional
+			 * codes up to 1.2, SlippWii's own online codes 5.6, and a test's autoplay 6.8) */
 #define MAX_OPTIONAL 0x600	/* Slippi Dolphin's optional codes, all on, with the Screen setting's: 1160 bytes */
 
 static u32 optional_bytes;
@@ -371,6 +372,17 @@ int so_files_init(void)
 				gct_len = with;
 			}
 			so_free(extra);
+		}
+		{
+			/* SlippWii's own codes for the online games (so_online_codes): after the optional ones */
+			u32 n, with;
+			const u8 *own = so_online_codes(&n);
+			if (n) {
+				with = so_gct_append(gct_data, gct_len, MAX_GCT, own, n);
+				if (with == gct_len)
+					so_log("files: NO ROOM in the codeset for SlippWii's %u bytes of online codes", (unsigned)n);
+				gct_len = with;
+			}
 		}
 	} else {
 		if (res >= 0)

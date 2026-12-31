@@ -100,6 +100,7 @@ extern u32 drcAddressAligned;
 #include "gecko/g_core.h"	// Core Slippi codeset
 #include "gecko/g_core_porta.h"
 #include "gecko/g_online_boot.h"	// Slippi bootloader (online codeset over EXI)
+#include "gecko/g_online_extra.h"	// SlippWii's codes for the online codeset (SlippWiiOnlineCodes)
 #include "slippi_online/so_client.h"
 #include "slippi_online/so_platform.h"
 #include "gecko/g_crash_output.h"
@@ -124,6 +125,15 @@ static u32 so_codes_at, so_codes_base_word;
  * need not agree on them. An online boot has them in its codeset (slippi_online/so_files.c), which
  * every mode of that boot runs, the offline ones too; a boot without the online codeset (no account,
  * or Slippi on port A) has them after its other codes, below. */
+/* SlippWii's own codes that matter only where the online codeset runs: the delay buttons, the ping
+ * display, the text fix, and in tests the autoplay (tools/build_online_boot.py, OUT_EXTRA). The kernel
+ * adds them to that codeset as it serves it, after the optional codes (slippi_online/so_files.c). */
+const u8 *SlippWiiOnlineCodes(u32 *len)
+{
+	*len = g_online_extra_size;
+	return g_online_extra;
+}
+
 u32 SlippWiiOptionalCodes(u8 *out, u32 room, int screen)
 {
 	static const struct { u32 bit; const u8 *code; u32 len; } codes[] = {

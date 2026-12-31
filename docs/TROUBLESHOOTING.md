@@ -5,7 +5,9 @@ report, a person or Claude.
 
 ## What to ask the player for
 
-1. **The `slippwii/logs` folder from the SD card, zipped.** Every report is in it. Nothing in it
+1. **Their report code**, after *Send Logs Now* or a yes to the question at the start (1.10.0-beta.3 on:
+   [REPORTS.md](REPORTS.md), `tools/report_inbox/inbox.py get CODE`), or **the `slippwii/logs` folder from the SD
+   card, zipped.** Every report is in it. Nothing in it
    needs a setting turned on.
 2. What they saw, in their words, and **what the screen said at the end** ("DISCONNECTED",
    "DESYNC DETECTED", a frozen picture, the Homebrew Channel).
@@ -16,6 +18,10 @@ report, a person or Claude.
    match.
 
 Then: `python tools/triage.py logs.zip` (or the unzipped folder).
+
+**Read "the game image" in the head first** (1.10.0-beta.4 on). "Not on the Slippi Launcher's list" is a modified,
+damaged or trimmed image: a file Melee can't find (`file isn't exist`, `lbfile.c:238`) or a desync is then its
+first suspect. The eight digits of its MD5 tell whether two reports have the same one.
 
 For a desync, also ask for **the opponent's replay of that game** (Slippi saves one on the PC), and
 run `python tools/desync_compare.py desync-N.txt Game_....slp`. It compares the seed, the
@@ -40,7 +46,7 @@ up to the problem, and what followed.
 | `crash-N.txt` | The game crashed or panicked, or a match had no pad poll for 5 s (a hang). Written at once: the game has stopped. | yes |
 | `freeze-N.txt` | A match had no pad poll for 1 s or more, then went on. | yes |
 | `desync-N.txt` | A frame's checksum differed from an opponent's. | yes |
-| `lost-N.txt` | The connection to every opponent ended in the middle of a game (not a player's own quit). | yes |
+| `lost-N.txt` | The connection to every opponent ended in the middle of a game (not a player's own quit). "the connection ended after N ms without an opponent's input": lost, or given up; "the opponent left": it quit, its inputs came until then. | yes |
 | `dropped-N.txt` | In a game of four, an opponent was given up after 7 s and the others played on. | yes |
 | `never-started-N.txt` | A game was set up and did not start within 20 s. | yes |
 | `connect-N.txt` | A search or connection ended in an error (the on-screen text is the verdict). Three a boot at most. | yes |

@@ -1,3 +1,6 @@
 # README
 Binaries [from `project-slippi/slippi-ssbm-asm`] are dropped in this directory 
 and rendered into headers used to patching Melee just before boot-time. 
+
+`g_opt_lcancel.bin` is not Slippi's own bytes: `tools/build_lcancel_flash.py` builds it
+(why: `tools/ppc/lcancel_color.s`).

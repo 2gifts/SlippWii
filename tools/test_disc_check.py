@@ -163,11 +163,11 @@ def decode_handoff(hexstr):
         raise Fail(f'not a block: {hexstr}')
     if struct.unpack('>I', b[60:64])[0] != zlib.crc32(b[:60]):
         raise Fail('its CRC is wrong')
-    if any(b[40:60]):
+    if any(b[41:60]):
         raise Fail('reserved bytes not zero')
     size, cluster, path_crc, usb = struct.unpack('>IIII', b[8:24])
     return dict(status=b[5], format=b[6], flags=b[7], size=size, cluster=cluster, path_crc=path_crc, usb=usb,
-                digest=b[24:40].hex())
+                digest=b[24:40].hex(), verdict=b[40])
 
 
 def fat_time(path):

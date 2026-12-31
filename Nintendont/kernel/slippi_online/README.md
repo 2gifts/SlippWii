@@ -151,16 +151,14 @@ and at each search, with the raw values: a wired console says `wired (link 3, co
 Teams and Party (docs/HOW_IT_WORKS.md, "Four players"). Everything here is behind `remote_count > 1`
 or `remotes > 1`: a game against one opponent takes none of these paths.
 
-- `so_exi.c`, `rollback_wanted`: the engine is told "off" for the game (its 0xD9), and the game waits
-  for inputs. `test_multi_rollback=1` rolls back all the same, to measure what that costs
-  (`tools/sweep/lobby.py --lag 1`).
-- `lobby_delay`: the delay the game is given (the match state's byte 9): the setting, or more by
-  the lobby's slowest ping and `multi_delay_room_ms` (20). The ping is each opponent's pads' round
-  trip, smoothed; before a lobby's first game, the shortest of ENet's acknowledgements' round trips
-  (`sampleRoundTripTime`, a field added to our copy of ENet: its own mean starts at 500 ms).
-- `multi_level`: an ADVANCE when the time sync's offset reads under -11 ms on average over four
-  readings (2 s) and the next frame's inputs are all here. The log's `SHOWN` lines count them
-  ("fine").
+- The game rolls back, as against one opponent (`rollback_wanted`), at the player's own delay. `so_np_publish_more` tells the
+  engine each opponent's newest input, the newest frame it changed, and its ring; the ping that timing goes by
+  (`so_np_ping_mid`) is the slowest opponent's.
+- `start_sync_on`: a game that starts behind the others is made level in the countdown.
+- Only in a game that waits for inputs (`rollback=0`, or no memory for the engine): `lobby_delay`, the delay by the lobby's
+  slowest ping and `multi_delay_room_ms` (20), the ping each opponent's pads' round trip, smoothed, and before a lobby's first game
+  the shortest of ENet's (`sampleRoundTripTime`, a field added to our copy of ENet: its own mean starts at 500 ms); and
+  `multi_level`, an ADVANCE when the time sync's offset reads under -11 ms on average over 2 s.
 - `so_netplay.c`, `held_ack`: an ack rides in the next pad's datagram to its opponent, at most
   20 ms late.
 - `SlippiNetwork.c`, `multi_stream` (100): the replay stream to a PC that mirrors the console goes

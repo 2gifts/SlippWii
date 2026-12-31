@@ -24,7 +24,9 @@ int so_disc_check(const u8 b[DISC_HANDOFF_SIZE], const SoDiscBoot *boot, SoDisc 
 	    b[5] >= DISC_HANDOFF_STATUS_COUNT || b[6] >= DISC_FORMAT_COUNT ||
 	    disc_handoff_get32(b + 60) != disc_handoff_crc32(0, b, 60))
 		return out->status;
-	for (i = 40; i < 60; i++)
+	if (b[40] >= DISC_VERDICT_COUNT)
+		return out->status;
+	for (i = 41; i < 60; i++)
 		if (b[i])
 			return out->status;
 	/* About the game this kernel boots? */
@@ -40,8 +42,10 @@ int so_disc_check(const u8 b[DISC_HANDOFF_SIZE], const SoDiscBoot *boot, SoDisc 
 		if (!boot->iso_open || b[6] == DISC_FORMAT_FST || b[6] == DISC_FORMAT_DRIVE ||
 		    disc_handoff_get32(b + 8) != boot->iso_size || disc_handoff_get32(b + 12) != boot->iso_cluster)
 			return out->status;
-		if (b[5] != DISC_HANDOFF_NOT_COMPUTED)
+		if (b[5] != DISC_HANDOFF_NOT_COMPUTED) {
 			memcpy(out->digest, b + 24, 16);
+			out->verdict = b[40];
+		}
 	}
 	out->status = b[5];
 	return out->status;
@@ -61,21 +65,58 @@ void so_disc_hex(const SoDisc *disc, char out[33])
 	out[32] = '\0';
 }
 
-void so_disc_say(const SoDisc *disc, char *out, int size)
+static const char *status_text(int s)
 {
 	static const char *const status[DISC_HANDOFF_STATUS_COUNT] = {
 		"no check this boot", "not checked yet", "checked", "known to desync", "no image file", "not NTSC 1.02",
 		"unreadable",
 	};
+	return s == SO_DISC_STALE ? "another file's check" :
+		s >= 0 && s < DISC_HANDOFF_STATUS_COUNT ? status[s] : "no check (a damaged block)";
+}
+
+static const char *format_text(int f)
+{
 	static const char *const format[DISC_FORMAT_COUNT] = {
 		"unknown", "an image file", "a trimmed image file", "a CISO file", "an extracted game", "the disc drive",
 		"a multi-game image file",
 	};
+	return f >= 0 && f < DISC_FORMAT_COUNT ? format[f] : "unknown";
+}
+
+void so_disc_report(const SoDisc *disc, char *out, int size)
+{
+	static const char *const verdict[DISC_VERDICT_COUNT] = {
+		"", ", not on the Slippi Launcher's list (modified, damaged or trimmed)", ", a known good NTSC 1.02",
+		", one the Slippi Launcher refuses",
+	};
+	char id[33];
+	so_disc_hex(disc, id);
+	id[8] = '\0';
+	so_snprintf(out, size, "%s, %s%s%s%s", status_text(disc->status), format_text(disc->format),
+		verdict[disc->verdict], id[0] ? "; MD5 " : "", id);
+}
+
+void so_disc_say(const SoDisc *disc, char *out, int size)
+{
 	int s = disc ? disc->status : SO_DISC_INVALID, f = disc ? disc->format : 0;
-	so_snprintf(out, size, "%s, %s; isoHash %s", s == SO_DISC_STALE ? "another file's check" :
-		s >= 0 && s < DISC_HANDOFF_STATUS_COUNT ? status[s] : "no check (a damaged block)",
-		f >= 0 && f < DISC_FORMAT_COUNT ? format[f] : "unknown",
+	so_snprintf(out, size, "%s, %s; isoHash %s", status_text(s), format_text(f),
 		s == DISC_HANDOFF_OK ? "the image's MD5" : "empty");
+}
+
+static void read_boot(SoDisc *disc)
+{
+	u8 block[DISC_HANDOFF_SIZE];
+	SoDiscBoot boot;
+	so_platform_disc_handoff(block, &boot);
+	so_disc_check(block, &boot, disc);
+}
+
+void so_disc_report_now(char *out, int size)
+{
+	SoDisc disc;
+	read_boot(&disc);
+	so_disc_report(&disc, out, size);
 }
 
 const SoDisc *so_disc_current(void)
@@ -83,10 +124,7 @@ const SoDisc *so_disc_current(void)
 	static SoDisc disc;
 	static int read;
 	if (!read) {
-		u8 block[DISC_HANDOFF_SIZE];
-		SoDiscBoot boot;
-		so_platform_disc_handoff(block, &boot);
-		so_disc_check(block, &boot, &disc);
+		read_boot(&disc);
 		read = 1;
 	}
 	return &disc;

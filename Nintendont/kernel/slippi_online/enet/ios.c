@@ -15,6 +15,10 @@
 #include "../so_socket.h"
 #include "../so_util.h"
 
+/* When the datagram ENet was last given reached the receive thread (so_netplay.c: the time sync and
+ * the ping go by it, not by when the network thread got round to it). */
+u64 so_enet_arrived_us;
+
 #define IOS_SOCKET 0
 
 static enet_uint32 timeBase;
@@ -271,7 +275,7 @@ enet_socket_receive (ENetSocket socket,
     if (socket != IOS_SOCKET || bufferCount != 1)
       return -1;
 
-    length = so_socket_receive (& host, & port, buffers [0].data, (u32) buffers [0].dataLength, NULL);
+    length = so_socket_receive (& host, & port, buffers [0].data, (u32) buffers [0].dataLength, & so_enet_arrived_us);
 
     if (length > 0 && address != NULL)
     {

@@ -26,6 +26,7 @@
 
 #include "global.h"
 #include "so_platform.h"
+#include "so_sched.h"
 
 #define SO_DATAGRAM_MAX 1536
 
@@ -68,8 +69,11 @@ void so_socket_set_control(u32 host, void (*on_exit)(void));
 /* A look at each datagram as it arrives, on the receive thread, before it is
  * queued (it must not block: the next datagram waits). */
 void so_socket_set_rx_hook(void (*hook)(const u8 *data, u32 len, u32 addr, u16 port));
-/* One datagram sent next, before the queue (one slot; -2 while it is taken). */
-int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len);
+/* One datagram sent next, before the queue (one slot; -2 while it is taken). `hold_us`: not for that long, as a pad is
+ * about to go and can take it along (so_socket_urgent_take: the datagram from byte `from` on, out of the slot; 0: none is
+ * held). */
+int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len, u32 hold_us);
+u32 so_socket_urgent_take(u8 *out, u32 from);
 int so_socket_pending(void);
 /* Waits up to `timeout_us` for a datagram (needs a wake event); returns
  * so_socket_pending(). */
@@ -83,6 +87,10 @@ u32 so_local_ip(void);
 /* Diagnostics only: one asynchronous IOS sendto on the session socket, the
  * way builds 1-4 sent (and froze the console), optionally answering the
  * completion with IOS_ResourceReply as they did. Returns the send's result. */
+int so_socket_urgent_busy(void);
+void so_socket_trace_pad(int active, u64 t0_us, u64 t1_us);
+void so_socket_take_send_stages(SoSendStages *out);
+extern volatile u32 so_socket_pads_out;	/* the game's pads that IOS has sent, counted */
 int so_socket_experiment_async_send(u32 addr, u16 port, const void *data, u32 len, int reply);
 
 typedef struct {
@@ -102,6 +110,7 @@ typedef struct {
 	u32 send_hist[6];	/* by time: under 0.5, 1, 2, 3, 5 ms, more */
 	u32 sends_stuck;	/* sendtos that had not returned after SEND_STUCK_US */
 	u32 urgent_sent, urgent_busy;	/* so_socket_send_urgent: sent; refused, the slot taken */
+	u32 urgent_joined;	/* so_socket_urgent_take: gone with a pad */
 	/* by size, small (under SO_SMALL_DATAGRAM bytes: acks) and the rest (pads): how many,
 	 * the bytes, us waited for the sender, us in sendto */
 	u32 by_size[2][4];
@@ -111,6 +120,12 @@ typedef struct {
 /* Called about once a second: if a sendto has not returned for a long time, a
  * spare sender thread takes over the queue. */
 void so_socket_check_sender(void);
+/* A pad of the game's, written straight into the send queue, from the kernel's main thread: never waits. Where it goes (up to
+ * SO_DATAGRAM_MAX bytes), or NULL: the queue is full, or another thread's at this moment. so_socket_pad_end must follow
+ * (len 0: nothing after all); `from_us`: when the pad was ready (the send's stages). The network thread is woken once the pad
+ * is out. */
+u8 *so_socket_pad_begin(void);
+void so_socket_pad_end(u32 addr, u16 port, u32 len, u64 from_us);
 extern volatile int so_socket_test_stuck;
 
 /* Copies the counters; the *_max fields reset. */

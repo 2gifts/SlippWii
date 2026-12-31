@@ -116,9 +116,9 @@ int dc_cache_lookup(const char *text, uint32_t len, const DcIdentity *now, uint8
 /* DISC_HANDOFF_OK or _KNOWN_DESYNC, for a computed digest. */
 int dc_status_for(const uint8_t digest[16]);
 
-/* Fills the block (DiscHandoff.h). The digest is used for _OK and _KNOWN_DESYNC only, the
+/* Fills the block (DiscHandoff.h). The digests (sha1: for the Launcher's verdict, NULL: none) are used for _OK and _KNOWN_DESYNC only, the
  * identity (NULL: zeros) for the size and cluster. */
 void dc_handoff_encode(uint8_t block[64], int status, int format, int flags, const DcIdentity *id,
-		       const char *game_path, uint32_t use_usb, const uint8_t digest[16]);
+		       const char *game_path, uint32_t use_usb, const uint8_t digest[16], const uint8_t sha1[20]);
 
 #endif

@@ -99,6 +99,13 @@ ui:
 	.string	"Uploading replays, then search"	# 0xB0 (30 letters: Slippi's lines wrap past 30)
 	.balign	4
 	.float	130			# 0xD0 label y, Ranked: below Slippi's rank badge (RankInfo.c), in the panel's empty band
+	.byte	0, 0, 0, 0		# 0xD4 Ranked Day as shown
+day_now:
+	.string	"Ranked Day: %dh %dm left"	# 0xD8 (30 letters at most: Slippi's lines wrap past 30)
+	.org	day_now + 28
+	.string	"Ranked Day in %dd %dh %dm"	# 0xF4
+	.org	day_now + 60
+	.balign	4
 
 # GObj process: think(gobj)
 think:

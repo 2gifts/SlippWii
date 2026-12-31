@@ -26,6 +26,8 @@ void so_logfile_now(void);
  * opened is that file's verdict (its first lines) and names it (kind-N.txt); each goes into
  * /slippwii/logs/reports.txt with the file it is in. Starts a report as so_logfile_desync does (written
  * when the card may be; ended at the game's end, or at once with `ended`). */
+/* The last write, as the kernel closes down: whole, whatever so_logfile_quiet says. */
+void so_logfile_last(void);
 void so_logfile_event(const char *kind, const char *text, int ended);
 /* Whether the card may be written now (no match, the disc idle): so_client.c's, called before each
  * write; none (tests): always. A crash's file is written whatever it says: that game has stopped. */

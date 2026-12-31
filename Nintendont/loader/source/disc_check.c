@@ -293,7 +293,7 @@ int dc_status_for(const uint8_t digest[16])
 }
 
 void dc_handoff_encode(uint8_t b[64], int status, int format, int flags, const DcIdentity *id,
-		       const char *game_path, uint32_t use_usb, const uint8_t digest[16])
+		       const char *game_path, uint32_t use_usb, const uint8_t digest[16], const uint8_t sha1[20])
 {
 	memset(b, 0, DISC_HANDOFF_SIZE);
 	memcpy(b, "SWDH", 4);
@@ -307,7 +307,14 @@ void dc_handoff_encode(uint8_t b[64], int status, int format, int flags, const D
 	}
 	disc_handoff_put32(b + 16, disc_handoff_path_crc(game_path));
 	disc_handoff_put32(b + 20, use_usb);
-	if (digest && (status == DISC_HANDOFF_OK || status == DISC_HANDOFF_KNOWN_DESYNC))
+	if (digest && (status == DISC_HANDOFF_OK || status == DISC_HANDOFF_KNOWN_DESYNC)) {
 		memcpy(b + 24, digest, 16);
+		if (sha1) {
+			const char *name;
+			int v = dc_launcher_verdict(sha1, &name);
+			b[40] = v == DC_ISO_VALID ? DISC_VERDICT_VALID : v == DC_ISO_INVALID ? DISC_VERDICT_INVALID :
+				DISC_VERDICT_UNKNOWN;
+		}
+	}
 	disc_handoff_put32(b + 60, disc_handoff_crc32(0, b, 60));
 }

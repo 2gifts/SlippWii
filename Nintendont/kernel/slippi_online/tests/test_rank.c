@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "so_rank.h"
+#include "so_ranked_day.h"
 #include "so_http.h"
 #include "string.h"
 #include "test.h"
@@ -530,8 +531,48 @@ static void test_rank_lookup(void)
 	}
 }
 
+static void test_ranked_day(void)
+{
+	u32 left;
+	u8 a[4];
+	/* a server's date, and what is not one */
+	CHECK_INT(so_http_date("Mon, 15 Apr 2024 08:00:00 GMT"), 1713168000);
+	CHECK_INT(so_http_date("Tue, 29 Dec 2026 18:06:35 GMT"), 1798567595);
+	CHECK_INT(so_http_date("Thu, 29 Feb 2024 23:59:59 GMT"), 1709251199);
+	CHECK_INT(so_http_date("Fri, 01 Mar 2024 00:00:00 GMT"), 1709251200);
+	CHECK_INT(so_http_date("Wed, 01 Jan 2025 00:00:00 GMT"), 1735689600);
+	CHECK_INT(so_http_date("Tue, 29 Dec 2026 18:06:35 EST"), 0);
+	CHECK_INT(so_http_date("Tue, 29 Foo 2026 18:06:35 GMT"), 0);
+	CHECK_INT(so_http_date("Tue, 29 Dec 2026 18:06"), 0);
+	CHECK_INT(so_http_date(""), 0);
+	/* (slippi-launcher's getFullAccessTimes says the same) */
+	CHECK_INT(so_ranked_day(1713168000, &left), SO_RANKED_DAY_NOW);
+	CHECK_INT(left, 86400);
+	CHECK_INT(so_ranked_day(1713168000 + 86399, &left), SO_RANKED_DAY_NOW);
+	CHECK_INT(left, 1);
+	CHECK_INT(so_ranked_day(1713168000 + 86400, &left), SO_RANKED_DAY_NEXT);
+	CHECK_INT(left, 3 * 86400);
+	CHECK_INT(so_ranked_day(1798567595, &left), SO_RANKED_DAY_NOW);
+	CHECK_INT(left, 50005);	/* to 12-30 08:00 */
+	/* the CSS's answer: nothing before a server's time, then minutes counted whole, carried on by our clock
+	 * across its wrap */
+	so_ranked_day_answer(a, 5);
+	CHECK_INT(a[0] | a[1] | a[2] | a[3], 0);
+	so_ranked_day_heard("nonsense", 5);
+	so_ranked_day_answer(a, 5);
+	CHECK_INT(a[0], 0);
+	so_ranked_day_heard("Tue, 29 Dec 2026 18:06:35 GMT", 0xFFFFFF00u);
+	so_ranked_day_answer(a, 0xFFFFFF00u);
+	CHECK_INT(a[0], SO_RANKED_DAY_NOW);
+	CHECK_INT(a[1] * 10000 + a[2] * 100 + a[3], 1354);
+	so_ranked_day_answer(a, 0xFFFFFF00u + 50005000u);
+	CHECK_INT(a[0], SO_RANKED_DAY_NEXT);
+	CHECK_INT(a[1] * 10000 + a[2] * 100 + a[3], 30000);
+}
+
 void test_rank(void)
 {
+	RUN(test_ranked_day);
 	RUN(test_rank_tiers);
 	RUN(test_rank_records);
 	RUN(test_rank_profile);

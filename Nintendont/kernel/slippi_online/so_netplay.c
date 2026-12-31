@@ -9,6 +9,7 @@
 #include "so_platform.h"
 #include "so_util.h"
 #include "so_socket.h"
+#include "so_exi.h"
 #include "string.h"
 #include "enet/enet.h"
 
@@ -75,14 +76,19 @@ typedef struct {
 	Connection conns[MAX_CONNECTIONS];
 	u8 player_active[SO_MAX_PLAYERS];
 	SoLocalPad last_pad;	/* the newest pad pushed this game (frame 0: none yet) */
-	u32 pad_gaps;
+	u32 pad_gaps, pad_late;	/* (pads for frames already sent: refused, so_local_pads_push) */
 	u32 disconnect_reason;	/* ours, or the one an opponent sent */
 	u32 pending_reason;	/* sent with our disconnects */
 
 	/* game */
 	int game_started;
+	/* How many frames older than the newest the frame an ack names is (so_exi.c, start_steer): Dolphin
+	 * times its ping by the frame an ack names, so each one reads there as 8.3 ms further behind. For the
+	 * game it was set in: the next one's first acks go out while this side still loads (on_selections). */
+	s32 ack_back;
 	s32 frozen_head;	/* the newest pad sent ahead of the game (send_frozen_pads) */
 	u8 frozen_on, frozen_game_on;
+	u32 wait_ms, wait_sent_ms;	/* send_wait_pad: since when the opponent waits for a pad (so_time_ms; 0: it doesn't), the last send */
 	u8 next;	/* the opponents speak Slippi 3.6.5 or later (so_config_next) */
 	/* (3.6.5) a player lost in a game of several: when (so_time_ms; 0: not lost), and the frame it
 	 * is out of the game from once that is settled (process_drops) */
@@ -92,7 +98,17 @@ typedef struct {
 	/* so_np_watch: the frame an input is waited for, per opponent, and when it came (0: not yet) */
 	s32 watch_frame[SO_REMOTE_MAX];
 	u64 watch_us[SO_REMOTE_MAX];
-	u32 head_word, changed_word;	/* so_np_publish_head */
+	u32 head_word, changed_word, late_word;	/* so_np_publish_head */
+	s32 head_delay, late_us[SO_REMOTE_MAX];
+	u32 more_at;	/* so_np_publish_more (0: one opponent, or none told) */
+	u32 refresh_ring;	/* so_np_publish_refresh (0: none) */
+	u8 refresh_early;	/* rollback_refresh_early: the receive thread's ring too (early_put) */
+	/* The receive thread's own copy of the first opponent's queue, ahead of remote_pads by what the network thread has
+	 * yet to take (early_tell: in a game only it writes there), what the engine's words say, and the newest frame of
+	 * on_pad's when a poll of the game's took more from there (so_np_take_early; 0: it didn't) */
+	SoRemotePads early_pads;
+	s32 told_head, told_changed, early_from;
+	u32 early_taken;
 	SoLocalPads local_pads;
 	SoRemotePads remote_pads[SO_REMOTE_MAX];
 	SoAckTimers ack_timers[SO_REMOTE_MAX];
@@ -101,6 +117,7 @@ typedef struct {
 	u64 last_frame_us[SO_REMOTE_MAX];
 	s32 last_acked[SO_REMOTE_MAX];
 	u32 ping_us[SO_REMOTE_MAX];
+	SoPingMid ping_mid;	/* the slowest opponent's: so_np_ping_mid */
 	u64 ping_sum_us;
 	u32 ping_count;
 	s32 checksum_frame[SO_REMOTE_MAX];
@@ -223,11 +240,16 @@ static void send_to_peer(ENetPeer *peer, const u8 *data, u32 len, u8 channel, u3
 		enet_packet_destroy(packet);	/* not connected: ENet did not take it */
 }
 
+void so_np_ack_back(int frames)
+{
+	np->ack_back = np->remote_count == 1 ? frames : 0;
+}
+
 static void send_ack(ENetPeer *peer, s32 frame)
 {
 	u8 ack[6];
 	ack[0] = MSG_PAD_ACK;
-	so_put_u32(ack + 1, (u32)frame);
+	so_put_u32(ack + 1, (u32)(frame - np->ack_back));
 	ack[5] = np->local_idx;
 	send_to_peer(peer, ack, sizeof(ack), 2, ENET_PACKET_FLAG_UNSEQUENCED);
 	np->stats.acks_sent++;
@@ -242,6 +264,50 @@ static void flush(void)
 		send_ack(np->ack_peer, np->ack_frame);
 	}
 	enet_host_flush(np->host);
+}
+
+/* The opponent's inputs for the engine's rollbacks (rollback.c, rb_refresh; so_np_publish_refresh): in
+ * MEM2 that only the kernel writes, a 32-byte line with the mode and the newest frame put there, then
+ * REFRESH_N entries of 16 bytes, each a frame and its pad (the 9 bytes kept, then 3 zero bytes, as in the
+ * game's answer). An entry is made unreadable, then filled, then given its frame, each write flushed: the
+ * engine reads the frame before and after the pad, and takes the pad only if both are the frame it wants.
+ * Only pads already in the queue the game's answers are made from (so_remote_pads_add), for one opponent:
+ * the engine uses them only as predictions, which Slippi checks against the answers as any other. */
+#define REFRESH_N 16
+#define REFRESH_NONE 0x80000000u
+/* The receive thread's own ring (early_put), in the lines after (kernel-written only too): the newest frame
+ * put there at EARLY_HEAD, EARLY_N entries as above at EARLY_AT. Only that thread writes it, so the two
+ * rings never have two writers; the engine looks there for a frame the queue's has not got yet. */
+#define EARLY_HEAD 0x120	/* (0x1159FF60) */
+#define EARLY_AT 0x180	/* (0x1159FFC0, to the replay ring's 0x115A0000) */
+#define EARLY_N 4
+
+static void refresh_put(u32 at, s32 frame, const u8 *pad, u32 len)
+{
+	u8 block[12];
+	memset(block, 0, sizeof(block));
+	memcpy(block, pad, len);
+	so_set_ppc_word(at, REFRESH_NONE);
+	so_ppc_set_block(at + 4, block, sizeof(block));
+	so_set_ppc_word(at, (u32)frame);
+}
+
+/* From a pad packet's arrival (the receive hook's time, or ENet's for the queue) to its inputs in a ring, this
+ * game: [0] the queue's (on_pad, the head word set), [1] the receive thread's (early_put). so_np_refresh_report */
+typedef struct {
+	u32 packets, frames, sum_us, max_us, under[5];	/* (under 0.5/1/2/4 ms/more) */
+} RefreshLat;
+static RefreshLat refresh_lat[2];
+
+static void refresh_lat_add(RefreshLat *l, s32 frames, u64 since_us)
+{
+	u32 us = (u32)(so_time_us() - since_us);
+	l->packets++;
+	l->frames += (u32)frames;
+	l->sum_us += us;
+	if (us > l->max_us)
+		l->max_us = us;
+	l->under[us < 500 ? 0 : us < 1000 ? 1 : us < 2000 ? 2 : us < 4000 ? 3 : 4]++;
 }
 
 /* ---- the fast ack ----------------------------------------------------------
@@ -270,6 +336,7 @@ static struct {
 	ENetPeer *peer;
 	volatile s32 acked;	/* the newest frame acked, this game */
 	u32 sent, busy, held;
+	s32 early;	/* the newest frame early_put put in its ring, this game (0: none) */
 } fa;
 static SoMutex unseq_lock;
 static int unseq_lock_ok;
@@ -278,6 +345,11 @@ static void fa_lock(void)
 {
 	if (unseq_lock_ok)
 		so_mutex_lock(&unseq_lock);
+}
+
+static int fa_try(void)
+{
+	return unseq_lock_ok && so_mutex_try(&unseq_lock);
 }
 
 static void fa_unlock(void)
@@ -297,11 +369,38 @@ enet_uint16 so_enet_next_unsequenced_group(ENetPeer *peer)
 	return g;
 }
 
+/* The head of the datagram ENet makes of one unsequenced packet of `len` bytes, its next group with it (fa_lock held) */
+#define UNSEQ_HEAD 10
+#define ACK_SIZE (UNSEQ_HEAD + 6)	/* (a pad's ack so: fast_ack_hook) */
+static void unseq_head(u8 *out, u8 channel, u32 len)
+{
+	u32 g = ++fa.peer->outgoingUnsequencedGroup;
+	out[0] = (u8)(fa.out_header >> 8);
+	out[1] = (u8)fa.out_header;
+	out[2] = ENET_PROTOCOL_COMMAND_SEND_UNSEQUENCED | ENET_PROTOCOL_COMMAND_FLAG_UNSEQUENCED;
+	out[3] = channel;
+	out[4] = out[5] = 0;	/* reliable sequence number: 0 for these */
+	out[6] = (u8)(g >> 8);
+	out[7] = (u8)g;
+	out[8] = (u8)(len >> 8);
+	out[9] = (u8)len;
+}
+
 static u32 be16(const u8 *p) { return (u32)p[0] << 8 | p[1]; }
+
+/* 1: ENet has not had this group of the opponent's, and will take it (enet_protocol_handle_send_unsequenced): one sent
+ * twice on its way, and late, may be the last game's, its inputs for a frame of this one */
+static int group_new(const ENetPeer *p, u32 group)
+{
+	u32 index = group % ENET_PEER_UNSEQUENCED_WINDOW_SIZE, base = p->incomingUnsequencedGroup;
+	if (group - index == base)
+		return !(p->unsequencedWindow[index / 32] & (1u << (index % 32)));
+	return (group < base ? group + 0x10000 : group) < base + ENET_PEER_FREE_UNSEQUENCED_WINDOWS * ENET_PEER_UNSEQUENCED_WINDOW_SIZE;
+}
 
 /* The receive thread, every datagram: the newest pad frame in it, if it is the
  * opponent's pad packet (else 0) */
-static s32 pad_frame_in(const u8 *d, u32 len)
+static s32 pad_frame_in(const u8 *d, u32 len, const u8 **msg, u32 *msg_len)
 {
 	u32 off, header = len >= 2 ? be16(d) : 0;
 	s32 newest = 0;
@@ -344,11 +443,14 @@ static s32 pad_frame_in(const u8 *d, u32 len)
 			return newest;
 		/* (MSG_PAD: frame u32, player, checksum frame, checksum, the pads) */
 		if (cmd == ENET_PROTOCOL_COMMAND_SEND_UNSEQUENCED && d[off + 1] == 1 && data >= 14 &&
-		    d[off + size] == MSG_PAD && d[off + size + 5] == fa.remote_player) {
+		    d[off + size] == MSG_PAD && d[off + size + 5] == fa.remote_player && group_new(fa.peer, be16(d + off + 4))) {
 			const u8 *m = d + off + size;
 			s32 f = (s32)((u32)m[1] << 24 | (u32)m[2] << 16 | (u32)m[3] << 8 | m[4]);
-			if (f > newest)
+			if (f > newest) {
 				newest = f;
+				*msg = m;
+				*msg_len = data;
+			}
 		}
 		off += size + data;
 	}
@@ -361,48 +463,131 @@ static int fa_already(s32 frame)
 	return frame <= fa.acked && fa.acked - frame < 600;
 }
 
+/* The engine's words (so_np_publish_head), by either thread that has inputs for them: the changed one first, so what the
+ * head brings is known by the time it is seen. No lock: a packet comes to the receive thread first, and the network thread,
+ * which may cut in on it here, gets it only once that has told of it (rx_head, so_socket.c). It may have an older one, so
+ * each is noted before it is told: else that one's put the word back. */
+static void tell_engine(s32 changed, s32 head)
+{
+	if (changed > np->told_changed) {
+		np->told_changed = changed;
+		so_set_ppc_word(np->changed_word, (u32)changed);
+	}
+	if (head > np->told_head) {
+		np->told_head = head;
+		so_set_ppc_word(np->head_word, (u32)head);
+	}
+}
+
+/* The newest of frames `from` on, as far as the queue's head, whose input isn't the one of the frame before it (0: none):
+ * where the game's prediction was wrong. (The inputs: a pad's random bits always differ.) */
+static s32 changed_since(const SoRemotePads *q, s32 from)
+{
+	s32 f, changed = 0;
+	u8 pad[SO_PAD_SIZE], before[SO_PAD_SIZE];
+	for (f = from; f <= q->head_frame; f++)
+		if (so_remote_pads_get(q, f, pad) == 0 && so_remote_pads_get(q, f - 1, before) == 0 && memcmp(pad, before, SO_PAD_INPUT))
+			changed = f;
+	return changed;
+}
+
+/* A pad packet's inputs for the game at once: the engine's words by the receive thread itself, and the pads at the game's
+ * next poll (so_np_take_early). They waited for the network thread, which takes a packet when its ack has left: 1.3 to
+ * 1.8 ms on average, so much later every wait's end and every rollback's start. The last thing the hook does: the game's
+ * poll may come of it at once, and the kernel's main loop with it, ahead of this thread. */
+static void early_tell(const u8 *m, u32 len, s32 newest)
+{
+	SoRemotePads *q = &np->early_pads;
+	s32 from, changed;
+	u8 pad[SO_PAD_SIZE];
+	if (!np->head_word)
+		return;
+	if (!q->head_frame) {	/* (none had come yet when this game's began: so_np_publish_refresh) */
+		from = np->remote_pads[0].head_frame;
+		if (from <= 0 || so_remote_pads_get(&np->remote_pads[0], from, pad) != 0)
+			return;
+		so_remote_pads_push(q, from, pad);
+	}
+	/* (what the network thread has and this has not: a packet the hook left to it) */
+	while (so_remote_pads_get(&np->remote_pads[0], q->head_frame + 1, pad) == 0)
+		so_remote_pads_push(q, q->head_frame + 1, pad);
+	from = q->head_frame + 1;
+	if (so_remote_pads_add(q, newest, m + 14, len - 14) <= 0)
+		return;
+	changed = changed_since(q, from);
+	/* (a frame the game may have predicted with a suggestion is taken for one that changed: whether it was the right one
+	 * is worked out in on_pad) */
+	if (np->suggest_on && so_suggest_any(&np->suggest[0], newest))
+		changed = newest;
+	tell_engine(changed, newest);
+	so_main_loop_wake();
+}
+
+/* The receive thread, a pad packet's ack queued (fast_ack_hook): its newest inputs, the ones the queue
+ * has not got, into the ring of its own for the engine's rollbacks, ahead of the network thread (which
+ * takes the packet once that ack has left: 2 ms or more). The packet is checked as the hook's and
+ * so_remote_pads_add's checks would take it; the inputs stay predictions to the game all the same. */
+static void early_put(const u8 *m, u32 len, u64 since_us)
+{
+	u32 ring = np->refresh_ring;
+	s32 newest, f, first;
+	if (!ring || !np->refresh_early || !m)
+		return;
+	newest = (s32)so_get_u32(m + 1);
+	first = so_pad_msg_first(m, len, np->remote_pads[0].head_frame, EARLY_N);
+	if (!first || newest <= fa.early)
+		return;
+	if (first <= fa.early)
+		first = fa.early + 1;	/* (put there already) */
+	for (f = first; f <= newest; f++)	/* (as so_remote_pads_add keeps them: a 3.6.4 pad's 9th byte 0) */
+		refresh_put(ring + EARLY_AT + ((u32)f % EARLY_N) * 16, f, m + 14 + (u32)(newest - f) * so_pad_wire, so_pad_wire);
+	so_set_ppc_word(ring + EARLY_HEAD, (u32)newest);
+	fa.early = newest;
+	refresh_lat_add(&refresh_lat[1], newest - first + 1, since_us);
+	early_tell(m, len, newest);
+}
+
 /* so_socket's receive hook: the datagram is queued */
 static void fast_ack_hook(const u8 *d, u32 len, u32 addr, u16 port)
 {
-	u8 out[16];
+	u8 out[ACK_SIZE];
+	const u8 *m = NULL;
+	u32 m_len = 0;
 	s32 frame, head;
-	u32 g;
+	u64 since;
 	if (!fa.on)
 		return;
+	since = so_time_us();
 	fa_lock();
 	if (!fa.on || addr != fa.addr || port != fa.port || np->remote_count != 1)
 		goto out;
-	frame = pad_frame_in(d, len);
+	frame = pad_frame_in(d, len, &m, &m_len);
 	if (frame <= 0 || fa_already(frame))
 		goto out;
 	head = np->remote_pads[0].head_frame;
 	if (frame > head + FA_AHEAD) {
 		fa.held++;	/* (the network thread behind: it acks this one) */
-		goto out;
+		goto early;
 	}
 	if (((fa.peer->outgoingUnsequencedGroup + 1) & 1023) < 16) {
 		fa.held++;	/* (a new block of groups: out of order, it could push ENet's own queued ones out) */
-		goto out;
+		goto early;
 	}
-	g = ++fa.peer->outgoingUnsequencedGroup;
-	out[0] = (u8)(fa.out_header >> 8);
-	out[1] = (u8)fa.out_header;
-	out[2] = ENET_PROTOCOL_COMMAND_SEND_UNSEQUENCED | ENET_PROTOCOL_COMMAND_FLAG_UNSEQUENCED;
-	out[3] = 2;		/* channel, as send_ack */
-	out[4] = out[5] = 0;	/* reliable sequence number: 0 for these */
-	out[6] = (u8)(g >> 8);
-	out[7] = (u8)g;
-	out[8] = 0;
-	out[9] = 6;		/* the data's length */
+	unseq_head(out, 2, 6);	/* (channel 2, as send_ack) */
 	out[10] = MSG_PAD_ACK;
-	so_put_u32(out + 11, (u32)frame);
+	so_put_u32(out + 11, (u32)(frame - np->ack_back));
 	out[15] = fa.local_idx;
-	if (so_socket_send_urgent(addr, port, out, sizeof(out)) == (int)sizeof(out)) {
+	/* (sent now, it would keep a pad about to be read waiting for all of its own sendto, 1 to 3 ms. Not held at the end of a
+	 * block of groups: the pad, first in the datagram, could open the next, and the receiver drops what is behind it) */
+	if (so_socket_send_urgent(addr, port, out, sizeof(out),
+	    (fa.peer->outgoingUnsequencedGroup & 1023) >= 1008 ? 0 : so_exi_pad_soon_us()) == (int)sizeof(out)) {
 		fa.acked = frame;
 		fa.sent++;
 	} else {
 		fa.busy++;	/* (the group is spent: the receiver takes a gap) */
 	}
+early:
+	early_put(m, m_len, since);
 out:
 	fa_unlock();
 }
@@ -559,7 +744,7 @@ static void restart_sending(void)
 	fa.acked = 0;	/* (frames count from 1 again) */
 	so_local_pads_reset(&np->local_pads);
 	np->last_pad.frame = 0;
-	np->pad_gaps = 0;
+	np->pad_gaps = np->pad_late = 0;
 	for (i = 0; i < np->remote_count; i++) {
 		np->last_frame[i] = 0;
 		np->last_frame_us[i] = now;
@@ -605,6 +790,69 @@ static void send_frozen_pads(int remote)
 	pad.frame = to;
 	np->frozen_head = to;
 	so_np_send_pad(&pad);
+}
+
+/* Slippi Dolphin gives up an opponent whose pads have not moved for 7 s (420 stalled frames), and starts that
+ * count again at each new one. A game with 10 MB to load takes longer on a slow card (1.5 MB/s: 2 of 6 games with
+ * Sheik on one test Wii were lost before they began, 2026-12-26; an SD read that hung 11.7 s cost a player one). So
+ * once the opponent has waited 5 s it gets the pad of the first frame, empty as the game will have it (a frame the
+ * delay leaves without an input: the first of `delay_pads`, so_exi.c, sent early). It then waits up to 12 s in all,
+ * and stands one frame further on when the game starts. One only: a Wii that hangs in a load must not hold a PC
+ * player for long. */
+#define WAIT_PAD_MS 5000
+#define WAIT_PAD_RESEND_MS 100	/* until it is acked: a pad lost would cost the game */
+
+/* Several opponents (Teams on a slow card: all three gave the Wii up as its first game began, 2026-12-29): from the
+ * first of them that waits, and until each still there has it. */
+static void send_wait_pad(void)
+{
+	SoLocalPad pad;
+	u32 now = so_time_ms();
+	int i, waits = 0, unacked = 0;
+	if (np->status != SO_NP_CONNECTED || np->frozen_on || np->frozen_game_on)
+		return;
+	for (i = 0; i < np->remote_count; i++) {
+		if (np->remote_count > 1 && !np->player_active[so_np_remote_player_idx(i)])
+			continue;
+		waits |= np->remote_pads[i].head_frame > 0;
+		unacked |= np->last_acked[i] < np->frozen_head;
+	}
+	if (!waits)
+		return;
+	if (!np->wait_ms) {
+		np->wait_ms = now | 1;
+	} else if ((s32)(now - np->wait_ms) >= WAIT_PAD_MS && np->frozen_head < (np->remote_count > 1 ? SO_NP_WAIT_PADS_MORE : SO_NP_WAIT_PADS)) {
+		if (!np->frozen_head)
+			restart_sending();
+		memset(&pad, 0, sizeof(pad));
+		pad.frame = ++np->frozen_head;
+		so_log("np: the game still loads: an empty pad for frame %d, or the opponent gives up", (int)pad.frame);
+		so_np_send_pad(&pad);
+		np->wait_ms = np->wait_sent_ms = now | 1;	/* (the next one, if any: as long again) */
+	} else if (unacked && now - np->wait_sent_ms >= WAIT_PAD_RESEND_MS) {
+		so_np_send_pad(NULL);
+		np->wait_sent_ms = now;
+	}
+}
+
+/* The words and ring of the second and third opponents (rollback.c, T_MORE), as the first's from so_np_publish_refresh's
+ * ring on: + 4 the newest in it, + 16 its newest input's frame (MORE_GONE: it has left), + 20 the newest changed one's,
+ * + 32 the ring. The network thread's alone. */
+#define MORE_SIZE 0x120
+#define MORE_HEAD 16
+#define MORE_CHANGED 20
+#define MORE_GONE 0x7FFFFFFFu
+
+/* How long after the read the latest opponent's inputs come: a frame needs them all */
+static s32 latest_us(void)
+{
+	s32 us = np->late_us[0];
+	int i;
+	for (i = 1; np->more_at && i < np->remote_count; i++)
+		if (np->player_active[so_np_remote_player_idx(i)] &&
+		    (np->late_us[i] > us || !np->player_active[so_np_remote_player_idx(0)]))
+			us = np->late_us[i];
+	return us;
 }
 
 static void on_pad(Reader *r, ENetPeer *peer, u64 now_us)
@@ -666,13 +914,19 @@ static void on_pad(Reader *r, ENetPeer *peer, u64 now_us)
 	so_time_sync_add(&np->time_sync[remote], (s32)offset);
 	np->newest_offset_us = (s32)offset;
 
-	s32 old_head = np->remote_pads[remote].head_frame;
+	/* (several opponents: the engine is told of each, so_np_publish_more) */
+	u32 more = remote && np->more_at ? np->more_at + (remote - 1) * MORE_SIZE : 0;
+	s32 old_head = !remote && np->early_from ? np->early_from : np->remote_pads[remote].head_frame;
 
 	added = so_remote_pads_add(&np->remote_pads[remote], frame, r->p, r->left);
 	if (added < 0) {
 		np->stats.pad_packets_bad++;
 		so_log("np: bad pad packet (frame %d, %u bytes of pads)", (int)frame, (unsigned)r->left);
 		return;
+	}
+	if (!remote && np->early_from) {	/* (a poll of the game's has them, or some: new here all the same) */
+		added = frame > old_head ? (int)(frame - old_head) : 0;
+		np->early_from = np->remote_pads[0].head_frame > old_head + added ? old_head + added : 0;
 	}
 	np->checksum_frame[remote] = checksum_frame;
 	np->checksum[remote] = checksum;
@@ -697,18 +951,37 @@ static void on_pad(Reader *r, ENetPeer *peer, u64 now_us)
 			np->watch_us[remote] = now_us;
 			np->watch_frame[remote] = 0;
 		}
-		if (remote == 0 && np->head_word) {
-			/* (before the head: what the head brings is known by the time it is seen) */
-			s32 f, changed = 0;
-			u8 pad[SO_PAD_SIZE], before[SO_PAD_SIZE];
-			for (f = old_head + 1; f <= frame; f++)
-				if (so_remote_pads_get(&np->remote_pads[0], f, pad) == 0 &&
-				    so_remote_pads_get(&np->remote_pads[0], f - 1, before) == 0 &&
-				    memcmp(pad, before, SO_PAD_INPUT))	/* (the inputs: a pad's random bits always differ) */
-					changed = f;
-			if (changed)
-				so_set_ppc_word(np->changed_word, (u32)changed);
-			so_set_ppc_word(np->head_word, (u32)np->remote_pads[0].head_frame);
+		if ((remote == 0 || more) && np->head_word) {
+			u32 ring = remote ? more : np->refresh_ring;
+			s32 f, changed = changed_since(&np->remote_pads[remote], old_head + 1);
+			u8 pad[SO_PAD_SIZE];
+			/* (and a frame the game predicted with a suggestion that was wrong, though the input is the one
+			 * before it: the game rolls back there too, and a wait for a late input must not count on a
+			 * frame with no rollback. 2026-12-01: 7 of 10 late frames since b125r came after a wait, into a
+			 * pass of 2 or 3 loops.) */
+			if (np->suggest_on && np->suggest[remote].wrong_frame > old_head && np->suggest[remote].wrong_frame > changed)
+				changed = np->suggest[remote].wrong_frame;
+			if (ring) {
+				s32 head = np->remote_pads[remote].head_frame;
+				for (f = old_head + 1 > head - REFRESH_N + 1 ? old_head + 1 : head - REFRESH_N + 1; f <= head; f++)
+					if (so_remote_pads_get(&np->remote_pads[remote], f, pad) == 0)
+						refresh_put(ring + 32 + ((u32)f % REFRESH_N) * 16, f, pad, SO_PAD_SIZE);
+				so_set_ppc_word(ring + 4, (u32)head);
+			}
+			np->late_us[remote] = so_input_late(np->late_us[remote], (s32)offset, np->ping_us[remote], np->head_delay);
+			so_set_ppc_word(np->late_word, (u32)latest_us());
+			if (remote) {	/* (the changed one first, as tell_engine) */
+				if (changed)
+					so_set_ppc_word(more + MORE_CHANGED, (u32)changed);
+				so_set_ppc_word(more + MORE_HEAD, (u32)np->remote_pads[remote].head_frame);
+			} else {
+				tell_engine(changed, np->remote_pads[0].head_frame);
+			}
+			if (np->refresh_ring) {	/* (from ENet's arrival as it is, not as the time sync takes it: a
+						 * service that read two datagrams times the first from the second's) */
+				extern u64 so_enet_arrived_us;
+				refresh_lat_add(&refresh_lat[0], added, so_enet_arrived_us ? so_enet_arrived_us : now_us);
+			}
 		}
 		ack_pad(peer, frame, now_us);
 		send_frozen_pads(remote);
@@ -722,6 +995,7 @@ static void on_ack(Reader *r, u64 now_us)
 	s32 frame = (s32)rd_u32(r);
 	u8 remote = remote_from_player(rd_u8(r));
 	s64 rtt;
+	int i;
 	if (!r->ok || remote >= np->remote_count)
 		return;
 	np->stats.acks_received++;
@@ -735,6 +1009,12 @@ static void on_ack(Reader *r, u64 now_us)
 		/* (so_np_slowest_ping_ms: one pad's round trip can be anything, a game's last ones most of all) */
 		np->ping_smooth_us[remote] = np->ping_smooth_us[remote] ?
 			(u32)((s32)np->ping_smooth_us[remote] + ((s32)rtt - (s32)np->ping_smooth_us[remote]) / 16) : (u32)rtt;
+		/* (several opponents: the slowest one's still there, as a frame waits for the last input) */
+		for (i = 0; i < np->remote_count && (np->ping_smooth_us[i] <= np->ping_smooth_us[remote] ||
+			!np->player_active[so_np_remote_player_idx(i)]); i++)
+			;
+		if (i == np->remote_count)
+			so_ping_mid_add(&np->ping_mid, (u32)rtt);
 	}
 }
 
@@ -793,10 +1073,18 @@ static void on_selections(Reader *r)
 	/* The next game cannot start before this message, so the per-game
 	 * remote state restarts here. */
 	np->game_started = 0;
+	np->ack_back = 0;
 	so_remote_pads_reset(&np->remote_pads[remote]);
+	if (!remote) {
+		fa_lock();
+		so_remote_pads_reset(&np->early_pads);
+		np->early_from = np->told_head = np->told_changed = 0;
+		fa_unlock();
+	}
 	np->frozen_head = 0;
 	np->frozen_on = frozen_pads_allowed;
 	np->frozen_game_on = 0;
+	np->wait_ms = 0;
 }
 
 static int chat_id_allowed(int id)
@@ -1188,6 +1476,7 @@ int so_np_start(const SoMatchResult *match, u16 port, const SoConfig *config)
 	np->drop_pct = config->test_drop_pct;
 	np->ack_delay_us = config->ack_delay_us;
 	np->fast_ack = config->fast_ack && !config->ack_delay_us && !config->test_drop_pct;
+	np->refresh_early = config->rollback_refresh_early;
 	np->next = (u8)so_config_next(config);
 	so_pad_wire = np->next ? SO_PAD_SIZE : SO_PAD_INPUT;
 	fast_ack_off();
@@ -1255,7 +1544,12 @@ void so_np_poll(void)
 			on_connect(event.peer);
 			break;
 		case ENET_EVENT_TYPE_RECEIVE:
-			on_data(event.packet->data, (u32)event.packet->dataLength, event.peer, so_time_us());
+			{
+				extern u64 so_enet_arrived_us;
+				u64 now = so_time_us(), at = so_enet_arrived_us;
+				on_data(event.packet->data, (u32)event.packet->dataLength, event.peer,
+					at && now - at < 20000 ? at : now);
+			}
 			enet_packet_destroy(event.packet);
 			break;
 		case ENET_EVENT_TYPE_DISCONNECT:
@@ -1282,6 +1576,7 @@ void so_np_poll(void)
 	}
 
 	process_drops();
+	send_wait_pad();
 
 	if (np->status == SO_NP_CONNECTING) {
 		all = 1;
@@ -1387,6 +1682,7 @@ void so_np_start_game(void)
 {
 	int i;
 	so_peer_game_started(&peer);
+	np->ping_mid.game = 0;
 	for (i = 0; i < SO_REMOTE_MAX; i++)
 		so_suggest_reset(&np->suggest[i]);
 	if (!np->frozen_head)	/* (or its pads are on their way already) */
@@ -1403,34 +1699,33 @@ void so_np_start_game(void)
 	reset_selections(&np->local_sel);
 }
 
-void so_np_send_pad(const SoLocalPad *pad)
+/* The game's next pad into the queue of those not acked */
+static void pad_take(const SoLocalPad *pad)
 {
-	s32 min_acked = 0x7FFFFFFF, frame;
-	u64 now;
-	int i, len, any = 0;
-	if (np->status == SO_NP_FAILED || np->status == SO_NP_DISCONNECTED || !np->host)
-		return;
-	if (pad) {
-		/* The opponent reads a packet's pads as every frame from the last it has to the
-		 * packet's newest: a frame skipped here and it stops reading ours for good, held
-		 * at its rollback limit ("packet too small to read pad buffer"; seen after games
-		 * that end by stocks, the frame numbers 3 ahead from the first frame after).
-		 * Skipped frames get the last pad again, as Dolphin fills a dropped player's. */
-		s32 last = np->last_pad.frame;
-		if (last > 0 && pad->frame > last + 1 && pad->frame - last <= 120) {
-			SoLocalPad fill = np->last_pad;
-			if (!np->pad_gaps++)
-				so_log("np: pad for frame %d after %d: the frames between filled", (int)pad->frame, (int)last);
-			for (fill.frame = last + 1; fill.frame < pad->frame; fill.frame++)
-				so_local_pads_push(&np->local_pads, &fill);
-		}
-		if (pad->frame > last)
-			np->last_pad = *pad;
-		so_local_pads_push(&np->local_pads, pad);
-	} else {
-		np->stats.resends++;
+	/* The opponent reads a packet's pads as every frame from the last it has to the
+	 * packet's newest: a frame skipped here and it stops reading ours for good, held
+	 * at its rollback limit ("packet too small to read pad buffer"; seen after games
+	 * that end by stocks, the frame numbers 3 ahead from the first frame after).
+	 * Skipped frames get the last pad again, as Dolphin fills a dropped player's. */
+	s32 last = np->last_pad.frame;
+	if (last > 0 && pad->frame > last + 1 && pad->frame - last <= 120) {
+		SoLocalPad fill = np->last_pad;
+		if (!np->pad_gaps++)
+			so_log("np: pad for frame %d after %d: the frames between filled", (int)pad->frame, (int)last);
+		for (fill.frame = last + 1; fill.frame < pad->frame; fill.frame++)
+			so_local_pads_push(&np->local_pads, &fill);
 	}
+	if (pad->frame > last)
+		np->last_pad = *pad;
+	if (!so_local_pads_push(&np->local_pads, pad) && !np->pad_late++)
+		so_log("np: pad for frame %d after %d: not sent (its frame went already)", (int)pad->frame, (int)last);
+}
 
+/* That queue's packet: its length, 0 for none */
+static u32 pad_packet(u8 *out, u32 size)
+{
+	s32 min_acked = 0x7FFFFFFF;
+	int i, len, any = 0;
 	/* Drop what every active opponent has acked. */
 	for (i = 0; i < np->remote_count; i++) {
 		if (!np->player_active[so_np_remote_player_idx(i)])
@@ -1440,25 +1735,81 @@ void so_np_send_pad(const SoLocalPad *pad)
 			min_acked = np->last_acked[i];
 	}
 	so_local_pads_drop_acked(&np->local_pads, any ? min_acked : 0x7FFFFFFF);
+	len = so_local_pads_encode(&np->local_pads, np->local_idx, out, size);
+	return len > 0 ? (u32)len : 0;
+}
 
-	len = so_local_pads_encode(&np->local_pads, np->local_idx, np->packet, sizeof(np->packet));
-	if (len <= 0)
-		return;
-	frame = so_local_pads_newest(&np->local_pads)->frame;
-
-	if (np->drop_pct && so_random() % 100 < np->drop_pct)
-		np->stats.test_dropped++;	/* tests: lose this packet on purpose */
-	else
-		send_all(np->packet, (u32)len);
+/* It is on its way */
+static void pad_went(void)
+{
+	s32 frame = so_local_pads_newest(&np->local_pads)->frame;
+	u64 now = so_time_us();
+	int i;
 	np->stats.pad_packets_sent++;
-
-	now = so_time_us();
 	np->game_started = 1;
 	for (i = 0; i < np->remote_count; i++) {
 		np->last_frame[i] = frame;
 		np->last_frame_us[i] = now;
 		so_ack_timers_push(&np->ack_timers[i], frame, now);
 	}
+}
+
+void so_np_send_pad(const SoLocalPad *pad)
+{
+	u32 len;
+	if (np->status == SO_NP_FAILED || np->status == SO_NP_DISCONNECTED || !np->host)
+		return;
+	if (pad)
+		pad_take(pad);
+	else
+		np->stats.resends++;
+	len = pad_packet(np->packet, sizeof(np->packet));
+	if (!len)
+		return;
+	if (np->drop_pct && so_random() % 100 < np->drop_pct)
+		np->stats.test_dropped++;	/* tests: lose this packet on purpose */
+	else
+		send_all(np->packet, len);
+	pad_went();
+}
+
+/* The same for the game's next pad in a game under way, from the kernel's main thread (which has the client's lock), without
+ * the network thread and ENet: the datagram ENet would make of it, as the fast ack's. A pad waited 0.45 ms for the two, all
+ * of it this processor's work, before the sender had it. Never waits; 0: not sent, it goes the usual way. */
+int so_np_send_pad_now(const SoLocalPad *pad)
+{
+	u64 from = so_time_us();
+	u32 len = 0;
+	u8 *out;
+	if (!np || np->status != SO_NP_CONNECTED || !np->host || np->remote_count != 1 || !np->game_started ||
+	    pad->frame != np->last_pad.frame + 1 || np->ack_pending || np->held_ack[0].pending || np->drop_pct ||
+	    !np->player_active[so_np_remote_player_idx(0)] || !fa_try())
+		return 0;
+	if (fa.on && fa.peer == np->server[0] && fa.peer->state == ENET_PEER_STATE_CONNECTED && (out = so_socket_pad_begin())) {
+		pad_take(pad);
+		len = pad_packet(out + UNSEQ_HEAD, SO_DATAGRAM_MAX - UNSEQ_HEAD - ACK_SIZE);
+		if (len) {
+			unseq_head(out, 1, len);
+			len += UNSEQ_HEAD;
+			len += so_socket_urgent_take(out + len, 2);	/* (an ack held for it: a second command) */
+			pad_went();
+		}
+		so_socket_pad_end(fa.addr, fa.port, len, from);
+	}
+	fa_unlock();
+	return len != 0;
+}
+
+/* `frame`'s packet again, as it was sent, and nothing else of a send: not this side's own
+ * frame time, nor a timer for the ack (the second pad packet, so_client.c). */
+void so_np_echo_pad(s32 frame)
+{
+	int len;
+	if (np->status == SO_NP_FAILED || np->status == SO_NP_DISCONNECTED || !np->host || np->remote_count != 1 || np->drop_pct == 100)
+		return;	/* (100: so_np_test_mute. One opponent: with more, the Wii waits for inputs and its delay is the lobby's) */
+	len = so_local_pads_encode_again(&np->local_pads, frame, np->local_idx, np->packet, sizeof(np->packet));
+	if (len > 0)
+		send_all(np->packet, (u32)len);
 }
 
 u32 so_np_suggest_fill(int remote, s32 latest_frame, u8 *out, u32 stride)
@@ -1475,8 +1826,9 @@ void so_np_suggest_report(void)
 		return;
 	for (i = 0; i < np->remote_count; i++) {
 		const SoSuggestRemote *s = &np->suggest[i];
-		so_log("game suggestions from player %u: %u received, %u kept, %u answers predicted with them%s",
+		so_log("game suggestions from player %u: %u received, %u kept, %u answers predicted with them, %u wrong where the input had not changed%s",
 			(unsigned)so_np_remote_player_idx(i), (unsigned)s->received, (unsigned)s->taken, (unsigned)s->used,
+			(unsigned)s->wrong_unchanged,
 			s->ignored ? "; ignored from then on (too many wrong)" : "");
 	}
 }
@@ -1488,10 +1840,102 @@ int so_np_remote_pad(int remote, s32 frame, u8 *out)
 	return so_remote_pads_get(&np->remote_pads[remote], frame, out);
 }
 
-void so_np_publish_head(u32 head_word, u32 changed_word)
+void so_np_publish_head(u32 head_word, u32 changed_word, u32 late_word, s32 delay)
 {
+	fa_lock();	/* (early_tell; the caller has set the words) */
 	np->head_word = head_word;
 	np->changed_word = changed_word;
+	np->told_head = np->told_changed = np->remote_pads[0].head_frame;
+	fa_unlock();
+	np->late_word = late_word;
+	np->head_delay = delay;
+	memset(np->late_us, 0, sizeof(np->late_us));
+	np->more_at = 0;
+	so_set_ppc_word(late_word, 0);
+}
+
+void so_np_publish_more(u32 at, u32 count_word)
+{
+	int i, k;
+	if (!at || np->remote_count < 2) {
+		np->more_at = 0;
+		so_set_ppc_word(count_word, 0);
+		return;
+	}
+	for (i = 1; i < np->remote_count; i++) {
+		u32 more = at + (i - 1) * MORE_SIZE;
+		so_set_ppc_word(more + 4, REFRESH_NONE);
+		for (k = 0; k < REFRESH_N; k++)
+			so_set_ppc_word(more + 32 + k * 16, REFRESH_NONE);
+		so_set_ppc_word(more + MORE_CHANGED, (u32)np->remote_pads[i].head_frame);
+		so_set_ppc_word(more + MORE_HEAD, (u32)np->remote_pads[i].head_frame);
+	}
+	np->more_at = at;
+	so_set_ppc_word(count_word, (u32)np->remote_count);
+}
+
+void so_np_publish_gone(int remote)
+{
+	if (!np->more_at)
+		return;
+	so_set_ppc_word(remote ? np->more_at + (remote - 1) * MORE_SIZE + MORE_CHANGED : np->changed_word, 0);
+	so_set_ppc_word(remote ? np->more_at + (remote - 1) * MORE_SIZE + MORE_HEAD : np->head_word, MORE_GONE);
+}
+
+void so_np_publish_refresh(u32 ring, int mode)
+{
+	u32 i;
+	fa_lock();	/* (early_put, on the receive thread, holds it throughout) */
+	if (np)
+		np->refresh_ring = 0;
+	fa.early = 0;
+	if (!mode)	/* (a game's first frame) */
+		memset(refresh_lat, 0, sizeof(refresh_lat));
+	so_set_ppc_word(ring, 0);
+	so_set_ppc_word(ring + 4, REFRESH_NONE);
+	so_set_ppc_word(ring + EARLY_HEAD, REFRESH_NONE);
+	for (i = 0; i < REFRESH_N; i++)
+		so_set_ppc_word(ring + 32 + i * 16, REFRESH_NONE);
+	for (i = 0; i < EARLY_N; i++)
+		so_set_ppc_word(ring + EARLY_AT + i * 16, REFRESH_NONE);
+	if (mode && np) {
+		np->early_pads = np->remote_pads[0];
+		np->early_taken = 0;
+		np->refresh_ring = ring;
+		so_set_ppc_word(ring, (u32)mode);
+	}
+	fa_unlock();
+}
+
+void so_np_take_early(void)
+{
+	/* (no lock: this would wait behind the network threads for the receive thread, below them all, to let go of it, as it
+	 * has just told the engine of the very input this is for. A frame counts there once its pad is in: so_remote_pads_add) */
+	SoRemotePads *q = &np->remote_pads[0];
+	u8 pad[SO_PAD_SIZE];
+	if (!np->refresh_ring)
+		return;
+	while (so_remote_pads_get(&np->early_pads, q->head_frame + 1, pad) == 0) {
+		if (!np->early_from)
+			np->early_from = q->head_frame;
+		so_remote_pads_push(q, q->head_frame + 1, pad);
+		np->early_taken++;
+	}
+}
+
+void so_np_refresh_report(void)
+{
+	int k;
+	for (k = 0; k < 2; k++) {
+		RefreshLat *l = &refresh_lat[k];
+		if (l->packets)
+			so_log("game refresh %s: %u packets, %u inputs, from arrival %u us on average (at most %u); "
+				"under 0.5/1/2/4 ms/more: %u %u %u %u %u", k ? "early" : "queue", (unsigned)l->packets,
+				(unsigned)l->frames, (unsigned)(l->sum_us / l->packets), (unsigned)l->max_us,
+				(unsigned)l->under[0], (unsigned)l->under[1], (unsigned)l->under[2], (unsigned)l->under[3],
+				(unsigned)l->under[4]);
+	}
+	so_log("game inputs taken by a poll before the network thread had them: %u", (unsigned)np->early_taken);
 }
 
 void so_np_test_mute(void)
@@ -1521,7 +1965,7 @@ void so_np_remote_checksum(int remote, s32 *frame, u32 *checksum)
 	*checksum = np->checksum[remote];
 }
 
-s32 so_np_time_offset_us(void)
+static s32 offset_by(s32 (*of)(const SoTimeSync *s, int *valid))
 {
 	s32 best = 0;
 	int i, have = 0, valid;
@@ -1534,7 +1978,7 @@ s32 so_np_time_offset_us(void)
 		s32 offset;
 		if (!np->player_active[so_np_remote_player_idx(i)])
 			continue;
-		offset = so_time_sync_offset(&np->time_sync[i], &valid);
+		offset = of(&np->time_sync[i], &valid);
 		if (!valid)
 			continue;
 		if (!have || offset < best)
@@ -1544,9 +1988,39 @@ s32 so_np_time_offset_us(void)
 	return best;
 }
 
+/* One opponent's own, of its 10 newest pads; 0 with none */
+s32 so_np_offset_of(int remote)
+{
+	int valid = 0;
+	s32 offset = remote < np->remote_count ? so_time_sync_recent(&np->time_sync[remote], &valid) : 0;
+	return valid ? offset : 0;
+}
+
+s32 so_np_time_offset_us(void)
+{
+	return offset_by(so_time_sync_offset);
+}
+
+s32 so_np_recent_offset_us(void)
+{
+	return offset_by(so_time_sync_recent);
+}
+
 u32 so_np_ping_us(int remote)
 {
 	return remote >= 0 && remote < np->remote_count ? np->ping_us[remote] : 0;
+}
+
+const SoPingMid *so_np_ping_mid(void)
+{
+	return &np->ping_mid;
+}
+
+u32 so_np_unacked_over_us(int remote)
+{
+	if (remote < 0 || remote >= np->remote_count || !np->ping_smooth_us[remote])
+		return 0;
+	return so_ack_timers_over_us(&np->ack_timers[remote], so_time_us(), np->ping_smooth_us[remote]);
 }
 
 /* The slowest opponent's round trip, ms: the last game's pads' own (smoothed), or, in a lobby that

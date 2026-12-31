@@ -13,7 +13,7 @@
 	addi	r11, r11, 1
 	stw	r11, (0x40 + 0x0C)(r12)	# engine + ends
 	addi	r3, r12, 0x40		# rb_render_built(engine)
-	addi	r12, r12, 0x40 + 0x320
+	addi	r12, r12, ENGINE_CALLS
 	stwu	r1, -0x10(r1)
 	mflr	r0
 	stw	r0, 0x14(r1)

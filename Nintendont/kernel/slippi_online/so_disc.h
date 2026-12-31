@@ -41,6 +41,7 @@ typedef struct {
 	int status;		/* DISC_HANDOFF_*, or SO_DISC_INVALID / SO_DISC_STALE */
 	int format;		/* DISC_FORMAT_* */
 	int flags;		/* DISC_FLAG_* */
+	int verdict;		/* DISC_VERDICT_*: the same two only */
 	u8 digest[16];		/* DISC_HANDOFF_OK and _KNOWN_DESYNC only */
 } SoDisc;
 
@@ -50,6 +51,14 @@ int so_disc_check(const u8 block[DISC_HANDOFF_SIZE], const SoDiscBoot *boot, SoD
 /* For the log (never the digest): the check's status and the file's format, and whether Ranked's reports carry
  * the image's MD5 as isoHash (so_rkj_assign: DISC_HANDOFF_OK only) or an empty one. */
 void so_disc_say(const SoDisc *disc, char *out, int size);
+
+/* For a problem report's head: what the image is, by the Slippi Launcher's list, and the first 8 hex
+ * digits of its MD5 (the same modified image in two reports can be told by them). */
+void so_disc_report(const SoDisc *disc, char *out, int size);
+
+/* The same of this boot's, read now and not kept: a log may start before ISO.c has the image open, and
+ * so_disc_current would then hold SO_DISC_STALE, which Ranked refuses. */
+void so_disc_report_now(char *out, int size);
 
 /* The digest as Slippi sends it (32 lowercase hex digits), or "" when there is none. */
 void so_disc_hex(const SoDisc *disc, char out[33]);

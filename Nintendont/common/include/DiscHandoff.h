@@ -33,7 +33,8 @@
  *   20 u32 the game's drive (NIN_CFG.UseUSB)
  *   24 digest[16] (DISC_HANDOFF_OK and _KNOWN_DESYNC only; zeros otherwise): the MD5 of the
  *      whole file as stored, in every file format
- *   40 zeros
+ *   40 the Slippi Launcher's verdict on the image (DISC_VERDICT_*), for problem reports only
+ *   41 zeros
  *   60 u32 CRC-32 of bytes 0-59
  */
 #ifndef DISC_HANDOFF_H
@@ -67,6 +68,14 @@ enum {
 	DISC_FORMAT_DRIVE,		/* the Wii's disc drive: no file */
 	DISC_FORMAT_MULTI,		/* one game of a multi-game image file (the whole file is hashed) */
 	DISC_FORMAT_COUNT
+};
+
+enum {
+	DISC_VERDICT_NONE = 0,		/* no digest */
+	DISC_VERDICT_UNKNOWN,		/* not in the Launcher's table */
+	DISC_VERDICT_VALID,
+	DISC_VERDICT_INVALID,
+	DISC_VERDICT_COUNT
 };
 
 #define DISC_FLAG_FILES_READY	0x01	/* Slippi's files on the game's drive were made for this release's

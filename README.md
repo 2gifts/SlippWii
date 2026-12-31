@@ -20,7 +20,7 @@ with and help improve the project.
 |---|---|
 | **Rollback netcode** | Yes, the way Slippi Dolphin does it. |
 | **Ranked**, **Unranked**, **Direct** | Work. Ranked plays and reports your sets to Slippi as Slippi Dolphin does, with your own Slippi account; whether your account can play Ranked is up to Slippi. |
-| **Teams**, **Party** | Work, with four players as on Slippi Dolphin. The Wii can't use rollback with four players, so in these modes your own inputs have extra delay, more on slower connections. Your opponents aren't affected. |
+| **Teams**, **Party** | Work, with four players as on Slippi Dolphin, with rollback and at your own *Delay Frames*. |
 | Input delay | Set on the Wii, with the **Delay Frames** − / + buttons on the online character select screen. |
 | Rumble, ping display | Switches on the online character select screen. The ping shows in the top left corner during a game, as on Slippi Dolphin. |
 | Quick chat, connect code history | Work as on Slippi Dolphin. |
@@ -29,14 +29,14 @@ with and help improve the project.
 
 ### How it plays
 
-- **Like a console.** With *Delay Frames* at 1 and a good connection (under about 50 ms of ping),
+- **Like a console.** With *Delay Frames* at 1 and a steady connection (up to about 150 ms of ping),
   a button press reaches the screen exactly when it does on a tournament console (Slippi Nintendont
   with the polling drift fix). A player has confirmed this with their own test equipment on a CRT.
   The details are in [`docs/INPUT_DELAY.md`](docs/INPUT_DELAY.md).
 - **Which delay?** **1**, the one that plays like a console. It starts there. Try **2** only if a high
   ping gives you hitches.
-- **High ping.** From about 90 ms of ping the Wii is near its limit, and you may see brief hitches.
-  Opponents in your region play best.
+- **High ping.** From about 130 ms of ping the heaviest characters (Ice Climbers, Peach) may hitch a few
+  times in a game. Opponents in your region play best.
 - **Your opponent** needs nothing special: they play you like anyone else on Slippi.
 
 ## What you need
@@ -160,6 +160,8 @@ On the *Nintendont Settings* page, two settings are SlippWii's:
 |---|---|
 | **Auto Boot** | SlippWii starts the last game you picked straight away, without the menu. Hold **B** as SlippWii starts to get the menu instead; Auto Boot stays on. If that game is no longer on the card, the menu opens. |
 | **Auto Update** | Looks for a newer SlippWii as it starts: **Off**, **Each Start**, **Daily**, **Weekly** or **Monthly** (see *Updating*). |
+| **Send Reports** | After a crash, a freeze or a desync, SlippWii can send its report to us the next time it starts: **Ask**, **Always** or **Off**. |
+| **Send Logs Now** | Sends your newest logs right away. Tell us the report code next to it, so we find yours. |
 
 On the *Slippi Settings* page:
 
@@ -192,6 +194,7 @@ On the SD card:
 | `slippwii/accounts/` | The Slippi accounts saved on the card, each with its Direct and Teams codes (keep them private) |
 | `slippwii/netplay.gct`, `slippwii/files/`, `slippwii/patches/` | Slippi's online code, menu files and patches |
 | `slippwii/logs/` | Problem reports and logs (see *Reporting problems*) |
+| `slippwii/reports.txt` | Your report code |
 | `slippwii/update_check.txt` | When Auto Update last looked |
 | `slippwii_nincfg.bin` | SlippWii's settings (Slippi Nintendont uses `slippi_nincfg.bin`) |
 
@@ -225,7 +228,7 @@ SlippWii checks everything before Melee starts and explains any problem on the T
 - **Black screen after starting SlippWii:** power the Wii off fully (hold the power button), turn it
   on again and start SlippWii from the Homebrew Channel.
 - **Stutters during games:** play opponents in your region. *Show Ping* shows your ping in a game,
-  and from about 90 ms the Wii has little room left. If it stutters at a low ping, send us your
+  and from about 130 ms the Wii has little room left. If it stutters at a low ping, send us your
   logs (see *Reporting problems*).
 - **The game stops and starts whenever your opponent lags:** check the *Memcard Blocks* setting.
   A very large memory card (1019 blocks or more) leaves no room for rollback. The default (251)
@@ -240,17 +243,20 @@ what happened. A photo of any SlippWii message on the TV helps.
 
 **Send the logs.** They tell us far more than a description can.
 
-1. Put the SD card (or the USB drive your game is on) in a computer, zip the `slippwii/logs`
-   folder and attach it. SlippWii saves a report there by itself when something goes wrong: a
-   crash, a freeze, a desync, a lost connection.
+1. After a crash, a freeze or a desync, SlippWii asks at its next start whether to send us the
+   report. Say yes, and tell us your report code (*Nintendont Settings > Send Reports* shows it).
+   For anything else, use **Send Logs Now** below it. No computer needed.
+   You can also send them by hand: zip the `slippwii/logs` folder on the SD card (or the USB drive
+   your game is on) and attach it.
 2. If the problem keeps happening, or it is something else (stutter, a black screen): press **B**
    on the game list, go to the *Slippi Settings* page and set **Diagnostic Log** to **Yes**. Play
-   until it happens again, then send the folder. If the console hangs, wait ten seconds before you
+   until it happens again, then use **Send Logs Now**. If the console hangs, wait ten seconds before you
    switch it off.
 3. For a desync, a Slippi replay (`.slp`) of the same game from a PC player in it helps a lot.
 
 The logs are plain text, so you can read them first. IP addresses and connect codes are masked,
-and names and your Slippi play key are never written.
+and names and your Slippi play key are never written. Reports sent from the Wii are deleted from
+our inbox after 60 days.
 
 ## Contributing
 

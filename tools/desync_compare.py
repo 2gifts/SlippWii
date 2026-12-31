@@ -47,8 +47,8 @@ def report(path):
                 if not h.startswith('-'):
                     pads.setdefault((f0 + k, pl), h)
         m = re.search(r'exi: the game: (.*)', line)
-        if m and first is None:
-            setups.append(m.group(1))	# (the last before the desync is that game's)
+        if m and first is None and not pads:
+            setups.append(m.group(1))	# (the last before the desync's inputs is that game's, also in a whole run's log)
         m = re.search(r'checksum differs at frame (-?\d+): ours ([0-9a-f]+), player (\d)\'s ([0-9a-f]+)', line)
         if m and first is None:
             first = m.groups()

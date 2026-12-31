@@ -260,17 +260,18 @@ static void selftest(void)
 	CHECK(dc_known_desync(d) && dc_status_for(d) == DISC_HANDOFF_KNOWN_DESYNC);
 	d[15] ^= 1;
 	CHECK(!dc_known_desync(d) && dc_status_for(d) == DISC_HANDOFF_OK);
-	dc_handoff_encode(block, DISC_HANDOFF_NOT_COMPUTED, DISC_FORMAT_FILE, 0, &id, "/games/melee.iso", 0, d);
+	dc_handoff_encode(block, DISC_HANDOFF_NOT_COMPUTED, DISC_FORMAT_FILE, 0, &id, "/games/melee.iso", 0, d, NULL);
 	CHECK(memcmp(block, "SWDH", 4) == 0 && block[4] == 3 && block[5] == DISC_HANDOFF_NOT_COMPUTED);
 	for (i = 24; i < 60; i++)
 		CHECK(block[i] == 0);	/* no digest unless one was computed */
 	CHECK(disc_handoff_get32(block + 60) == disc_handoff_crc32(0, block, 60));
 	CHECK(disc_handoff_get32(block + 8) == DC_FULL_SIZE && disc_handoff_get32(block + 12) == 4242);
-	dc_handoff_encode(block, DISC_HANDOFF_OK, DISC_FORMAT_FILE, DISC_FLAG_FILES_READY, &id, "/games/melee.iso", 1, d);
+	dc_handoff_encode(block, DISC_HANDOFF_OK, DISC_FORMAT_FILE, DISC_FLAG_FILES_READY, &id, "/games/melee.iso", 1, d, NULL);
+	CHECK(block[40] == DISC_VERDICT_NONE);
 	CHECK(memcmp(block + 24, d, 16) == 0 && block[7] == DISC_FLAG_FILES_READY && disc_handoff_get32(block + 20) == 1);
-	dc_handoff_encode(block, DISC_HANDOFF_OK, DISC_FORMAT_CISO, 0, &id, "/games/melee.ciso", 0, d);
+	dc_handoff_encode(block, DISC_HANDOFF_OK, DISC_FORMAT_CISO, 0, &id, "/games/melee.ciso", 0, d, NULL);
 	CHECK(memcmp(block + 24, d, 16) == 0 && block[6] == DISC_FORMAT_CISO);	/* a CISO's own digest */
-	dc_handoff_encode(block, DISC_HANDOFF_NO_FILE, DISC_FORMAT_FST, 0, NULL, "/games/GALE01/", 0, d);
+	dc_handoff_encode(block, DISC_HANDOFF_NO_FILE, DISC_FORMAT_FST, 0, NULL, "/games/GALE01/", 0, d, NULL);
 	for (i = 8; i < 16; i++)
 		CHECK(block[i] == 0);
 	for (i = 24; i < 60; i++)
@@ -280,7 +281,7 @@ static void selftest(void)
 		static const char golden[] = "5357444803020101570580000000109233154814000000000123456789abcdef0123456789abcdef00000000000000000000000000000000000000007fa747e7";
 		char out[129];
 		dc_unhex("0123456789abcdef0123456789abcdef", d);
-		dc_handoff_encode(block, DISC_HANDOFF_OK, DISC_FORMAT_FILE, DISC_FLAG_FILES_READY, &id, "/games/melee.iso", 0, d);
+		dc_handoff_encode(block, DISC_HANDOFF_OK, DISC_FORMAT_FILE, DISC_FLAG_FILES_READY, &id, "/games/melee.iso", 0, d, NULL);
 		for (i = 0; i < 64; i++)
 			snprintf(out + i * 2, 3, "%02x", block[i]);
 		CHECK(strcmp(out, golden) == 0);

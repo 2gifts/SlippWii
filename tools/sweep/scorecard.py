@@ -26,7 +26,7 @@ import ab  # noqa: E402
 
 RUNS = ROOT / 'build/sweep/runs'
 BASELINES = ROOT / 'build/sweep/baselines.json'
-FATAL = re.compile(r'CRASH:|PANIC|DESYNC at|rb MISS|rb LOST|rb VERIFY|PAD SENT AHEAD IS WRONG|PPC HUNG')
+FATAL = re.compile(r'CRASH:|PANIC|DESYNC at|rb MISS|rb LOST|rb VERIFY|PAD SENT AHEAD IS WRONG|PAD PLAYED IS NOT THE ONE SENT|PPC HUNG')
 PERSON_CHANGES_PER_S = (15, 45)	# a person's input changes a second, from real replays: 29 (bots used to do 11.6)
 UNFREEZE = 84
 LATE_RETRACE_LINE = 22	# handled this late, the frame shows a refresh late, with nothing in the record's repeats: the capture card saw it at 22-31
@@ -204,11 +204,16 @@ def score(run, baselines):
             row('Record events lost', rec['lost'], 0, 'INVALID')
         if (run / 'capture.mkv').exists():
             import decode_marker
-            s = decode_marker.summarize(run)
-            row('On screen: off-rhythm steps, in play', f"{s['off_rhythm_steps']} in {s['minutes_in_play']} min; "
-                f"{s['off_rhythm_not_in_record']} with nothing in the record; {s['after_a_nudge']} after a nudge"
-                + (f"; {s['card_slips']} card slips not counted" if s.get('card_slips') else ''), 'none unseen',
-                'MISS' if s['off_rhythm_not_in_record'] else 'PASS')
+            try:
+                s = decode_marker.summarize(run)
+            except decode_marker.OtherCard as e:
+                s = None
+                row('On screen: off-rhythm steps, in play', f'not read ({e})', 'none unseen', 'n/a')
+            if s:
+                row('On screen: off-rhythm steps, in play', f"{s['off_rhythm_steps']} in {s['minutes_in_play']} min; "
+                    f"{s['off_rhythm_not_in_record']} with nothing in the record; {s['after_a_nudge']} after a nudge"
+                    + (f"; {s['card_slips']} card slips not counted" if s.get('card_slips') else ''), 'none unseen',
+                    'MISS' if s['off_rhythm_not_in_record'] else 'PASS')
         a = acks(run)
         if a is not None:
             row('Reply to an input packet', f'{a:.1f} ms', '3 ms or less (PC: 0.05)', 'PASS' if a <= 3 else 'MISS')

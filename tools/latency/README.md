@@ -12,6 +12,7 @@ only where the line is on the screen.
 | The probe | `tools/latency_probe/` (boot codes, `build_online_boot.py --latency`) | In the game: for a press, the time from the first controller reading with the button down to the retrace that shows the first frame with it. Reported over EXI as `LAT` lines in the Wii's log |
 | The bot | `tools/sweep/autoplay/` | Its presses are followed as a controller's, so sweeps measure by themselves. `--menu-latency` keeps it on the main menu pressing the d-pad (offline timing) |
 | The analysis | `tools/latency/analyze.py RUN_DIR` | The table: reading to retrace, the press before the reading, the top and the middle of a CRT's picture |
+| Every press | `tools/latency/spread.py RUN_DIR ...` | Not the median: how many presses took each number of refreshes, the least and the most, and each press unlike the rest with its game and frame. Exit code 1 when an online game's presses were not all alike |
 | The test controller | `tools/latency/tadpole/` | A Rana Tadpole's firmware that presses d-pad left by itself and tells the console the press's age: the press itself, not an estimate. The bot leaves that button to it |
 
 ## Runs

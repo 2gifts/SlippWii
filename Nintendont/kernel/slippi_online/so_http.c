@@ -5,6 +5,7 @@
 #include "so_http.h"
 #include "so_alloc.h"
 #include "so_platform.h"
+#include "so_ranked_day.h"
 #include "so_socket.h"
 #include "so_tls.h"
 #include "so_util.h"
@@ -167,6 +168,8 @@ static int read_head(Http *h, SoHttpAnswer *a, s32 *length)
 			if (n >= LINE || chunked || !lower_is(v, "chunked"))
 				return -1;
 			chunked = 1;
+		} else if ((v = header(text, "date")) != NULL) {
+			so_ranked_day_heard(v, so_time_ms());
 		}
 	}
 	if (chunked) {

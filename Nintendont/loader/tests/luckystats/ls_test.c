@@ -197,13 +197,21 @@ static int unhex(const char *s, uint8_t *out, int max)
 
 static int chain(int argc, char **argv)
 {
-	int storage = strcmp(argv[4], "storage") == 0, i;
+	const br_x509_trust_anchor *roots = ls_site_roots;
+	size_t n = sizeof(ls_site_roots) / sizeof(ls_site_roots[0]);
+	int i;
 	uint32_t t = (uint32_t)strtoul(argv[3], NULL, 10);
 	static br_x509_minimal_context xc;
 	static br_ssl_client_context sc;
 	unsigned e;
-	br_ssl_client_init_full(&sc, &xc, storage ? ls_storage_roots : ls_site_roots, storage ?
-		sizeof(ls_storage_roots) / sizeof(ls_storage_roots[0]) : sizeof(ls_site_roots) / sizeof(ls_site_roots[0]));
+	if (strcmp(argv[4], "storage") == 0) {
+		roots = ls_storage_roots;
+		n = sizeof(ls_storage_roots) / sizeof(ls_storage_roots[0]);
+	} else if (strcmp(argv[4], "reports") == 0) {
+		roots = ls_reports_roots;
+		n = sizeof(ls_reports_roots) / sizeof(ls_reports_roots[0]);
+	}
+	br_ssl_client_init_full(&sc, &xc, roots, n);
 	br_x509_minimal_set_time(&xc, t / 86400 + 719528, t % 86400);
 	xc.vtable->start_chain(&xc.vtable, argv[2]);
 	for (i = 5; i < argc; i++) {
