@@ -8,13 +8,14 @@ The same C the Wii runs is built as a PC program (Nintendont/loader/tests/update
 redirects, chunked answers, broken downloads. A folder plays the SD card, with writes and renames
 made to fail on demand. The signing key is made for the run and thrown away.
 
---live also downloads SlippWii 1.4.0's zip from GitHub over TLS and checks its SHA-256 (needs the
-internet).
+--live also downloads SlippWii 1.4.0's zip from GitHub over TLS and checks its SHA-256, and reads
+GitHub's list of releases (needs the internet).
 """
 import argparse
 import hashlib
 import http.server
 import io
+import json
 import os
 import random
 import shutil
@@ -34,6 +35,7 @@ TESTS = ROOT / 'Nintendont/loader/tests/update'
 BEAR = ROOT / 'build/bearssl'
 OUT = ROOT / 'build/update-test'
 LIVE_ZIP = 'https://github.com/2gifts/SlippWii/releases/download/v1.4.0/SlippWii-v1.4.0.zip'
+LIVE_LIST = 'https://api.github.com/repos/2gifts/SlippWii/releases?per_page=30'
 LIVE_SHA = '0a1df02af94873a6fb36eaf2702e646fb8640e13e14c7cc3fe0d45aa4f0ec7c8'
 
 failures = 0
@@ -55,7 +57,7 @@ def build(cc):
     OUT.mkdir(parents=True, exist_ok=True)
     exe = OUT / ('upd_test.exe' if os.name == 'nt' else 'upd_test')
     cmd = [*cc.split(), '-O1', '-Wall', '-I', str(SRC), '-I', str(TESTS), '-I', str(ROOT / 'build/bearssl-src/bearssl-0.6/inc'),
-           *(str(SRC / f) for f in ('upd_core.c', 'upd_http.c', 'puff.c')), str(TESTS / 'upd_host.c'), str(TESTS / 'upd_test.c'),
+           *(str(SRC / f) for f in ('upd_core.c', 'upd_http.c', 'upd_streams.c', 'puff.c')), str(TESTS / 'upd_host.c'), str(TESTS / 'upd_test.c'),
            str(lib), *(['-lws2_32'] if os.name == 'nt' else []), '-o', str(exe)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
@@ -213,11 +215,199 @@ def main():
     sys.exit(1 if failures else 0)
 
 
+def releases_json(*releases):
+    """GitHub's list, as api.github.com has it: (tag, has update.txt[, pre-release[, notes]]) each."""
+    out = []
+    for tag, manifest, *more in releases:
+        names = [f'SlippWii-{tag}.zip'] + (['update.txt'] if manifest else [])
+        out.append({
+            'url': 'https://api.github.com/x', 'author': {'login': '2gifts', 'name': 'update.txt', 'tag_name': 'v8.8.8'},
+            'tag_name': tag, 'name': f'SlippWii {tag}', 'draft': False, 'prerelease': more[0] if more else '-' in tag,
+            'assets': [{'id': 1, 'name': n, 'label': None, 'uploader': {'login': 'x', 'name': 'update.txt'}, 'size': 2.5e6} for n in names],
+            'body': more[1] if len(more) > 1 else 'notes'})
+    return json.dumps(out, indent=2).encode()
+
+
+def streams(exe, work, srv, key, pub, zip1):
+    """The update streams (upd_streams.c)."""
+    for version, want in (('1.10.0', 'stable'), ('1.10.0-beta.4', 'beta'), ('2.0.0-rewrite.12', 'rewrite'), ('2.0.0-rc2.1', 'rc2'),
+                          ('1.10', 'none'), ('1.10.0-beta', 'none'), ('1.10.0-beta.', 'none'), ('1.10.0-beta.4x', 'none'),
+                          ('1.10.0-Beta.4', 'none'), ('1.10.0-4.1', 'none'), ('1.10.0-stable.1', 'none'), ('1.10.0-.1', 'none'),
+                          ('1.10.0-abcdefghijkl.1', 'abcdefghijkl'), ('1.10.0-abcdefghijklm.1', 'none'), ('', 'none'),
+                          ('1.10.0-../x.1', 'none'), ('1.10.0.1', 'none'), ('v1.10.0', 'none')):
+        got = run(exe, 'stream', version)
+        check(f'the stream of {version!r}', got == want, got)
+
+    # ---- the settings on the card ----
+    def settings(text, installed='1.9.0', nexts=0):
+        path = work / 'streams.txt'
+        path.unlink(missing_ok=True)
+        if text is not None:
+            path.write_bytes(text)
+        return run(exe, 'streams', path, installed, nexts)
+
+    fresh = '[selected=stable stream=stable stream=beta ]'
+    three = b'selected=rewrite\nstream=stable\nstream=beta\nstream=rewrite\n'
+    for name, got, want in (
+            ('no file: stable and beta, on stable', settings(None), f'0 {fresh}'),
+            ('no file, a beta installed: on beta', settings(None, '1.10.0-beta.5'), '0 [selected=beta stream=stable stream=beta ]'),
+            ('no file, another stream installed: on it', settings(None, '2.0.0-rewrite.1'),
+             '0 [selected=rewrite stream=stable stream=beta stream=rewrite ]'),
+            ('no file, an odd version: on stable', settings(None, 'test'), f'0 {fresh}'),
+            ('a file is kept as it is', settings(three), '1 [selected=rewrite stream=stable stream=beta stream=rewrite ]'),
+            ('... whatever is installed', settings(b'selected=stable\nstream=stable\nstream=beta\n', '1.10.0-beta.5'), f'1 {fresh}'),
+            ('... with a PC editor\'s line ends', settings(three.replace(b'\n', b'\r\n')),
+             '1 [selected=rewrite stream=stable stream=beta stream=rewrite ]'),
+            ('stable is always there', settings(b'selected=beta\nstream=beta\n'), '1 [selected=beta stream=stable stream=beta ]'),
+            ('a selection that is not in the list: as with no file', settings(b'selected=gone\nstream=stable\n'), f'0 {fresh}'),
+            ('damaged: as with no file', settings(bytes(range(1, 256))), f'0 {fresh}'),
+            ('cut off: as with no file', settings(three[:12]), f'0 {fresh}'),
+            ('names that are none are left out', settings(b'selected=beta\nstream=beta\nstream=../x\nstream=\nfoo\nstream=' + b'a' * 99),
+             '1 [selected=beta stream=stable stream=beta ]'),
+            ('the next stream', settings(three, nexts=1), '1 [selected=stable stream=stable stream=beta stream=rewrite ]'),
+            ('... and round', settings(three, nexts=3), '1 [selected=rewrite stream=stable stream=beta stream=rewrite ]'),
+            ('more streams than fit', settings(b'selected=beta\nstream=beta\n' + b''.join(b'stream=abcdefghijk%c\n' % (97 + i) for i in range(9))),
+             '1 [selected=beta stream=stable stream=beta ' + ''.join(f'stream=abcdefghijk{chr(97 + i)} ' for i in range(6)) + ']')):
+        check(f'streams: {name}', got == want, got)
+
+    # ---- GitHub's list ----
+    def releases(data, selected='beta'):
+        (work / 'list.json').write_bytes(data)
+        return run(exe, 'releases', work / 'list.json', selected)
+
+    both = '[selected=beta stream=stable stream=beta ]'
+    trap = 'quoted: "tag_name": "v9.9.9", \\ "assets": [{"name": "update.txt"}] }]'
+    for name, got, want in (
+            ('a beta over an older stable', releases(releases_json(('v1.10.0-beta.4', 1), ('v1.9.1', 1))),
+             f'1.10.0-beta.4/beta/1 1.9.1/stable/1 best=1.10.0-beta.4 missed= fresh= {both}'),
+            ('a stable over its own betas', releases(releases_json(('v1.10.0', 1), ('v1.10.0-beta.4', 1))),
+             f'1.10.0/stable/1 1.10.0-beta.4/beta/1 best=1.10.0 missed= fresh= {both}'),
+            ('by number, not by place', releases(releases_json(('v1.9.2', 1), ('v1.10.0-beta.9', 1), ('v1.10.0-beta.10', 1))),
+             f'1.9.2/stable/1 1.10.0-beta.9/beta/1 1.10.0-beta.10/beta/1 best=1.10.0-beta.10 missed= fresh= {both}'),
+            ('a beta with no update.txt', releases(releases_json(('v1.10.0-beta.5', 0), ('v1.10.0-beta.4', 1), ('v1.9.1', 1))),
+             f'1.10.0-beta.5/beta/0 1.10.0-beta.4/beta/1 1.9.1/stable/1 best=1.10.0-beta.4 missed=1.10.0-beta.5 fresh= {both}'),
+            ('... an old one is not missed', releases(releases_json(('v1.10.0', 1), ('v1.10.0-beta.5', 0))),
+             f'1.10.0/stable/1 1.10.0-beta.5/beta/0 best=1.10.0 missed= fresh= {both}'),
+            ('a new stream: in the settings, not offered on beta', releases(releases_json(('v2.0.0-rewrite.1', 1), ('v1.10.0-beta.5', 1))),
+             '2.0.0-rewrite.1/rewrite/1 1.10.0-beta.5/beta/1 best=1.10.0-beta.5 missed= fresh=rewrite '
+             '[selected=beta stream=stable stream=beta stream=rewrite ]'),
+            ('the selected stream stays with no release', releases(releases_json(('v1.10.0', 1)), 'rewrite'),
+             '1.10.0/stable/1 best=1.10.0 missed= fresh=rewrite [selected=rewrite stream=stable stream=beta stream=rewrite ]'),
+            ('tags that are no version, and a plain pre-release', releases(releases_json(
+                ('nightly', 1), ('v0.1.0', 1, True), ('v3.0.0-Odd.1', 1), ('v1.9.1', 1), ('v' + '1' * 60, 1), ('v1.0.0-b\u00e9.1', 1))),
+             f'1.9.1/stable/1 best=1.9.1 missed= fresh= {both}'),
+            ('notes that look like the list', releases(releases_json(('v1.9.1', 0, False, trap), ('v1.9.0', 1, False, trap))),
+             f'1.9.1/stable/0 1.9.0/stable/1 best=1.9.0 missed=1.9.1 fresh= {both}'),
+            ('no releases', releases(b'[]'), f'best= missed= fresh= {both}'),
+            ('an error in its place', releases(b'{"message": "Not Found"}'), 'error -1'),
+            ('nothing', releases(b''), 'error -1'),
+            ('nested without end', releases(b'[{"a":' + b'[' * 100_000), 'error -1')):
+        check(f'releases: {name}', got == want, got)
+    whole = releases_json(('v1.10.0-beta.4', 1), ('v1.9.1', 1, False, trap))
+    cut = [n for n in range(0, len(whole), 7) if releases(whole[:n]) != 'error -1']
+    check('releases: cut off anywhere, an error', not cut, cut)
+
+    # ---- what is offered ----
+    for installed, version, selected, by_hand, want in (
+            ('1.9.1', '1.10.0-beta.4', 'beta', 1, 'newer'), ('1.9.1', '1.10.0-beta.4', 'beta', 0, 'newer'),
+            ('1.10.0-beta.4', '1.10.0', 'beta', 0, 'newer'), ('1.10.0-beta.4', '1.10.0-beta.4', 'beta', 1, 'none'),
+            ('1.10.0-beta.5', '1.10.0-beta.4', 'beta', 1, 'none'),  # its own stream: never back
+            ('1.10.0-beta.4', '1.9.1', 'stable', 1, 'older'), ('1.10.0-beta.4', '1.9.1', 'stable', 0, 'none'),
+            ('2.0.0-rewrite.1', '1.11.0-beta.2', 'beta', 1, 'older'), ('2.0.0-rewrite.1', '1.11.0-beta.2', 'beta', 0, 'none'),
+            ('2.0.0-rewrite.3', '2.0.0-beta.3', 'beta', 1, 'older'), ('2.0.0-rewrite.3', '2.0.0-beta.3', 'beta', 0, 'none'),
+            ('1.11.0', '1.10.0', 'stable', 1, 'none'), ('1.11.0', '1.10.0', 'beta', 1, 'none'), ('test', '1.0.0', 'stable', 0, 'newer')):
+        got = run(exe, 'offer', installed, version, selected, by_hand)
+        check(f'offer: {installed} on {selected}, {version}, by hand {by_hand}', got == want, got)
+
+    # ---- the whole look, from a server ----
+    def put(version, says=None):
+        srv.files[f'dl/v{version}/update.txt'] = sign_update.manifest(key, says or version, zip1)
+
+    put('1.10.0-beta.4')
+    put('1.10.0-beta.3', says='1.10.0-beta.9')
+    srv.files['latest.txt'] = sign_update.manifest(key, '1.9.1', zip1)
+    srv.files['list'] = releases_json(('v2.0.0-rewrite.1', 0), ('v1.10.0-beta.5', 0), ('v1.10.0-beta.4', 1), ('v1.9.1', 1))
+    srv.files['wrong'] = releases_json(('v1.10.0-beta.3', 1))
+    srv.files['bad'] = b'<html>'
+    srv.files['latest-beta.txt'] = sign_update.manifest(key, '1.10.0-beta.4', zip1)
+    # (the last stable release is further back than the list goes)
+    srv.files['betas'] = releases_json(('v1.10.0-beta.5', 0), ('v1.10.0-beta.4', 1))
+    srv.files['rewrites'] = releases_json(*((f'v2.0.0-rewrite.{n}', 1) for n in range(30, 0, -1)))
+    srv.files['old'] = releases_json(('v1.9.0-beta.2', 0), ('v1.9.0-beta.1', 1))
+    put('1.9.1')
+
+    def look(selected, installed, by_hand=1, listed='plain/list', latest='to/plain/latest.txt'):
+        srv.seen.clear()
+        srv.count.clear()
+        got = run(exe, 'look', listed if listed == '-' else f'{srv.url}/{listed}', f'{srv.url}/{latest}', f'{srv.url}/plain/dl/', pub,
+                  selected, installed, by_hand)
+        return got.splitlines()[-1], [p for p, *_ in srv.seen]
+
+    for name, got, want, asked in (
+            ('stable, by hand: from the latest release, and the new stream found', look('stable', '1.9.0'),
+             'offer=1 version=1.9.1 zip=1 missed= fresh=rewrite changed=1', ['/plain/list', '/to/plain/latest.txt', '/plain/latest.txt']),
+            ('stable, at a start: the list is not asked for', look('stable', '1.9.0', 0),
+             'offer=1 version=1.9.1 zip=1 missed= fresh= changed=0', ['/to/plain/latest.txt', '/plain/latest.txt']),
+            ('stable, no list to be had: the update all the same', look('stable', '1.9.0', listed='plain/none'),
+             'offer=1 version=1.9.1 zip=1 missed= fresh= changed=0', None),
+            ('stable, a server too busy for the list: asked once', look('stable', '1.9.0', listed='busy/list'),
+             'offer=1 version=1.9.1 zip=1 missed= fresh= changed=0', ['/busy/list', '/to/plain/latest.txt', '/plain/latest.txt']),
+            ('stable, the list is a web page: the update all the same', look('stable', '1.9.0', listed='plain/bad'),
+             'offer=1 version=1.9.1 zip=1 missed= fresh= changed=0', None),
+            ('stable, a signed beta in place of the latest: refused', look('stable', '1.9.1', 0, latest='plain/latest-beta.txt'),
+             'error -1 [the latest release, 1.10.0-beta.4, is not a stable version] missed= fresh= changed=0', None),
+            ('stable, by hand, the same: refused, and the new stream is still named', look('stable', '1.9.1', latest='plain/latest-beta.txt'),
+             'error -1 [the latest release, 1.10.0-beta.4, is not a stable version] missed= fresh=rewrite changed=1', None),
+            ('beta, no stable in the list, a beta in place of the latest: refused',
+             look('beta', '1.9.1', 0, listed='plain/rewrites', latest='plain/latest-beta.txt'),
+             'error -1 [the latest release, 1.10.0-beta.4, is not a stable version] missed= fresh= changed=0', None),
+            ('beta: the beta, and the one it can\'t install', look('beta', '1.9.1', listed='chunked/list'),
+             'offer=1 version=1.10.0-beta.4 zip=1 missed=1.10.0-beta.5 fresh=rewrite changed=1',
+             ['/chunked/list', '/plain/dl/v1.10.0-beta.4/update.txt']),
+            ('beta, at a start: the same, the streams left as they are', look('beta', '1.9.1', 0),
+             'offer=1 version=1.10.0-beta.4 zip=1 missed=1.10.0-beta.5 fresh= changed=0', None),
+            ('beta, up to date: no more is asked', look('beta', '1.10.0-beta.4', 0),
+             'offer=0 version=1.10.0-beta.4 zip=0 missed=1.10.0-beta.5 fresh= changed=0', ['/plain/list']),
+            ('beta, a server busy twice: tried again', look('beta', '1.9.1', 0, listed='busy/list'),
+             'offer=1 version=1.10.0-beta.4 zip=1 missed=1.10.0-beta.5 fresh= changed=0', None),
+            ('beta, no list to be had: an error', look('beta', '1.9.1', listed='plain/none'),
+             f'error 404 [127.0.0.1 answered 404] missed= fresh= changed=0', ['/plain/none']),
+            ('beta, the list is a web page: an error', look('beta', '1.9.1', listed='plain/bad'),
+             "error -1 [GitHub's list of releases cannot be read] missed= fresh= changed=0", None),
+            ('beta, update information for another version: refused', look('beta', '1.9.1', 0, listed='plain/wrong'),
+             "error -1 [1.10.0-beta.3's update information is for 1.10.0-beta.9] missed= fresh= changed=0", None),
+            ('beta, only another stream in the list: the latest stable release', look('beta', '1.9.0', 0, listed='plain/rewrites'),
+             'offer=1 version=1.9.1 zip=1 missed= fresh= changed=0', ['/plain/rewrites', '/to/plain/latest.txt', '/plain/latest.txt']),
+            ('... and up to date with it', look('beta', '1.9.1', 0, listed='plain/rewrites'),
+             'offer=0 version=1.9.1 zip=1 missed= fresh= changed=0', None),
+            ('... and from a newer beta, not an older version', look('beta', '1.10.0-beta.4', listed='plain/rewrites'),
+             'offer=0 version=1.9.1 zip=1 missed= fresh=rewrite changed=1', None),
+            ('beta, no stable in the list, the beta is newer: the beta', look('beta', '1.9.1', 0, listed='plain/betas'),
+             'offer=1 version=1.10.0-beta.4 zip=1 missed=1.10.0-beta.5 fresh= changed=0', None),
+            ('beta, no stable in the list, stable is newer: stable', look('beta', '1.9.0-beta.1', 0, listed='plain/old'),
+             'offer=1 version=1.9.1 zip=1 missed= fresh= changed=0', None),
+            ('beta, no stable release anywhere: the beta', look('beta', '1.9.1', 0, listed='plain/betas', latest='plain/none'),
+             'offer=1 version=1.10.0-beta.4 zip=1 missed=1.10.0-beta.5 fresh= changed=0', None),
+            ('beta, nothing anywhere: an error', look('beta', '1.9.1', 0, listed='plain/rewrites', latest='plain/none'),
+             'error -1 [no recent release can be installed from here] missed= fresh= changed=0', None),
+            ('from rewrite to beta, by hand: the older version', look('beta', '2.0.0-rewrite.1'),
+             'offer=2 version=1.10.0-beta.4 zip=1 missed= fresh= changed=1', None),
+            ('from rewrite to beta, at a start: nothing', look('beta', '2.0.0-rewrite.1', 0),
+             'offer=0 version=1.10.0-beta.4 zip=0 missed= fresh= changed=0', None),
+            ('from beta to stable, by hand: the older version', look('stable', '1.10.0-beta.4'),
+             'offer=2 version=1.9.1 zip=1 missed= fresh=rewrite changed=1', None),
+            ('from beta to stable, at a start: nothing', look('stable', '1.10.0-beta.4', 0),
+             'offer=0 version=1.9.1 zip=1 missed= fresh= changed=0', None)):
+        check(f'look: {name}', got[0] == want and (asked is None or got[1] == asked), got)
+    got = look('beta', '1.9.1', 0, listed='plain/betas', latest='plain/bad')
+    check('look: beta, no stable in the list, bad information for the latest: an error', got[0].startswith('error '), got)
+
+
 def tests(exe, work, args):
     # ---- versions ----
     for a, b, want in (('1.4.0', '1.5.0', -1), ('1.5.0', '1.4.0', 1), ('1.5.0', '1.5.0', 0), ('1.10.0', '1.9.9', 1),
                        ('1.5.0-beta.2', '1.5.0', -1), ('1.5.0-beta.2', '1.5.0-beta.10', -1), ('1.5.0', '1.5.0-beta.3', 1),
-                       ('2.0.0', '1.99.99', 1), ('1.4.0', '1.4.1', -1), ('1.5.0-beta.1', '1.4.0', 1)):
+                       ('2.0.0', '1.99.99', 1), ('2.0.0-rc2.1', '2.0.0-rc2.3', -1), ('2.0.0-beta.3', '2.0.0-rewrite.3', 0), ('1.4.0', '1.4.1', -1), ('1.5.0-beta.1', '1.4.0', 1)):
         check(f'version {a} against {b}', run(exe, 'version', a, b) == str(want))
 
     # ---- Auto Update: when a start looks (upd_check_due) ----
@@ -442,6 +632,8 @@ def tests(exe, work, args):
     check('the update information from a server busy twice: tried again', line.splitlines()[-1].endswith('up to date (1.5.0, the latest is 1.5.0)')
           and line.count('retry') == 2, line)
 
+    streams(exe, work, srv, key, pub, zip1)
+
     # ---- the release key, and a release made with it ----
     import re
     point = bytes(int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{2})', (SRC / 'upd_key.h').read_text()))
@@ -461,6 +653,12 @@ def tests(exe, work, args):
     if args.live:
         line, data = get(LIVE_ZIP, max_size=4 << 20, flags=0)
         check("GitHub, over TLS 1.2: 1.4.0's zip, as published", line.startswith('status 200') and hashlib.sha256(data).hexdigest() == LIVE_SHA, line)
+        line, data = get(LIVE_LIST, max_size=1 << 20, flags=0)
+        (work / 'list.json').write_bytes(data)
+        got = run(exe, 'releases', work / 'list.json', 'beta')
+        check("GitHub's list of releases, over TLS 1.2, read", line.startswith('status 200') and '/stable/1 ' in got and
+              'stream=stable stream=beta' in got, (line, got))
+        print(f'GitHub now: {len(data)} bytes, {got}')
     srv.httpd.shutdown()
 
 

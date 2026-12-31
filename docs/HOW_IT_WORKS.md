@@ -189,8 +189,30 @@ the Wii already has for online play.
   (`loader/source/restart.c`), with the forwarder's booter. The kernel is stopped first; the new
   version reloads IOS itself, as at every start. If the file can't be read, SlippWii goes back to
   the Homebrew Channel instead.
-- **What leaves the console:** the two requests, to GitHub, when the button is pressed or Auto
-  Update looks. No account data, no identifier.
+- **What leaves the console:** the requests, to GitHub (`github.com`, and `api.github.com` for the list
+  of releases, below), when the button is pressed or Auto Update looks. No account data, no identifier.
+
+**Update streams** (*Update Stream* in *Nintendont Settings*; `loader/source/update/upd_streams.c`). A
+release's tag says its stream: `v1.10.0-beta.4` is on `beta`, `v1.10.0` on `stable`.
+
+- **Which streams there are** comes from GitHub's list of the last 30 releases, so a new one needs no new
+  SlippWii. *Check for Updates* reads the list and keeps the names in `slippwii/update_streams.txt`, which is
+  what the setting goes through: no network is needed there. The names are stable, beta, the chosen one, and
+  any other with a release in the list, so one that nobody releases on goes away by itself. The file starts
+  with stable and beta, and with the stream of the installed version chosen.
+- **What is offered** is the highest version of the chosen stream and of stable. On stable it comes from
+  `releases/latest`, as without streams, and a list that can't be had is no error. On another stream it is
+  one: nothing could be said about that stream. When the list has no stable release at all (30 pre-releases
+  or more since the last one), `releases/latest` is asked there too. A version from there that is not a
+  stable one is refused: betas are signed with the same key.
+- **The list is not signed, and is not trusted.** It only says which release's `update.txt` to ask for. That is
+  signed, and is refused if it is for another version than the list said. A release with no `update.txt` can't
+  be installed from the Wii: the next best is offered, and the screen names the other.
+- **An older version** is offered only by *Check for Updates*, and only when the installed one is from a stream
+  that is neither stable nor the chosen one. Otherwise somebody who leaves `2.0.0-rewrite.1` for beta would
+  wait until beta passes 2.0.0.
+- **Auto Update** follows the chosen stream. It reads the list only on a stream other than stable, and doesn't
+  change the names. Choosing another stream deletes `slippwii/update_check.txt`, so the next start looks.
 
 **Auto Update** (*Nintendont Settings*: Off, Each Start, Daily, Weekly, Monthly) runs the same code
 as the loader starts, after Lucky Stats and before Auto Boot (an install restarts SlippWii,

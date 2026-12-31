@@ -18,6 +18,7 @@ const char* OptionStrings[] =
 	"Auto Boot",
 	
 	"Auto Update",
+	"Update Stream",
 	"Language",
 	"Video",
 	"Videomode",

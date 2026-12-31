@@ -1,13 +1,14 @@
 /* SlippWii: "Check for Updates" (update.h).
  *
- * Asks GitHub what the latest release is and, if it is newer than this one, puts it on the card:
- * the same zip a person would extract there from a PC. The work is in update/upd_core.c and
- * upd_http.c (which tools/test_update.py tests on a PC); this file is the Wii's part: the network
+ * Asks GitHub what the latest release of the chosen stream is ("Update Stream", update/upd_streams.h)
+ * and, if it is newer than this one, puts it on the card: the same zip a person would extract there
+ * from a PC. The work is in update/upd_core.c, upd_http.c and upd_streams.c (which
+ * tools/test_update.py tests on a PC); this file is the Wii's part: the network
  * (libogc's, through IOS: the wired LAN adapter as Wii Settings has it), the card (FatFs) and the
  * screen.
  *
- * Nothing leaves the console but the requests for the two files, to GitHub, and only when the
- * person asks: with Check for Updates, or by turning on Auto Update (Settings), which looks at a
+ * Nothing leaves the console but the requests for the list of releases and the two files, to GitHub,
+ * and only when the person asks: with Check for Updates, or by turning on Auto Update (Settings), which looks at a
  * start as often as it says. The account, the settings and the logs are never touched
  * (upd_name_allowed).
  */
@@ -34,10 +35,12 @@
 #include "update.h"
 #include "update/upd_core.h"
 #include "update/upd_key.h"
+#include "update/upd_streams.h"
 /* Empty in every real build. A test build (tools/update_wii_test.py) has a key made for the run
  * here, and with it the launch argument that names the test's server and folder. */
 #include "update_test.inc"
 
+#define LIST_URL "https://api.github.com/repos/2gifts/SlippWii/releases?per_page=30"	/* (UPD_RELEASES) */
 #define MANIFEST_URL "https://github.com/2gifts/SlippWii/releases/latest/download/update.txt"
 #define AGENT "SlippWii/" SLIPPWII_VERSION
 /* (tests can say which version this is, to be offered a release that is not newer than the build) */
@@ -52,6 +55,7 @@
 #define CONNECT_MS 10000
 #define IDLE_MS 20000	/* a connection that says nothing for this long is given up */
 #define LAST_CHECK "slippwii/update_check.txt"	/* Auto Update: when a look last reached GitHub */
+#define STREAMS "slippwii/update_streams.txt"	/* the update streams, and the chosen one */
 #define LAST_AUTO "slippwii/update_auto.txt"	/* Auto Update: what it last installed (installed_before) */
 
 extern FATFS *devices[2];
@@ -498,34 +502,41 @@ void SlippWii_NetworkSettle(int show)
 
 /* ---- Auto Update's notes on the card ---- */
 
-/* A short text file, under data_dev. "" when there is none. */
-static void read_text(const char *rel, char *text, size_t size)
+/* A short text file, under data_dev. 1: read; 0: there is none; -1: it could not be read. `text` is ""
+ * for the last two. */
+static int read_text(const char *rel, char *text, size_t size)
 {
 	char path[64];
 	UINT got = 0;
+	FRESULT res;
 	FIL f;
 	text[0] = 0;
 	snprintf(path, sizeof(path), "%s:/%s", data_dev, rel);
-	if (f_open_char(&f, path, FA_READ | FA_OPEN_EXISTING) != FR_OK)
-		return;
-	f_read(&f, text, size - 1, &got);
+	res = f_open_char(&f, path, FA_READ | FA_OPEN_EXISTING);
+	if (res != FR_OK)
+		return res == FR_NO_FILE || res == FR_NO_PATH ? 0 : -1;
+	res = f_read(&f, text, size - 1, &got);
 	f_close(&f);
-	text[got] = 0;
+	text[res == FR_OK ? got : 0] = 0;
+	return res == FR_OK ? 1 : -1;
 }
 
-static void write_text(const char *rel, const char *text)
+/* Returns whether it is on the card. */
+static int write_text(const char *rel, const char *text)
 {
 	char path[64];
-	UINT wrote;
+	UINT wrote = 0;
+	int ok;
 	FIL f;
 	snprintf(path, sizeof(path), "%s:/slippwii", data_dev);
 	f_mkdir_char(path);	/* (there already, most times) */
 	snprintf(path, sizeof(path), "%s:/%s", data_dev, rel);
 	if (f_open_char(&f, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
-		return;
-	f_write(&f, text, strlen(text), &wrote);
-	f_close(&f);
+		return 0;
+	ok = f_write(&f, text, strlen(text), &wrote) == FR_OK && wrote == strlen(text);
+	ok &= f_close(&f) == FR_OK;	/* (what is still in memory is written here) */
 	FlushDevices();
+	return ok;
 }
 
 /* "VERSION CRC": a release, and the app on the card. */
@@ -550,6 +561,92 @@ static int installed_before(const char *version)
 	return strcmp(was, is) == 0;
 }
 
+/* ---- the update streams (upd_streams.h) ---- */
+
+static UpdStreams streams;
+static char stream_saved[UPD_STREAM_NAME];	/* the chosen one as the card has it; "" before it was read */
+static int stream_unread;	/* the card's file could not be read: only a new choice may replace it */
+
+static int streams_write(void)
+{
+	char text[UPD_STREAMS_TEXT];
+	upd_streams_write(&streams, text, sizeof(text));
+	return write_text(STREAMS, text);
+}
+
+static void streams_load(void)
+{
+	char text[UPD_STREAMS_TEXT];
+	int tries, res = -1;
+	if (stream_saved[0])
+		return;
+	pick_devices();
+	for (tries = 0; tries < 3 && res < 0; tries++)
+		res = read_text(STREAMS, text, sizeof(text));
+	stream_unread = res < 0;
+	if (!upd_streams_read(text, THIS_VERSION, &streams) && !stream_unread)
+		streams_write();
+	strcpy(stream_saved, streams.selected);
+}
+
+/* The choice onto the card, if it is another one than there. Auto Update looks at the next start then,
+ * whenever it last did. 1: written; 0: the same one; -1: it could not be written, and is the choice
+ * only until SlippWii is closed. */
+static int streams_commit(void)
+{
+	streams_load();
+	if (strcmp(streams.selected, stream_saved) == 0)
+		return 0;
+	if (!streams_write())
+		return -1;
+	strcpy(stream_saved, streams.selected);
+	stream_unread = 0;
+	card_remove(NULL, LAST_CHECK);
+	FlushDevices();
+	return 1;
+}
+
+/* A stream's name for the screen: "beta" is "Beta". */
+static const char *stream_title(const char *name)
+{
+	static char title[UPD_STREAM_NAME];
+	snprintf(title, sizeof(title), "%s", name);
+	if (title[0] >= 'a' && title[0] <= 'z')
+		title[0] -= 'a' - 'A';
+	return title;
+}
+
+const char *SlippWii_StreamName(void)
+{
+	streams_load();
+	return stream_title(streams.selected);
+}
+
+void SlippWii_StreamNext(void)
+{
+	streams_load();
+	upd_streams_next(&streams);
+}
+
+void SlippWii_StreamLeave(void)
+{
+	int saved = streams_commit();
+	if (!saved)
+		return;
+	unattended = 0;
+	screen_clear();
+	say(BLACK, "You changed the update stream to %s.", stream_title(streams.selected));
+	if (saved < 0) {
+		say(MAROON, "It could not be saved: is the card full or locked?");
+		say(BLACK, "SlippWii may forget it when it restarts.");
+	}
+	say(BLACK, "");
+	say(BLACK, "Check for updates now?");
+	if (screen_ask("Check now", "Not now"))
+		SlippWii_Update();
+	ClearScreen();
+}
+
 /* ---- the update ---- */
 
 static uint8_t *kept_zip;	/* tests: the zip that was installed */
@@ -564,12 +661,35 @@ typedef struct {
 	char err[100];
 } Outcome;
 
-/* The whole of it. `key` and `flags` are the release's (upd_key.h, 0) outside tests. Returns when
- * the person is done with it; after an installed update the new version is started instead (the
- * app in memory is the old one), unless `stay`. */
-static void run(const char *url, const unsigned char *key, int flags, int stay, Outcome *o)
+/* A stream that was not there before. Said on the error screen too: the names are on the card by then,
+ * and the next look would not find it new. */
+static void say_fresh(const UpdLook *look)
 {
-	UpdManifest m;
+	if (look->fresh[0]) {
+		say(BLACK, "");
+		say(BLACK, "There is a new update stream, %s: see", stream_title(look->fresh));
+		say(BLACK, "Update Stream in Nintendont Settings.");
+	}
+}
+
+/* What a look found beside the version it offers. */
+static void say_streams(const UpdLook *look)
+{
+	if (look->missed[0]) {
+		say(BLACK, "");
+		say(BLACK, "%s is out too, but needs a computer:", look->missed);
+		say(BLACK, "github.com/2gifts/SlippWii/releases");
+	}
+	say_fresh(look);
+}
+
+/* The whole of it, for the streams in `s`. `src` is GitHub and the release's key outside tests.
+ * Returns when the person is done with it; after an installed update the new version is started instead (the
+ * app in memory is the old one), unless `stay`. */
+static void run(const UpdSource *src, UpdStreams *s, int stay, Outcome *o)
+{
+	static UpdLook look;
+	const UpdManifest *m = &look.m;
 	uint8_t *zip = NULL;
 	char app[200];
 	s64 t;
@@ -607,8 +727,10 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 
 	step("Asking GitHub for the latest version...");
 	t = gettime();
-	res = upd_check(url, key, flags, AGENT, &m, o->err, sizeof(o->err));
+	res = upd_look(src, s, THIS_VERSION, !quiet, AGENT, &look, o->err, sizeof(o->err));
 	o->check_ms = ms_since(t);
+	if (look.streams_changed && s == &streams && !stream_unread)
+		streams_write();
 	if (res != UPD_OK) {
 		o->result = res;
 		strcpy(o->step, "check");
@@ -620,7 +742,7 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 			note(NULL);
 			return;
 		}
-		if (res == 404) {
+		if (res == 404 && strcmp(s->selected, UPD_STREAM_STABLE) == 0) {
 			say(BLACK, "The latest release on GitHub has no update");
 			say(BLACK, "information. To update, get its zip with a computer:");
 		} else {
@@ -630,46 +752,65 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 			say(BLACK, "Try again later, or get the zip with a computer:");
 		}
 		say(BLACK, "github.com/2gifts/SlippWii/releases");
+		say_fresh(&look);
 		screen_ask("Back", NULL);
 		return;
 	}
-	strcpy(o->latest, m.version);
-	if (upd_version_cmp(m.version, THIS_VERSION) <= 0) {
+	strcpy(o->latest, m->version);
+	if (look.offer == UPD_OFFER_NONE) {
 		o->result = 1;
 		if (quiet)
 			return;
 		screen_clear();
-		say(BLACK, "SlippWii %s is the latest version.", THIS_VERSION);
-		if (strcmp(m.version, THIS_VERSION) != 0)
-			say(BLACK, "(The latest release is %s.)", m.version);
+		if (look.missed[0]) {
+			say(BLACK, "You have SlippWii %s.", THIS_VERSION);
+		} else {
+			say(BLACK, "SlippWii %s is the latest version.", THIS_VERSION);
+			if (strcmp(m->version, THIS_VERSION) != 0)
+				say(BLACK, "(The latest release is %s.)", m->version);
+		}
+		say_streams(&look);
 		screen_ask("Back", NULL);
 		return;
 	}
 
 	screen_clear();
-	say(BLACK, "SlippWii %s is available. You have %s.", m.version, THIS_VERSION);
+	if (look.offer == UPD_OFFER_OLDER) {
+		say(BLACK, "You have SlippWii %s, and are now on %s.", THIS_VERSION, stream_title(s->selected));
+		say(MAROON, "The latest there is %s, an OLDER version.", m->version);
+	} else {
+		say(BLACK, "SlippWii %s is available. You have %s.", m->version, THIS_VERSION);
+	}
 	say(BLACK, "");
 	for (i = 0; i < UPD_NOTES; i++)
-		if (m.notes[i][0])
-			say(BLACK, "%.62s", m.notes[i]);
+		if (m->notes[i][0])
+			say(BLACK, "%.62s", m->notes[i]);
 	say(BLACK, "");
-	ask = !quiet || installed_before(m.version);
-	say(BLACK, ask ? "Update now? (%u KB)" : "Installing it in 3 seconds (%u KB). B: not now", (unsigned)(m.zip_size / 1024));
-	say(BLACK, "Your account and your settings are kept. SlippWii");
-	say(BLACK, "restarts by itself when it is done.");
-	if (!(ask ? screen_ask("Update", "Not now") : note("Not now"))) {
+	ask = !quiet || installed_before(m->version);
+	if (look.offer == UPD_OFFER_OLDER) {
+		say(BLACK, "Install the older version? (%u KB)", (unsigned)(m->zip_size / 1024));
+		say(BLACK, "Your account and your settings are kept, but settings");
+		say(BLACK, "made in the newer version may not work in it.");
+	} else {
+		say(BLACK, ask ? "Update now? (%u KB)" : "Installing it in 3 seconds (%u KB). B: not now", (unsigned)(m->zip_size / 1024));
+		say(BLACK, "Your account and your settings are kept. SlippWii");
+		say(BLACK, "restarts by itself when it is done.");
+	}
+	if (!quiet)
+		say_streams(&look);
+	if (!(ask ? screen_ask(look.offer == UPD_OFFER_OLDER ? "Install" : "Update", "Not now") : note("Not now"))) {
 		o->result = 1;
 		return;
 	}
 
 	screen_clear();
-	say(BLACK, "Installing SlippWii %s.", m.version);
+	say(BLACK, "Installing SlippWii %s.", m->version);
 	say(MAROON, "Do not turn the console off or take the card out.");
 	say(BLACK, "");
 	say(BLACK, "Downloading...");
 	screen_draw(NULL, NULL);
 	t = gettime();
-	res = upd_download(&m, flags, AGENT, &zip, progress_line, "Downloading...", o->err, sizeof(o->err));
+	res = upd_download(m, src->flags, AGENT, &zip, progress_line, "Downloading...", o->err, sizeof(o->err));
 	o->download_ms = ms_since(t);
 	if (res != UPD_OK) {
 		o->result = res;
@@ -689,10 +830,10 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 	say(BLACK, "Writing the files...");
 	screen_draw(NULL, NULL);
 	t = gettime();
-	res = upd_install(zip, m.zip_size, &card, progress_line, "Writing the files...", &o->files, o->err, sizeof(o->err));
+	res = upd_install(zip, m->zip_size, &card, progress_line, "Writing the files...", &o->files, o->err, sizeof(o->err));
 	if (res == UPD_OK) {
 		FlushDevices();
-		o->verified = upd_verify(zip, m.zip_size, &card);
+		o->verified = upd_verify(zip, m->zip_size, &card);
 		if (o->verified != o->files) {
 			res = UPD_E_SWAP;
 			snprintf(o->err, sizeof(o->err), "%d of %d files read back right", o->verified, o->files);
@@ -725,18 +866,18 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 	}
 	if (stay) {	/* (tests: the zip says which files to take off the card again) */
 		kept_zip = zip;
-		kept_len = m.zip_size;
+		kept_len = m->zip_size;
 	} else {
 		upd_plat_free(zip);
 	}
 	o->result = UPD_OK;
 	if (quiet) {
 		char line[48];
-		app_line(m.version, line, sizeof(line));
+		app_line(m->version, line, sizeof(line));
 		write_text(LAST_AUTO, line);
 	}
 	screen_clear();
-	say(BLACK, "SlippWii %s is installed (%d files).", m.version, o->files);
+	say(BLACK, "SlippWii %s is installed (%d files).", m->version, o->files);
 	say(BLACK, "");
 	/* The new app, read now: when it can't be, the way on is the Homebrew Channel, and the person is
 	 * told so. */
@@ -784,13 +925,16 @@ static void checked(const Outcome *o, int tried)
 	write_text(LAST_CHECK, text);
 }
 
+static const UpdSource github = { LIST_URL, MANIFEST_URL, UPD_ZIP_PREFIX, upd_release_key, 0 };
+
 void SlippWii_Update(void)
 {
 	Outcome o;
+	streams_commit();
 	root[0] = 0;
 	unattended = 0;
 	quiet = 0;
-	run(MANIFEST_URL, upd_release_key, 0, 0, &o);
+	run(&github, &streams, 0, &o);
 	checked(&o, 0);
 	ClearScreen();
 }
@@ -803,13 +947,14 @@ int SlippWii_AutoUpdate(u32 now)
 	start_ticks = gettime();
 	if (every == NIN_AUTO_UPDATE_OFF)
 		return 0;
+	streams_load();
 	pick_devices();
 	if (!upd_check_due(every, now, last_check()))
 		return 0;
 	root[0] = 0;
 	unattended = 0;
 	quiet = 1;
-	run(MANIFEST_URL, upd_release_key, 0, 0, &o);
+	run(&github, &streams, 0, &o);
 	quiet = 0;
 	checked(&o, o.result != -ECANCELED);	/* (skipped with B: the next start looks again) */
 	ClearScreen();
@@ -844,9 +989,11 @@ static void test_cleanup(void)
 
 int SlippWii_UpdateTest(void)
 {
-	static char url[200], report[400], text[160];
+	static char url[400], report[400], text[160];
 	static uint8_t answer[64];
-	char *part, *next, *folder = NULL, *tell = NULL;
+	char *part, *next, *folder = NULL, *tell = NULL, *stream = NULL;
+	UpdSource src = { NULL, url, NULL, test_key, UPD_TEST_URLS };
+	UpdStreams test_streams;	/* (never the card's: they are the player's) */
 	uint32_t got;
 	Outcome o;
 	int left = 0, keep = 0;
@@ -854,8 +1001,9 @@ int SlippWii_UpdateTest(void)
 
 	if (!SlippWiiUpdateTest)
 		return 0;
-	/* "URL;FOLDER[;keep][;report=BASE]". keep: the files stay on the card, for the next run to
-	 * replace. report=: the server to tell (default: the manifest's, when that is a test's own, plain
+	/* "URL;FOLDER[;keep][;report=BASE][;stream=NAME;list=URL;download=BASE/]". stream=: the chosen one, with
+	 * the list of releases and what their files are under (default: stable, from URL alone).
+	 * keep: the files stay on the card, for the next run to replace. report=: the server to tell (default: the manifest's, when that is a test's own, plain
 	 * http; never GitHub). */
 	snprintf(url, sizeof(url), "%s", SlippWiiUpdateTest);
 	for (part = strchr(url, ';'); part; part = next) {
@@ -867,12 +1015,20 @@ int SlippWii_UpdateTest(void)
 			keep = 1;
 		else if (strncmp(part, "report=", 7) == 0)
 			tell = part + 7;
+		else if (strncmp(part, "stream=", 7) == 0)
+			stream = part + 7;
+		else if (strncmp(part, "list=", 5) == 0)
+			src.list = part + 5;
+		else if (strncmp(part, "download=", 9) == 0)
+			src.download = part + 9;
 	}
 	if (!folder || folder[0] != '/' || strlen(folder) < 4 || strlen(folder) >= sizeof(root) || strstr(folder, "..") || strchr(folder + 1, '/'))
 		return 0;	/* (one folder of the card's root, by name) */
 	strcpy(root, folder);	/* (never the card's root: the installed SlippWii is not a test's to replace) */
 	unattended = 1;
-	run(url, test_key, UPD_TEST_URLS, 1, &o);
+	upd_streams_read("", THIS_VERSION, &test_streams);
+	snprintf(test_streams.selected, sizeof(test_streams.selected), "%s", stream && src.list && src.download ? stream : UPD_STREAM_STABLE);
+	run(&src, &test_streams, 1, &o);
 
 	/* the files off the card again, when they went on; and what is left of them */
 	if (kept_zip && keep) {

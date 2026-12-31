@@ -1,7 +1,7 @@
 /* SlippWii: "Check for Updates" (source/update.c).
  *
- * The Slippi Settings page's first row: asks GitHub for the latest release and, if it is newer than
- * this one, installs it on the card. Upstream Nintendont's own updater, which this header once
+ * The Slippi Settings page's first row: asks GitHub for the latest release of the chosen stream and, if
+ * it is newer than this one, installs it on the card. Upstream Nintendont's own updater, which this header once
  * declared, is not in Slippi Nintendont.
  */
 #ifndef __UPDATE_H__
@@ -10,6 +10,13 @@
 /* The screens of it. Returns when the person is done; after an update was installed it starts the
  * new version instead (restart.h), or goes back to the Homebrew Channel if that can't be loaded. */
 void SlippWii_Update(void);
+
+/* "Update Stream" (Settings): which releases both looks follow, Stable, Beta or another that GitHub's list
+ * has (update/upd_streams.h). The chosen one's name for the screen; the next one chosen; and, when the
+ * settings are left with another one than before, the question whether to look for updates now. */
+const char *SlippWii_StreamName(void);
+void SlippWii_StreamNext(void);
+void SlippWii_StreamLeave(void);
 
 /* "Auto Update" (Settings), at a start, `now` being the Wii's clock (local time, seconds): when
  * it is due (upd_check_due), the same look as Check for Updates. It says nothing when this is the

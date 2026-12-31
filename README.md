@@ -99,6 +99,16 @@ skip it this time. If it can't reach GitHub, it says so for a few
 seconds and carries on; with Daily, Weekly or Monthly it doesn't try again until the next day,
 week or month. Off by default.
 
+**Beta versions.** Set **Update Stream** on the *Nintendont Settings* page to **Beta** to get test
+versions as well, before they are finished. You always get whichever is newer, the latest beta or the
+latest stable release. When you leave the settings, SlippWii asks whether to look for updates now. With
+Auto Update on, new betas install by themselves. Ranked games on a beta count for real.
+
+To go back, choose **Stable** again. *Check for Updates* then offers the latest stable release, even if it is
+older than your beta; settings you made in the newer version may not work in it. Auto Update never installs
+an older version. If there are ever other streams, *Check for Updates* finds them and adds them to the
+setting.
+
 You can also update with a computer: extract the newer zip onto the card, as for the first
 install. (A very old SlippWii with no *Check for Updates* row has to be updated this way once.)
 
@@ -155,12 +165,13 @@ post your SD card's files online.
 To change settings, press **B** on the game list (**L**/**R** change pages). They are saved when
 you leave the settings or start a game.
 
-On the *Nintendont Settings* page, two settings are SlippWii's:
+On the *Nintendont Settings* page, three settings are SlippWii's:
 
 | Setting | What it does |
 |---|---|
 | **Auto Boot** | SlippWii starts the last game you picked straight away, without the menu. Hold **B** as SlippWii starts to get the menu instead; Auto Boot stays on. If that game is no longer on the card, the menu opens. |
 | **Auto Update** | Looks for a newer SlippWii as it starts: **Off**, **Each Start**, **Daily**, **Weekly** or **Monthly** (see *Updating*). |
+| **Update Stream** | Which versions updates bring: **Stable**, or **Beta** for test versions as well (see *Updating*). |
 
 On the *Slippi Settings* page:
 
@@ -195,6 +206,7 @@ On the SD card:
 | `slippwii/logs/` | Problem reports and logs (see *Reporting problems*) |
 | `slippwii/update_check.txt` | When Auto Update last looked |
 | `slippwii/update_auto.txt` | What Auto Update last installed |
+| `slippwii/update_streams.txt` | The update streams, and the one you chose |
 | `slippwii_nincfg.bin` | SlippWii's settings (Slippi Nintendont uses `slippi_nincfg.bin`) |
 
 If your games are on a USB drive, SlippWii copies what it needs to `slippwii/` on that drive by itself.
