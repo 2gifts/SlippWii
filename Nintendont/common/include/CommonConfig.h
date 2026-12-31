@@ -135,8 +135,7 @@ enum ninslippisettings
 	NIN_SLIPPI_UPDATE,		// "Check for Updates" (loader/source/update.c): an action, not a setting
 	NIN_SLIPPI_ACCOUNT,		// "Slippi Account" (loader/source/accounts.c): an action, not a setting
 	NIN_SLIPPI_REPLAYS,		// (no "Slippi Networking" row since 1.6.1: SlippWii has it on, always)
-	NIN_SLIPPI_REPLAYS_LED,
-	NIN_SLIPPI_PORT_A,
+	NIN_SLIPPI_REPLAYS_LED,	// (no "Slippi on Port A" row: see NIN_CFG_SLIPPI_PORT_A in loader/source/main.c)
 	NIN_SLIPPI_CUSTOM_CODES,
 	NIN_SLIPPI_DIAG_LOG,		// SlippWii's switches (NIN_CFG_SW_*)
 	NIN_SLIPPI_LCANCEL_FLASH,
@@ -225,6 +224,9 @@ enum SettingsPage
 //Mem1019 = 4, 0x40, 0x0800000
 //Mem2043 = 5, 0x80, 0x1000000
 #define MEM_CARD_MAX (5)
+// SlippWii: Melee's memory card, in /saves/ (loader/source/main.c, kernel/GCNCard.c). Its own file, not
+// Nintendont's GALE.raw, whose size (251 blocks by default) would take memory online play needs.
+#define MELEE_CARD_NAME "SLIPPWII.raw"
 #define MEM_CARD_CODE(x) (1<<(x+2))
 #define MEM_CARD_SIZE(x) (1<<(x+19))
 #define MEM_CARD_BLOCKS(x) ((1<<(x+6))-5)

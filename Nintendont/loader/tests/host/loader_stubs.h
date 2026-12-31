@@ -36,6 +36,8 @@ typedef unsigned char BYTE;
 #define DEV_SD 0
 #define DEV_USB 1
 #define NIN_CFG_NETWORK (1 << 13)
+#define MEM_CARD_SIZE(x) (1<<(x+19))	/* (CommonConfig.h) */
+#define MEM_CARD_BLOCKS(x) ((1<<(x+6))-5)
 
 typedef struct {
 	char GamePath[255];
