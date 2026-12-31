@@ -94,7 +94,12 @@ int GCNCard_Load(int slot)
 	GCNCard_InitCtx(ctx);
 	memcpy(ctx->filename, "/saves/", 7);
 	char *fname_ptr = &ctx->filename[7];
-	if (ConfigGetConfig(NIN_CFG_MC_MULTI))
+	if (slot == 0 && GameID == 0x47414C45)	// GALE
+	{
+		// SlippWii: Melee has a file of its own, whatever "Memcard Multi" says.
+		memcpy(fname_ptr, MELEE_CARD_NAME, sizeof(MELEE_CARD_NAME));
+	}
+	else if (ConfigGetConfig(NIN_CFG_MC_MULTI))
 	{
 		// "Multi" mode enabled. (one card for all saves, per region)
 		memcpy(fname_ptr, "ninmem", 6);

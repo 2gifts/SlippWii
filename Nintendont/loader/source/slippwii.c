@@ -1045,3 +1045,69 @@ void SlippWii_Prepare(unsigned int CurDICMD, u32 ISOShift)
 		disc_check_boot(CurDICMD, ISOShift, files_ready);
 	FlushDevices();
 }
+
+/* ---- Melee's memory card ----------------------------------------------------- */
+
+/* (ASCII paths) */
+static int move_file(const char *from, const char *to)
+{
+	WCHAR a[64], b[64];
+	int i;
+	for (i = 0; i < 63 && from[i]; i++)
+		a[i] = (u8)from[i];
+	a[i] = 0;
+	for (i = 0; i < 63 && to[i]; i++)
+		b[i] = (u8)to[i];
+	b[i] = 0;
+	return f_rename(a, b) == FR_OK ? 0 : -1;
+}
+
+/* The card is held in memory that the rollback engine and Ranked's replays also need, so only the
+ * smallest will do; and the kernel turns the Wii off at a size no card has. */
+void SlippWii_CheckCard(const char *path)
+{
+	char aside[64];
+	const char *name, *aside_name;
+	int i;
+	long size = size_of(path);
+	if (size < 0 || size == MEM_CARD_SIZE(0))
+		return;
+
+	/* the first free name: an older one set aside is never written over */
+	snprintf(aside, sizeof(aside), "%s.bak", path);
+	for (i = 2; i < 100 && size_of(aside) >= 0; i++)
+		snprintf(aside, sizeof(aside), "%s.bak%d", path, i);
+	name = strchr(path, '/') + 1;
+	aside_name = strchr(aside, '/') + 1;
+
+	screen_clear();
+	say(MAROON, "This memory card file was not made by SlippWii:");
+	say(MAROON, "  %s (%ld KB)", name, size / 1024);
+	say(BLACK, "");
+	say(BLACK, "It may be a copy of Nintendont's. SlippWii needs a card of");
+	say(BLACK, "%d blocks (%d KB): online play uses the rest of the memory.", MEM_CARD_BLOCKS(0), MEM_CARD_SIZE(0) / 1024);
+	say(BLACK, "");
+	say(BLACK, "Starting Melee moves it to");
+	say(BLACK, "  %s", aside_name);
+	say(BLACK, "and makes a new, empty card. Nothing is deleted.");
+	say(BLACK, "");
+	say(BLACK, "A: move it and start Melee");
+	say(BLACK, "B: go back (nothing is changed)");
+	if (!screen_ask("Move, start", "Back")) {
+		screen_clear();
+		say(BLACK, "Going back...");
+		screen_draw(NULL, NULL);
+		ExitToLoader(0);
+	}
+	if (move_file(path, aside) < 0) {
+		screen_clear();
+		say(MAROON, "The memory card file could not be moved:");
+		say(MAROON, "  %s", name);
+		say(BLACK, "");
+		say(BLACK, "Move it off the drive on a computer, or turn");
+		say(BLACK, "Memcard Emulation off, then start Melee again.");
+		screen_ask("Back", NULL);
+		ExitToLoader(0);
+	}
+	FlushDevices();
+}

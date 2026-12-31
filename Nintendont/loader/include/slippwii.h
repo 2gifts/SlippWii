@@ -14,6 +14,11 @@
  * Channel, or lets the player start Melee without online play. */
 void SlippWii_Prepare(unsigned int CurDICMD, u32 ISOShift);
 
+/* Melee's memory card file (main.c, before it is opened or made): one that is not 59 blocks was not
+ * made by SlippWii (Nintendont's, renamed, or a damaged one). Says so, and moves it to NAME.bak if the
+ * player goes on, or goes back to the Homebrew Channel. */
+void SlippWii_CheckCard(const char *path);
+
 /* Tests: a folder of the card ("/name") whose slippwii/ holds Slippi's files and patches in the
  * place of /slippwii's (slippwii.c); "" otherwise. */
 extern const char *SlippWiiFilesRoot;
