@@ -189,6 +189,8 @@ static void version_parts(const char *s, long v[5])
 	}
 	if (*s == '-') {
 		v[3] = 0;
+		if (strchr(s, '.'))
+			s = strchr(s, '.');	/* (a stream's name may have a digit in it) */
 		while (*s && (*s < '0' || *s > '9'))
 			s++;
 		v[4] = strtol(s, NULL, 10);

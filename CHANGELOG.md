@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **SlippWii restarts by itself after an update**, instead of going back to the Homebrew Channel.
+- **Auto Update installs without asking.** It used to wait for A. Now it shows the new version for 3
+  seconds (**B**: not now), installs it and restarts. *Check for Updates* still asks. Auto Update is
+  still off by default.
+- **Update Stream: get betas from the Wii.** In *Nintendont Settings*, choose **Beta** to be offered test versions as
+  well as finished ones. SlippWii asks whether to look for updates when you leave the settings. Going back to **Stable**
+  works from the Wii too. If a beta is installed when you get this version, it starts on Beta.
+
 ## 1.9.1
 
 - **Fixed two Ranked crashes between games.** After a game, the stage screen for the next one could

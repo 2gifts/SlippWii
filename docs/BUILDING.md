@@ -48,7 +48,7 @@ includes have been generated.
 | `tools/make_release.py` | The release zip (the SD card's files, with the manifest of what the Wii must make) |
 | `tools/make_beta.py` | A beta's zip, as rollback's betas were: an app alone (`apps/SlippWii-Rollback`), beside an installed SlippWii |
 | `tools/menu_shot.py` | A picture of the loader's Slippi Settings page from a capture card, with nobody at the console |
-| `Nintendont/loader/source/update.c`, `update/` | *Check for Updates*: the Wii's part (network, card, screen), and the part a PC can test (the signed manifest, HTTPS, the zip) |
+| `Nintendont/loader/source/update.c`, `update/` | *Check for Updates*: the Wii's part (network, card, screen), and the part a PC can test (the signed manifest, HTTPS, the zip, the update streams) |
 | `tools/build_bearssl.py` | BearSSL, the updater's TLS library: its pinned source built for the Wii into `Nintendont/loader/extlibs` (committed) |
 | `tools/sign_update.py` | The release key, and a release's signed `update.txt` |
 | `tools/test_update.py` | The updater's core on a PC: signatures, a web server playing GitHub, a folder playing the card |
@@ -110,7 +110,15 @@ maintainer, who holds the release key.
    *Check for Updates*: the version, the zip's SHA-256 and the notes, signed with the release key.
 4. Attach both files to a GitHub release tagged `vX.Y.Z`, `update.txt` under exactly that name, and
    make it the latest release: `releases/latest/download/update.txt` is the address the Wii asks.
-   A pre-release is never "latest", so a beta reaches nobody by this way.
+   A pre-release is never "latest", so a beta reaches only those who chose its stream (below).
+
+**A pre-release for an update stream** (*Update Stream* in the settings) is made the same way, with its two
+files. Its tag is `vX.Y.Z-NAME.N`, as `v1.10.0-beta.4`: NAME is the stream, up to 12 small letters and digits
+starting with a letter, and N counts up. A new NAME makes a new stream, which *Check for Updates* finds by
+itself. Mark it as a pre-release on GitHub, and attach its `update.txt`: without it the Wii can only say that
+the version is out. For a zip made without one,
+`python tools/sign_update.py manifest ZIP X.Y.Z-NAME.N --note "What is new"` writes it. Two streams
+may share an X.Y.Z: N is only compared within a stream, and who changes stream gets the chosen one's.
 
 **The release key** signs `update.txt` (`tools/sign_update.py`; ECDSA P-256). Its private half is
 one file on the release maker's PC, outside the repo (`SLIPPWII_UPDATE_KEY`, or

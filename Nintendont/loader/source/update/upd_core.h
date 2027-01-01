@@ -62,7 +62,8 @@ typedef struct {
 int upd_manifest_read(const uint8_t *text, uint32_t len, const uint8_t *pubkey, int flags, UpdManifest *m);
 
 /* < 0, 0, > 0: version a is older than, the same as, newer than b ("1.4.0", "1.5.0-beta.2";
- * a beta is older than its release). */
+ * a beta is older than its release). The stream's name is not looked at: between two streams, ask upd_offer
+ * (upd_streams.h). */
 int upd_version_cmp(const char *a, const char *b);
 
 /* "Auto Update" (update.c): whether a start at `now` looks for a newer version, when the last look

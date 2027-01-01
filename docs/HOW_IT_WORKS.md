@@ -185,13 +185,45 @@ the Wii already has for online play.
   account, the settings or the logs). Then each file is written under a temporary name and read
   back; only when all are there do the new ones replace the old, the app itself last; and they are
   read back once more. A card that fails before the replacing leaves the old version untouched.
-- **What leaves the console:** the two requests, to GitHub, when the button is pressed or Auto
-  Update looks. No account data, no identifier.
+- **The restart.** The new `boot.dol` is read into memory and started in place of the old one
+  (`loader/source/restart.c`), with the forwarder's booter. The kernel is stopped first; the new
+  version reloads IOS itself, as at every start. If the file can't be read, SlippWii goes back to
+  the Homebrew Channel instead.
+- **What leaves the console:** the requests, to GitHub (`github.com`, and `api.github.com` for the list
+  of releases, below), when the button is pressed or Auto Update looks. No account data, no identifier.
+
+**Update streams** (*Update Stream* in *Nintendont Settings*; `loader/source/update/upd_streams.c`). A
+release's tag says its stream: `v1.10.0-beta.4` is on `beta`, `v1.10.0` on `stable`.
+
+- **Which streams there are** comes from GitHub's list of the last 30 releases, so a new one needs no new
+  SlippWii. *Check for Updates* reads the list and keeps the names in `slippwii/update_streams.txt`, which is
+  what the setting goes through: no network is needed there. The names are stable, beta, the chosen one, and
+  any other with a release in the list, so one that nobody releases on goes away by itself. The file starts
+  with stable and beta, and with the stream of the installed version chosen.
+- **What is offered** is the highest version of the chosen stream and of stable. On stable it comes from
+  `releases/latest`, as without streams, and a list that can't be had is no error. On another stream it is
+  one: nothing could be said about that stream. When the list has no stable release at all (30 pre-releases
+  or more since the last one), `releases/latest` is asked there too. A version from there that is not a
+  stable one is refused: betas are signed with the same key.
+- **Two streams with the same X.Y.Z** have no order between them, as each counts its own N. For a copy of
+  `2.0.0-rewrite.5` that now follows beta, `2.0.0-beta.2` is an update like any other, by Auto Update too.
+- **The list is not signed, and is not trusted.** It only says which release's `update.txt` to ask for. That is
+  signed, and is refused if it is for another version than the list said. A release with no `update.txt` can't
+  be installed from the Wii: the next best is offered, and the screen names the other.
+- **An older version** is offered only by *Check for Updates*, and only when the installed one is from a stream
+  that is neither stable nor the chosen one. Otherwise somebody who leaves `2.0.0-rewrite.1` for beta would
+  wait until beta passes 2.0.0.
+- **Auto Update** follows the chosen stream. It reads the list only on a stream other than stable, and doesn't
+  change the names. Choosing another stream deletes `slippwii/update_check.txt`, so the next start looks.
 
 **Auto Update** (*Nintendont Settings*: Off, Each Start, Daily, Weekly, Monthly) runs the same code
-as the loader starts, after Lucky Stats and before Auto Boot (an install ends at the Homebrew
-Channel, so nothing is waited for before it). It says nothing when the Wii is up to date, shows a
-3 s note when the look fails, and asks before an install. The time of each look is kept in
+as the loader starts, after Lucky Stats and before Auto Boot (an install restarts SlippWii,
+so nothing is waited for before it). It says nothing when the Wii is up to date, shows a
+3 s note when the look or the download fails, and installs a newer version without asking, after 3 s
+in which B says not now. It asks only when the app on the card is the one it installed as that same
+version (`slippwii/update_auto.txt`: a release with a wrong version inside would otherwise install
+and restart for ever). A failure while the files are being replaced waits for A, as in *Check for
+Updates*. The time of each look is kept in
 `slippwii/update_check.txt`; `upd_check_due` (`update/upd_core.c`) decides whether one is due:
 Daily is a new UTC day, Weekly 7 days, Monthly 30, and a clock that went backwards counts as due. A
 look that failed counts too, so with no network Daily costs one 20 s wait a day, not one at every

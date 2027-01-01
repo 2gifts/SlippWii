@@ -85,18 +85,29 @@ After the first install, the Wii updates itself:
    *Slippi Settings* page: press **A**.
 2. If a newer version is out, SlippWii shows what is new. Press **A** to install it. Your account
    and your settings are kept.
-3. Start SlippWii again from the Homebrew Channel. The first start after an update takes a little
-   longer.
+3. SlippWii restarts by itself as the new version. (If it goes back to the Homebrew Channel
+   instead, start it again there.) The first start after an update takes a little longer.
 
 It needs the same wired connection online play does. Don't turn the console off while it installs.
 If anything goes wrong, SlippWii says what, and the old version stays on the card.
 
 To have SlippWii look by itself, set **Auto Update** on the *Nintendont Settings* page to **Each
 Start**, **Daily**, **Weekly** or **Monthly**. It then looks as SlippWii starts, before the game or
-the menu. It says nothing if you have the latest version and asks before it installs one. Press
-**B** while it connects to skip it this time. If it can't reach GitHub, it says so for a few
+the menu. It says nothing if you have the latest version. If there is a newer one, it installs it and
+restarts without asking: press **B** in the 3 seconds before it installs, or while it connects, to
+skip it this time. If it can't reach GitHub, it says so for a few
 seconds and carries on; with Daily, Weekly or Monthly it doesn't try again until the next day,
 week or month. Off by default.
+
+**Beta versions.** Set **Update Stream** on the *Nintendont Settings* page to **Beta** to get test
+versions as well, before they are finished. You always get whichever is newer, the latest beta or the
+latest stable release. When you leave the settings, SlippWii asks whether to look for updates now. With
+Auto Update on, new betas install by themselves. Ranked games on a beta count for real.
+
+To go back, choose **Stable** again. *Check for Updates* then offers the latest stable release, even if it is
+older than your beta; settings you made in the newer version may not work in it. Auto Update never installs
+an older version. If there are ever other streams, *Check for Updates* finds them and adds them to the
+setting.
 
 You can also update with a computer: extract the newer zip onto the card, as for the first
 install. (A very old SlippWii with no *Check for Updates* row has to be updated this way once.)
@@ -154,12 +165,13 @@ post your SD card's files online.
 To change settings, press **B** on the game list (**L**/**R** change pages). They are saved when
 you leave the settings or start a game.
 
-On the *Nintendont Settings* page, two settings are SlippWii's:
+On the *Nintendont Settings* page, three settings are SlippWii's:
 
 | Setting | What it does |
 |---|---|
 | **Auto Boot** | SlippWii starts the last game you picked straight away, without the menu. Hold **B** as SlippWii starts to get the menu instead; Auto Boot stays on. If that game is no longer on the card, the menu opens. |
 | **Auto Update** | Looks for a newer SlippWii as it starts: **Off**, **Each Start**, **Daily**, **Weekly** or **Monthly** (see *Updating*). |
+| **Update Stream** | Which versions updates bring: **Stable**, or **Beta** for test versions as well (see *Updating*). |
 
 On the *Slippi Settings* page:
 
@@ -193,6 +205,8 @@ On the SD card:
 | `slippwii/netplay.gct`, `slippwii/files/`, `slippwii/patches/` | Slippi's online code, menu files and patches |
 | `slippwii/logs/` | Problem reports and logs (see *Reporting problems*) |
 | `slippwii/update_check.txt` | When Auto Update last looked |
+| `slippwii/update_auto.txt` | What Auto Update last installed |
+| `slippwii/update_streams.txt` | The update streams, and the one you chose |
 | `slippwii_nincfg.bin` | SlippWii's settings (Slippi Nintendont uses `slippi_nincfg.bin`) |
 
 If your games are on a USB drive, SlippWii copies what it needs to `slippwii/` on that drive by itself.

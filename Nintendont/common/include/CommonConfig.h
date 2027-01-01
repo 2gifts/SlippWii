@@ -107,6 +107,7 @@ enum ninextrasettings
 {
 	//NIN_SETTINGS_MAX_PADS	= NIN_CFG_BIT_LAST,
 	NIN_SETTINGS_AUTO_UPDATE = NIN_CFG_BIT_LAST,	// under "Auto Boot", the row above it
+	NIN_SETTINGS_UPDATE_STREAM,	// "Update Stream" (loader/source/update.c keeps it, not this file)
 	NIN_SETTINGS_LANGUAGE,
 	NIN_SETTINGS_VIDEO,
 	NIN_SETTINGS_VIDEOMODE,

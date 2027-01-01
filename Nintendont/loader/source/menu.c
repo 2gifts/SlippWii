@@ -180,11 +180,27 @@ static const char *desc_auto_update[] = {
 	"start, or the first start of",
 	"a day, a week or a month.",
 	"",
-	"Says nothing if you have the",
-	"latest, and asks before it",
-	"installs one. B skips it",
-	"while it connects.",
+	"Installs it and restarts by",
+	"itself. B skips it: while it",
+	"connects, or in the 3 seconds",
+	"before it installs.",
 	"Needs the wired LAN adapter.",
+	NULL
+};
+static const char *desc_update_stream[] = {
+	"Which versions updates bring.",
+	"Stable: finished releases.",
+	"Beta: test versions as well,",
+	"before they are finished.",
+	"",
+	"With Auto Update on, they",
+	"install by themselves.",
+	"",
+	"Ranked games on a beta count",
+	"for real.",
+	"",
+	"Check for Updates finds new",
+	"streams.",
 	NULL
 };
 static const char *const AutoUpdateStrings[NIN_AUTO_UPDATE_LAST] = {
@@ -1096,6 +1112,8 @@ static const char *const *GetSettingsDescription(const MenuCtx *ctx)
 			return desc_auto_boot;
 		case NIN_SETTINGS_AUTO_UPDATE:
 			return desc_auto_update;
+		case NIN_SETTINGS_UPDATE_STREAM:
+			return desc_update_stream;
 		default: 
 			return NULL;
 		}
@@ -1327,6 +1345,9 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 				ncfg->Config = (ncfg->Config & ~NIN_CFG_SW_AUTO_UPDATE_MASK) | (every << NIN_CFG_BIT_SW_AUTO_UPDATE);
 				break;
 			}
+			case NIN_SETTINGS_UPDATE_STREAM:
+				SlippWii_StreamNext();
+				break;
 			case NIN_SETTINGS_LANGUAGE:
 				ncfg->Language++;
 				if (ncfg->Language > NIN_LAN_DUTCH)
@@ -1410,7 +1431,7 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 			// Slippi page settings
 			switch (ctx->settings.posX) {
 			case NIN_SLIPPI_UPDATE:
-				// (what this visit changed is saved first: an installed update ends at the Homebrew Channel)
+				// (what this visit changed is saved first: an installed update restarts SlippWii)
 				SaveNinCFG();
 				ctx->saveSettings = false;
 				SlippWii_Update();
@@ -1509,6 +1530,11 @@ static void Menu_Settings_Redraw(MenuCtx *ctx)
 		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
 				"%-18s:%-10s", OptionStrings[ListLoopIndex],
 				AutoUpdateStrings[every < NIN_AUTO_UPDATE_LAST ? every : NIN_AUTO_UPDATE_OFF]);
+		ListLoopIndex++;
+
+		// Update Stream (update.c): which releases it follows
+		PrintFormat(MENU_SIZE, BLACK, MENU_POS_X + SETTINGS_X_START, SettingY(ListLoopIndex),
+				"%-18s:%-12s", OptionStrings[ListLoopIndex], SlippWii_StreamName());
 		ListLoopIndex++;
 
 		// Language setting.
@@ -1714,6 +1740,21 @@ static bool Menu_Settings_Handler(MenuCtx *ctx)
 	return false;
 }
 
+/**
+ * Leaving the settings: keep them now, whatever comes next. With another update stream
+ * than before, ask whether to look for its version (an update restarts SlippWii).
+ * @param ctx	[in] Menu context.
+ */
+static void Menu_Settings_Leave(MenuCtx *ctx)
+{
+	if (ctx->saveSettings)
+	{
+		SaveNinCFG();
+		ctx->saveSettings = false;
+	}
+	SlippWii_StreamLeave();
+}
+
 static void PrintDevInfo(void)
 {
 	// Device type.
@@ -1849,6 +1890,8 @@ static int Menu_GameSelection(void)
 		// Go back to the Device Selection menu
 		if (FPAD_Start(0))
 		{
+			if (ctx.menuMode != 0)
+				Menu_Settings_Leave(&ctx);
 			ctx.selected = false;
 			break;
 		}
@@ -1856,12 +1899,8 @@ static int Menu_GameSelection(void)
 		// Handle a request to move into the settings menu
 		if (FPAD_Cancel(0))
 		{
-			// Leaving the settings: keep them now, whatever comes next.
-			if (ctx.menuMode != 0 && ctx.saveSettings)
-			{
-				SaveNinCFG();
-				ctx.saveSettings = false;
-			}
+			if (ctx.menuMode != 0)
+				Menu_Settings_Leave(&ctx);
 
 			ctx.menuMode = !ctx.menuMode;
 			memset(&ctx.held, 0, sizeof(ctx.held));

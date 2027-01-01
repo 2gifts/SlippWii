@@ -22,6 +22,9 @@ Scenarios:
   tampered  a zip with one bit changed: refused, nothing written
   replace   two runs into the same folder: SlippWii 1.3.1's zip from this PC, left on the card, then
             1.4.0's from GitHub over it: files that are there are replaced
+  beta      on the beta stream, from a list of releases: the beta, over an older stable release
+  older     a build of a stream that is no longer the chosen one: the older version is offered and installed
+            (needs a build of its own, as version 9.9.9-rewrite.1)
   real      GitHub's own "latest release" address, as a player's SlippWii asks it (until a release
             has update information there, the answer is "none"); GitHub is not told how it went, so
             the pictures are the result
@@ -37,6 +40,7 @@ Only the loader runs: no game is started, so nothing contacts Slippi.
 import argparse
 import hashlib
 import http.server
+import json
 import os
 import re
 import shutil
@@ -207,7 +211,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--wii-ip', default=os.environ.get('SLIPPWII_WII_IP'), required=not os.environ.get('SLIPPWII_WII_IP'))
     ap.add_argument('--scenarios', nargs='+', default=['github', 'uptodate', 'badsig', 'real'],
-                    choices=['github', 'local', 'flaky', 'uptodate', 'badsig', 'tampered', 'replace', 'real'])
+                    choices=['github', 'local', 'flaky', 'uptodate', 'badsig', 'tampered', 'replace', 'beta', 'older', 'real'])
     ap.add_argument('--production', action='store_true',
                     help="the release key and GitHub's own address, the build saying it is 0.0.1 (see above)")
     ap.add_argument('--manifest-file', help='--production: serve this update.txt from here in place of asking GitHub '
@@ -217,6 +221,8 @@ def main():
     ap.add_argument('--skip-build', action='store_true', help="send build/update-wii-test/loader-test.dol and use its key again")
     ap.add_argument('--device', default='AV TO USB2.0', help='the capture device (DirectShow name)')
     args = ap.parse_args()
+    if 'older' in args.scenarios and args.scenarios != ['older']:
+        ap.error('older needs a build of its own: run it alone')
 
     OUT.mkdir(parents=True, exist_ok=True)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -254,7 +260,7 @@ def main():
                     k.unlink()
                 sign_update.new_key(k)
             print('building the test loader (a minute or two)...')
-            build(sign_update.public_point(key))
+            build(sign_update.public_point(key), '9.9.9-rewrite.1' if 'older' in args.scenarios else None)
         changed = bytearray(zip_bytes)
         changed[len(changed) // 2] ^= 1
         srv.files.update({
@@ -274,6 +280,14 @@ def main():
             srv.files['old.zip'] = Path(args.old_zip).read_bytes()
             srv.files['old.txt'] = sign_update.manifest(key, '9.9.8', srv.files['old.zip'], ['A test: an older release, left on the card'],
                                                         url=f'{srv.url}/chunked/old.zip')
+        # the streams: GitHub's list as the updater reads it, and each release's update.txt under its tag
+        srv.files['list'] = json.dumps([
+            {'tag_name': f'v{v}', 'prerelease': '-' in v, 'assets': [{'name': f'SlippWii-v{v}.zip'}, {'name': 'update.txt'}]}
+            for v in ('9.9.8-beta.2', '9.9.8-beta.1', '9.9.7')]).encode()
+        srv.files['dl/v9.9.8-beta.2/update.txt'] = sign_update.manifest(
+            key, '9.9.8-beta.2', zip_bytes, ['A test: a beta, the zip from this PC'], url=f'{srv.url}/chunked/release.zip')
+        beta = f';stream=beta;list={srv.url}/plain/list;download={srv.url}/plain/dl/'
+        got_beta = lambda r: installed(r) and r['latest'] == '9.9.8-beta.2'  # noqa: E731
         m = f'{srv.url}/plain/'
         steps = {  # a scenario's runs: the manifest's address, what follows the folder in the argument, what the report must say
             'github': [(m + 'github.txt', '', installed)],
@@ -284,6 +298,8 @@ def main():
             'tampered': [(m + 'tampered.txt', '', lambda r: r['result'] == '-20' and r['step'] == 'download' and r['files'] == '0')],
             'replace': [(m + 'old.txt', ';keep', lambda r: r['result'] == '0' and r['files'] == r['verified'] == r['left'] == '27'),
                         (m + 'github.txt', '', installed)],
+            'beta': [(m + 'uptodate.txt', beta, got_beta)],
+            'older': [(m + 'uptodate.txt', beta, got_beta)],
             'real': [(REAL_MANIFEST, '', None)],
         }
         runs = []
