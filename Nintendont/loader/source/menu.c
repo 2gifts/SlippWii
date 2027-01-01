@@ -180,10 +180,10 @@ static const char *desc_auto_update[] = {
 	"start, or the first start of",
 	"a day, a week or a month.",
 	"",
-	"Says nothing if you have the",
-	"latest, and asks before it",
-	"installs one. B skips it",
-	"while it connects.",
+	"Installs it and restarts by",
+	"itself. B skips it: while it",
+	"connects, or in the 3 seconds",
+	"before it installs.",
 	"Needs the wired LAN adapter.",
 	NULL
 };
@@ -1410,7 +1410,7 @@ static void Menu_Settings_InputHandler(MenuCtx *ctx)
 			// Slippi page settings
 			switch (ctx->settings.posX) {
 			case NIN_SLIPPI_UPDATE:
-				// (what this visit changed is saved first: an installed update ends at the Homebrew Channel)
+				// (what this visit changed is saved first: an installed update restarts SlippWii)
 				SaveNinCFG();
 				ctx->saveSettings = false;
 				SlippWii_Update();

@@ -7,14 +7,14 @@
 #ifndef __UPDATE_H__
 #define __UPDATE_H__
 
-/* The screens of it. Returns when the person is done; after an update was installed it goes back to
- * the Homebrew Channel instead (the app in memory is the old one). */
+/* The screens of it. Returns when the person is done; after an update was installed it starts the
+ * new version instead (restart.h), or goes back to the Homebrew Channel if that can't be loaded. */
 void SlippWii_Update(void);
 
 /* "Auto Update" (Settings), at a start, `now` being the Wii's clock (local time, seconds): when
  * it is due (upd_check_due), the same look as Check for Updates. It says nothing when this is the
- * latest version, a few seconds' note when the look failed, and asks before it installs anything,
- * as Check for Updates does. B while the network starts skips it: then 1 (main.c: the menu, not Auto
+ * latest version, and shows a few seconds' note when the look or the download failed. A newer version
+ * is installed without a button pressed, after 3 s in which B says not now, and SlippWii restarts. B while the network starts skips it: then 1 (main.c: the menu, not Auto
  * Boot), else 0. */
 int SlippWii_AutoUpdate(u32 now);
 
