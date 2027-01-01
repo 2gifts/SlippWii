@@ -425,7 +425,7 @@ static void step(const char *fmt, ...)
 }
 
 /* The screen for 3 s (A or B sooner), and on: nobody has to press anything. 0 when B was pressed,
- * else 1. */
+ * else 1. A B that is offered (`btn_b`) counts from the first frame: a quick tap must stop an install. */
 static int note(const char *btn_b)
 {
 	int frames;
@@ -436,7 +436,7 @@ static int note(const char *btn_b)
 			LoaderShutdown();
 		if (frames % 30 == 0)
 			screen_draw(NULL, btn_b);
-		if (frames > 20 && FPAD_Cancel(0))
+		if ((btn_b || frames > 20) && FPAD_Cancel(0))
 			return 0;
 		if (frames > 20 && FPAD_OK(0))
 			break;
@@ -605,7 +605,9 @@ static void run(const char *url, const unsigned char *key, int flags, int stay, 
 		return;
 	}
 
-	step("Asking GitHub for the latest version...");
+	if (quiet)
+		screen_clear();	/* (its "B: skip" is over: B is read again when a version is found) */
+	step(quiet ? "Auto Update: asking GitHub for the latest version..." : "Asking GitHub for the latest version...");
 	t = gettime();
 	res = upd_check(url, key, flags, AGENT, &m, o->err, sizeof(o->err));
 	o->check_ms = ms_since(t);
