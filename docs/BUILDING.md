@@ -117,8 +117,8 @@ files. Its tag is `vX.Y.Z-NAME.N`, as `v1.10.0-beta.4`: NAME is the stream, up t
 starting with a letter, and N counts up. A new NAME makes a new stream, which *Check for Updates* finds by
 itself. Mark it as a pre-release on GitHub, and attach its `update.txt`: without it the Wii can only say that
 the version is out. For a zip made without one,
-`python tools/sign_update.py manifest ZIP X.Y.Z-NAME.N --note "What is new"` writes it. Two streams need
-different X.Y.Z: versions are compared by their numbers, not by NAME.
+`python tools/sign_update.py manifest ZIP X.Y.Z-NAME.N --note "What is new"` writes it. Two streams
+may share an X.Y.Z: N is only compared within a stream, and who changes stream gets the chosen one's.
 
 **The release key** signs `update.txt` (`tools/sign_update.py`; ECDSA P-256). Its private half is
 one file on the release maker's PC, outside the repo (`SLIPPWII_UPDATE_KEY`, or

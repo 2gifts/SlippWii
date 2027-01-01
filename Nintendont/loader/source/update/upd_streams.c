@@ -315,12 +315,25 @@ void upd_pick(const UpdReleases *list, const char *selected, const UpdRelease **
 		*missed = NULL;
 }
 
+/* Whether `version`, which is stable or on the chosen stream, is to replace `installed` as a newer one.
+ * 2.0.0-beta.3 and 2.0.0-rewrite.5 have no order: each stream counts its own N. The player chose the stream
+ * that `version` is on, so it is the one to have. */
+static int supersedes(const char *version, const char *installed)
+{
+	char to[UPD_STREAM_NAME], from[UPD_STREAM_NAME];
+	size_t n = strcspn(version, "-");
+	if (upd_stream_of(version, to) && upd_stream_of(installed, from) && strcmp(to, from) != 0 &&
+	    version[n] && installed[strcspn(installed, "-")] &&
+	    n == strcspn(installed, "-") && strncmp(version, installed, n) == 0)
+		return 1;
+	return upd_version_cmp(version, installed) > 0;
+}
+
 int upd_offer(const char *installed, const char *version, const char *selected, int by_hand)
 {
 	char stream[UPD_STREAM_NAME];
-	if (upd_version_cmp(version, installed) > 0)
+	if (supersedes(version, installed))
 		return UPD_OFFER_NEWER;
-	/* (as text too: 2.0.0-beta.3 and 2.0.0-rewrite.3 compare as equal) */
 	if (!by_hand || strcmp(version, installed) == 0 || !upd_stream_of(installed, stream) ||
 	    strcmp(stream, UPD_STREAM_STABLE) == 0 || strcmp(stream, selected) == 0)
 		return UPD_OFFER_NONE;
@@ -409,7 +422,7 @@ int upd_look(const UpdSource *src, UpdStreams *s, const char *installed, int by_
 			return res;
 		if (res == UPD_OK && (!best || upd_version_cmp(look->m.version, best->version) > 0)) {
 			if (missed && upd_version_cmp(missed->version, look->m.version) > 0 &&
-			    upd_version_cmp(missed->version, installed) > 0)
+			    supersedes(missed->version, installed))
 				strcpy(look->missed, missed->version);
 			look->offer = upd_offer(installed, look->m.version, s->selected, by_hand);
 			return UPD_OK;
@@ -417,7 +430,7 @@ int upd_look(const UpdSource *src, UpdStreams *s, const char *installed, int by_
 		memset(&look->m, 0, sizeof(look->m));
 		err[0] = 0;
 	}
-	if (missed && upd_version_cmp(missed->version, installed) > 0)
+	if (missed && supersedes(missed->version, installed))
 		strcpy(look->missed, missed->version);
 	if (!best) {
 		snprintf(err, (size_t)err_size, "no recent release can be installed from here");

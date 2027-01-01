@@ -205,6 +205,8 @@ release's tag says its stream: `v1.10.0-beta.4` is on `beta`, `v1.10.0` on `stab
   one: nothing could be said about that stream. When the list has no stable release at all (30 pre-releases
   or more since the last one), `releases/latest` is asked there too. A version from there that is not a
   stable one is refused: betas are signed with the same key.
+- **Two streams with the same X.Y.Z** have no order between them, as each counts its own N. For a copy of
+  `2.0.0-rewrite.5` that now follows beta, `2.0.0-beta.2` is an update like any other, by Auto Update too.
 - **The list is not signed, and is not trusted.** It only says which release's `update.txt` to ask for. That is
   signed, and is refused if it is for another version than the list said. A release with no `update.txt` can't
   be installed from the Wii: the next best is offered, and the screen names the other.

@@ -60,7 +60,8 @@ int upd_releases_read(const uint8_t *json, uint32_t len, UpdReleases *list);
 void upd_pick(const UpdReleases *list, const char *selected, const UpdRelease **best, const UpdRelease **missed);
 
 enum { UPD_OFFER_NONE, UPD_OFFER_NEWER, UPD_OFFER_OLDER };
-/* What `version` is to a copy that is `installed`. Older only when a person asks (`by_hand`), and only for a
+/* What `version` (stable, or on `selected`) is to a copy that is `installed`. The same X.Y.Z on another
+ * stream counts as newer, whatever the two N are. Older only when a person asks (`by_hand`), and only for a
  * copy from a stream it no longer follows: it would wait for a higher number otherwise, maybe for months. */
 int upd_offer(const char *installed, const char *version, const char *selected, int by_hand);
 

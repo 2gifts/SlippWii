@@ -314,7 +314,11 @@ def streams(exe, work, srv, key, pub, zip1):
             ('1.10.0-beta.5', '1.10.0-beta.4', 'beta', 1, 'none'),  # its own stream: never back
             ('1.10.0-beta.4', '1.9.1', 'stable', 1, 'older'), ('1.10.0-beta.4', '1.9.1', 'stable', 0, 'none'),
             ('2.0.0-rewrite.1', '1.11.0-beta.2', 'beta', 1, 'older'), ('2.0.0-rewrite.1', '1.11.0-beta.2', 'beta', 0, 'none'),
-            ('2.0.0-rewrite.3', '2.0.0-beta.3', 'beta', 1, 'older'), ('2.0.0-rewrite.3', '2.0.0-beta.3', 'beta', 0, 'none'),
+            # the same X.Y.Z on two streams: the chosen one's, whatever the two N are
+            ('2.0.0-rewrite.3', '2.0.0-beta.3', 'beta', 1, 'newer'), ('2.0.0-rewrite.3', '2.0.0-beta.3', 'beta', 0, 'newer'),
+            ('2.0.0-rewrite.5', '2.0.0-beta.2', 'beta', 0, 'newer'), ('2.0.0-beta.2', '2.0.0-rewrite.5', 'rewrite', 0, 'newer'),
+            ('2.0.0-beta.5', '2.0.0-rewrite.2', 'rewrite', 0, 'newer'), ('2.0.0', '2.0.0-rewrite.2', 'rewrite', 1, 'none'),
+            ('2.0.1-beta.1', '2.0.0-rewrite.2', 'rewrite', 0, 'none'), ('2.0.1-beta.1', '2.0.0-rewrite.2', 'rewrite', 1, 'older'),
             ('1.11.0', '1.10.0', 'stable', 1, 'none'), ('1.11.0', '1.10.0', 'beta', 1, 'none'), ('test', '1.0.0', 'stable', 0, 'newer')):
         got = run(exe, 'offer', installed, version, selected, by_hand)
         check(f'offer: {installed} on {selected}, {version}, by hand {by_hand}', got == want, got)
@@ -394,6 +398,8 @@ def streams(exe, work, srv, key, pub, zip1):
              'offer=2 version=1.10.0-beta.4 zip=1 missed= fresh= changed=1', None),
             ('from rewrite to beta, at a start: nothing', look('beta', '2.0.0-rewrite.1', 0),
              'offer=0 version=1.10.0-beta.4 zip=0 missed= fresh= changed=0', None),
+            ('from rewrite to a beta of the same X.Y.Z and a lower N, at a start: the beta', look('beta', '1.10.0-rewrite.9', 0),
+             'offer=1 version=1.10.0-beta.4 zip=1 missed=1.10.0-beta.5 fresh= changed=0', None),
             ('from beta to stable, by hand: the older version', look('stable', '1.10.0-beta.4'),
              'offer=2 version=1.9.1 zip=1 missed= fresh=rewrite changed=1', None),
             ('from beta to stable, at a start: nothing', look('stable', '1.10.0-beta.4', 0),
